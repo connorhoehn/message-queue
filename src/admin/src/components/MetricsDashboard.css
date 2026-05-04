@@ -1,0 +1,62 @@
+.metrics-dashboard {
+  width: 100%;
+}
+
+.metrics-dashboard h1 {
+  margin-bottom: 1.5rem;
+}
+
+.queue-selector {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  margin-bottom: 2rem;
+  padding: 1rem;
+  background-color: var(--bg-secondary);
+  border-radius: 8px;
+}
+
+.queue-selector label {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.queue-selector select {
+  padding: 0.5rem 1rem;
+  background-color: var(--bg-hover);
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  color: var(--text-primary);
+  font-size: 1rem;
+  cursor: pointer;
+}
+
+.queue-selector select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.charts-grid {
+  display: grid;
+  gap: 2rem;
+}
+
+.chart-container {
+  background-color: var(--bg-secondary);
+  padding: 1.5rem;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+}
+
+.chart-container h3 {
+  margin-bottom: 1rem;
+  color: var(--text-secondary);
+  font-size: 1.125rem;
+}
+
+.no-data {
+  padding: 2rem;
+  text-align: center;
+  color: var(--text-secondary);
+  font-style: italic;
+}

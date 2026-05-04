@@ -17,7 +17,10 @@
     "lint": "eslint src --ext .ts",
     "lint:fix": "eslint src --ext .ts --fix",
     "format": "prettier --write \"src/**/*.ts\"",
-    "format:check": "prettier --check \"src/**/*.ts\""
+    "format:check": "prettier --check \"src/**/*.ts\"",
+    "admin:dev": "cd src/admin && npm run dev",
+    "admin:build": "cd src/admin && npm run build",
+    "admin:install": "cd src/admin && npm install"
   },
   "keywords": [
     "message-queue",
