@@ -268,32 +268,53 @@ export class QueueInstance {
     // FIFO queues: only one message per group at a time
     const processedGroups = new Set<string>();
 
-    // Lease from distributed-core
-    const leases = await this.batchedQueue.leaseBatch('worker', {
-      maxMessages,
-      durationMs: visibilityTimeout * 1000,
-      nowMs: Date.now(),
-    });
+    // For FIFO queues, scan one at a time to find messages from different groups
+    // while preserving queue order. For standard queues, lease the batch at once.
+    let leases: Array<BatchLease<InternalMessage>>;
+    if (this.config.fifo_queue) {
+      leases = [];
+      const bq = this.batchedQueue as any;
+      const pendingCount = bq.pendingCount?.() ?? bq.pending?.length ?? 0;
+      const skipped: Array<BatchLease<InternalMessage>> = [];
+
+      for (let i = 0; i < pendingCount && leases.length < maxMessages; i++) {
+        const batch = await this.batchedQueue.leaseBatch('worker', {
+          maxMessages: 1,
+          durationMs: visibilityTimeout * 1000,
+          nowMs: Date.now(),
+        });
+        if (batch.length === 0) break;
+        const lease = batch[0];
+        const msg = lease.envelope.body;
+        const gid = msg.message_group_id;
+
+        if (gid && (this.fifoGroupLocks.get(gid) || processedGroups.has(gid))) {
+          skipped.push(lease);
+          continue;
+        }
+
+        if (gid) {
+          this.fifoGroupLocks.set(gid, true);
+          processedGroups.add(gid);
+        }
+        leases.push(lease);
+      }
+
+      // Return skipped messages to the queue in reverse order to preserve ordering
+      for (let i = skipped.length - 1; i >= 0; i--) {
+        await this.batchedQueue.nackBatch([skipped[i]], { retry: true });
+      }
+    } else {
+      leases = await this.batchedQueue.leaseBatch('worker', {
+        maxMessages,
+        durationMs: visibilityTimeout * 1000,
+        nowMs: Date.now(),
+      });
+    }
 
     for (const lease of leases) {
       const internalMessage = lease.envelope.body;
       const attemptCount = lease.attemptCount;
-
-      // FIFO group lock check
-      if (this.config.fifo_queue && internalMessage.message_group_id) {
-        if (this.fifoGroupLocks.get(internalMessage.message_group_id)) {
-          // Release this lease back
-          await this.batchedQueue.nackBatch([lease], { retry: true });
-          continue;
-        }
-        if (processedGroups.has(internalMessage.message_group_id)) {
-          // Release this lease back
-          await this.batchedQueue.nackBatch([lease], { retry: true });
-          continue;
-        }
-        this.fifoGroupLocks.set(internalMessage.message_group_id, true);
-        processedGroups.add(internalMessage.message_group_id);
-      }
 
       // Update receive count and timestamp
       const approximate_receive_count = attemptCount + 1;
