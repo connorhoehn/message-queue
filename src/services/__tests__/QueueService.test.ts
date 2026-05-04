@@ -584,3 +584,190 @@ describe('QueueService - FIFO queue semantics', () => {
     expect(response.messages.length).toBeGreaterThanOrEqual(1);
   });
 });
+
+describe('QueueService - edge cases', () => {
+  let queueService: QueueService;
+
+  beforeEach(async () => {
+    queueService = new QueueService();
+    await queueService.createQueue({
+      queue_name: 'edge-case-queue',
+      configuration: {},
+    });
+  });
+
+  describe('Purge rate limiting', () => {
+    test('should enforce 60-second cooldown on consecutive purge calls', async () => {
+      await queueService.sendMessage({
+        queue_name: 'edge-case-queue',
+        message_body: 'Test message',
+      });
+
+      // First purge succeeds
+      await queueService.purgeQueue({ queue_name: 'edge-case-queue' });
+
+      // Second purge within 60 seconds should fail
+      await expect(
+        queueService.purgeQueue({ queue_name: 'edge-case-queue' })
+      ).rejects.toThrow('Purge in progress');
+    });
+
+    test('should allow purge after cooldown expires', async () => {
+      await queueService.sendMessage({
+        queue_name: 'edge-case-queue',
+        message_body: 'Test message 1',
+      });
+
+      // First purge
+      await queueService.purgeQueue({ queue_name: 'edge-case-queue' });
+
+      // Mock time advancing by 61 seconds
+      const queue = queueService.getQueue('edge-case-queue')!;
+      (queue as any).lastPurgeTimestamp = Date.now() - 61000;
+
+      await queueService.sendMessage({
+        queue_name: 'edge-case-queue',
+        message_body: 'Test message 2',
+      });
+
+      // Second purge after cooldown should succeed
+      const response = await queueService.purgeQueue({ queue_name: 'edge-case-queue' });
+      expect(response.success).toBe(true);
+    });
+  });
+
+  describe('Receipt handle validation', () => {
+    test('should reject deleteMessage with non-existent receipt handle', async () => {
+      await expect(
+        queueService.deleteMessage({
+          queue_name: 'edge-case-queue',
+          receipt_handle: 'invalid-receipt-handle-12345',
+        })
+      ).rejects.toThrow('Invalid receipt handle');
+    });
+
+    test('should reject changeMessageVisibility with non-existent receipt handle', async () => {
+      await expect(
+        queueService.changeMessageVisibility({
+          queue_name: 'edge-case-queue',
+          receipt_handle: 'invalid-receipt-handle-67890',
+          visibility_timeout: 30,
+        })
+      ).rejects.toThrow('Invalid receipt handle');
+    });
+
+    test('should reject operations on already-deleted message', async () => {
+      await queueService.sendMessage({
+        queue_name: 'edge-case-queue',
+        message_body: 'Test message',
+      });
+
+      const receiveResponse = await queueService.receiveMessage({
+        queue_name: 'edge-case-queue',
+      });
+
+      const receiptHandle = receiveResponse.messages[0].receipt_handle;
+
+      // Delete the message
+      await queueService.deleteMessage({
+        queue_name: 'edge-case-queue',
+        receipt_handle: receiptHandle,
+      });
+
+      // Trying to change visibility on deleted message should fail
+      await expect(
+        queueService.changeMessageVisibility({
+          queue_name: 'edge-case-queue',
+          receipt_handle: receiptHandle,
+          visibility_timeout: 60,
+        })
+      ).rejects.toThrow('Invalid receipt handle');
+    });
+  });
+
+  describe('Visibility timeout changes', () => {
+    test('should invalidate old receipt handle after visibility change', async () => {
+      await queueService.sendMessage({
+        queue_name: 'edge-case-queue',
+        message_body: 'Test message',
+      });
+
+      const receiveResponse = await queueService.receiveMessage({
+        queue_name: 'edge-case-queue',
+      });
+
+      const oldReceiptHandle = receiveResponse.messages[0].receipt_handle;
+
+      // Change visibility timeout
+      await queueService.changeMessageVisibility({
+        queue_name: 'edge-case-queue',
+        receipt_handle: oldReceiptHandle,
+        visibility_timeout: 120,
+      });
+
+      // Old receipt handle should now be invalid
+      await expect(
+        queueService.deleteMessage({
+          queue_name: 'edge-case-queue',
+          receipt_handle: oldReceiptHandle,
+        })
+      ).rejects.toThrow('Invalid receipt handle');
+    });
+  });
+
+  describe('FIFO receipt handle behavior', () => {
+    beforeEach(async () => {
+      await queueService.createQueue({
+        queue_name: 'fifo-edge-queue.fifo',
+        configuration: {
+          fifo_queue: true,
+        },
+      });
+    });
+
+    test('should release FIFO group lock when message is deleted', async () => {
+      await queueService.sendMessage({
+        queue_name: 'fifo-edge-queue.fifo',
+        message_body: 'Message 1',
+        message_group_id: 'group-1',
+        message_deduplication_id: 'dedup-1',
+      });
+
+      await queueService.sendMessage({
+        queue_name: 'fifo-edge-queue.fifo',
+        message_body: 'Message 2',
+        message_group_id: 'group-1',
+        message_deduplication_id: 'dedup-2',
+      });
+
+      // Receive first message
+      const receiveResponse1 = await queueService.receiveMessage({
+        queue_name: 'fifo-edge-queue.fifo',
+      });
+
+      expect(receiveResponse1.messages).toHaveLength(1);
+      const receiptHandle = receiveResponse1.messages[0].receipt_handle;
+
+      // Second receive should return empty (group locked)
+      const receiveResponse2 = await queueService.receiveMessage({
+        queue_name: 'fifo-edge-queue.fifo',
+      });
+
+      expect(receiveResponse2.messages).toHaveLength(0);
+
+      // Delete first message
+      await queueService.deleteMessage({
+        queue_name: 'fifo-edge-queue.fifo',
+        receipt_handle: receiptHandle,
+      });
+
+      // Now second message should be available
+      const receiveResponse3 = await queueService.receiveMessage({
+        queue_name: 'fifo-edge-queue.fifo',
+      });
+
+      expect(receiveResponse3.messages).toHaveLength(1);
+      expect(receiveResponse3.messages[0].body).toBe('Message 2');
+    });
+  });
+});
