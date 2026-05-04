@@ -41,6 +41,8 @@ export interface SendMessageRequest {
   delay_seconds?: number;
   message_group_id?: string;
   message_deduplication_id?: string;
+  producer_id?: string;
+  sequence_number?: number;
 }
 
 export interface MessageAttributeValue {

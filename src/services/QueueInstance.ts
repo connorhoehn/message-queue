@@ -52,6 +52,13 @@ export interface InternalMessage {
   sequence_number?: string;
 }
 
+interface ProducerState {
+  producerId: string;
+  highestSequence: number;
+  lastActiveMs: number;
+  messageIds: Map<number, string>; // sequence -> message_id
+}
+
 export class QueueInstance extends EventEmitter {
   private config: QueueConfiguration;
   private batchedQueue: BatchedQueue<InternalMessage>;
@@ -66,6 +73,8 @@ export class QueueInstance extends EventEmitter {
   private dlqCallback?: (envelope: Envelope<InternalMessage>) => Promise<void>;
   private isShuttingDown = false;
   private dedupCleanupTimer?: NodeJS.Timeout;
+  private producerStates: Map<string, ProducerState> = new Map(); // producer_id -> state
+  private producerCleanupTimer?: NodeJS.Timeout;
 
   constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>) {
     super();
@@ -97,6 +106,28 @@ export class QueueInstance extends EventEmitter {
       }, 60000);
     }
 
+    // Start producer state cleanup (runs every 60s, expires after 5 minutes)
+    if (!config.fifo_queue) {
+      this.producerCleanupTimer = setInterval(() => {
+        const now = Date.now();
+        const expiredProducers: string[] = [];
+        for (const [producerId, state] of this.producerStates.entries()) {
+          if (now - state.lastActiveMs > 300000) { // 5 minutes
+            expiredProducers.push(producerId);
+          }
+        }
+        for (const producerId of expiredProducers) {
+          this.producerStates.delete(producerId);
+        }
+        if (expiredProducers.length > 0) {
+          logger.debug(
+            { queue: this.config.queue_name, expiredCount: expiredProducers.length },
+            'Expired producer states cleaned up'
+          );
+        }
+      }, 60000);
+    }
+
     // Initialize DLQ if redrive policy configured
     if (config.redrive_policy) {
       this.deadLetterQueue = new InMemoryDeadLetterQueue({
@@ -120,6 +151,8 @@ export class QueueInstance extends EventEmitter {
       delay_seconds,
       message_group_id,
       message_deduplication_id,
+      producer_id,
+      sequence_number,
     } = request;
 
     // Validate message size
@@ -132,8 +165,55 @@ export class QueueInstance extends EventEmitter {
       throw new Error('message_group_id is required for FIFO queues');
     }
 
+    // Idempotent producer support (standard queues only)
+    if (!this.config.fifo_queue && producer_id !== undefined && sequence_number !== undefined) {
+      let producerState = this.producerStates.get(producer_id);
+
+      if (!producerState) {
+        // First message from this producer
+        producerState = {
+          producerId: producer_id,
+          highestSequence: sequence_number,
+          lastActiveMs: Date.now(),
+          messageIds: new Map([[sequence_number, uuidv4()]]),
+        };
+        this.producerStates.set(producer_id, producerState);
+      } else {
+        // Check sequence number
+        if (sequence_number <= producerState.highestSequence) {
+          // Duplicate or out-of-order
+          const existingMessageId = producerState.messageIds.get(sequence_number);
+          if (existingMessageId) {
+            // Return the original message ID for exact duplicate
+            logger.debug({ producer_id, sequence_number, message_id: existingMessageId }, 'Duplicate send detected');
+            return {
+              message_id: existingMessageId,
+              md5_of_message_body: crypto.createHash('md5').update(message_body).digest('hex'),
+            };
+          } else {
+            // Out-of-order or gap
+            throw new Error(`OutOfOrderSequenceException: sequence ${sequence_number} <= ${producerState.highestSequence}`);
+          }
+        }
+
+        // Accept new message
+        const newMessageId = uuidv4();
+        producerState.highestSequence = sequence_number;
+        producerState.lastActiveMs = Date.now();
+        producerState.messageIds.set(sequence_number, newMessageId);
+
+        // Prune old sequences (keep last 100)
+        if (producerState.messageIds.size > 100) {
+          const sortedSeqs = Array.from(producerState.messageIds.keys()).sort((a, b) => a - b);
+          for (let i = 0; i < sortedSeqs.length - 100; i++) {
+            producerState.messageIds.delete(sortedSeqs[i]);
+          }
+        }
+      }
+    }
+
     // Generate message ID
-    const message_id = uuidv4();
+    const message_id = this.producerStates.get(producer_id!)?.messageIds.get(sequence_number!) ?? uuidv4();
 
     // FIFO deduplication
     let dedup_id = message_deduplication_id;
