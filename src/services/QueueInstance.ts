@@ -63,6 +63,7 @@ export class QueueInstance {
   private deadLetterQueue?: DeadLetterQueue<InternalMessage>;
   private fifoGroupLocks: Map<string, boolean> = new Map(); // group_id -> locked
   private dlqCallback?: (envelope: Envelope<InternalMessage>) => Promise<void>;
+  private isShuttingDown = false;
 
   constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>) {
     this.config = config;
@@ -94,6 +95,10 @@ export class QueueInstance {
   }
 
   async sendMessage(request: SendMessageRequest): Promise<SendMessageResponse> {
+    if (this.isShuttingDown) {
+      throw new Error('Queue is shutting down');
+    }
+
     const {
       message_body,
       message_attributes,
@@ -517,9 +522,49 @@ export class QueueInstance {
     return 0;
   }
 
-  async shutdown(): Promise<void> {
+  async shutdown(drainTimeoutMs: number = 30000): Promise<void> {
+    this.isShuttingDown = true;
+    logger.info({ queue: this.config.queue_name }, 'Queue shutdown initiated');
+
     // Stop the delayed sweeper
     await this.delayedSweeper.stop();
+
+    // Wait for in-flight messages to complete or timeout
+    const startDrain = Date.now();
+    const batchedQueue = this.batchedQueue as any;
+    const inflightMap: Map<string, any> | undefined = batchedQueue.inflight;
+
+    if (inflightMap) {
+      while (inflightMap.size > 0 && Date.now() - startDrain < drainTimeoutMs) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+
+      // Nack remaining in-flight messages after timeout
+      if (inflightMap.size > 0) {
+        logger.warn(
+          { queue: this.config.queue_name, count: inflightMap.size },
+          'Nacking remaining in-flight messages after drain timeout'
+        );
+
+        const remainingLeases = Array.from(inflightMap.values());
+        try {
+          await this.batchedQueue.nackBatch(remainingLeases, { retry: true });
+        } catch (err) {
+          logger.error(
+            { queue: this.config.queue_name, error: err },
+            'Error nacking messages during shutdown'
+          );
+        }
+      }
+    }
+
+    // Clear receipt handles
+    this.receiptHandles.clear();
+
+    // Clear FIFO group locks
+    this.fifoGroupLocks.clear();
+
+    logger.info({ queue: this.config.queue_name }, 'Queue shutdown complete');
   }
 
   getDLQ(): DeadLetterQueue<InternalMessage> | undefined {

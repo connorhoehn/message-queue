@@ -295,4 +295,14 @@ export class QueueService {
   } {
     return consumerGroupManager.getGroupInfo(groupId);
   }
+
+  async shutdownAll(drainTimeoutMs: number = 30000): Promise<void> {
+    const queueNames = Array.from(this.queues.keys());
+    await Promise.all(
+      queueNames.map((name) => {
+        const queue = this.queues.get(name);
+        return queue ? queue.shutdown(drainTimeoutMs) : Promise.resolve();
+      })
+    );
+  }
 }
