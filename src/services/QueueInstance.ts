@@ -1,6 +1,6 @@
 // QueueInstance — per-queue state wrapper around BatchedQueue
 
-import { BatchedQueue } from 'distributed-core';
+import type { BatchedQueue } from 'distributed-core';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import logger from '../logger.js';
