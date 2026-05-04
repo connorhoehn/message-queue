@@ -1,8 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { fetchQueues, fetchQueueInspection } from '../api';
 import type { Queue } from '../types';
+import Sparkline from './Sparkline';
 import './QueueList.css';
+
+const MAX_HISTORY_POINTS = 30; // 30 points = 1 minute at 2s interval
 
 export default function QueueList() {
   const [queues, setQueues] = useState<Queue[]>([]);
@@ -10,6 +13,7 @@ export default function QueueList() {
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   const navigate = useNavigate();
+  const depthHistory = useRef<Map<string, number[]>>(new Map());
 
   const loadQueues = async () => {
     try {
@@ -19,11 +23,20 @@ export default function QueueList() {
         queueNames.map(async (name) => {
           try {
             const inspection = await fetchQueueInspection(name);
+            const depth = inspection.total_messages;
+
+            // Update depth history
+            const history = depthHistory.current.get(name) || [];
+            history.push(depth);
+            if (history.length > MAX_HISTORY_POINTS) {
+              history.shift();
+            }
+            depthHistory.current.set(name, history);
 
             return {
               name,
               type: name.endsWith('.fifo') ? 'fifo' as const : 'standard' as const,
-              depth: inspection.total_messages,
+              depth,
               in_flight: inspection.in_flight_messages,
               created_at: new Date().toISOString(),
             };
@@ -94,28 +107,35 @@ export default function QueueList() {
               <th>Name</th>
               <th>Type</th>
               <th>Depth</th>
+              <th>Trend (30min)</th>
               <th>In Flight</th>
               <th>DLQ Depth</th>
             </tr>
           </thead>
           <tbody>
-            {filteredQueues.map((queue) => (
-              <tr
-                key={queue.name}
-                onClick={() => navigate(`/queues/${queue.name}`)}
-                className="clickable-row"
-              >
-                <td className="queue-name">{queue.name}</td>
-                <td>
-                  <span className={`type-badge ${queue.type}`}>
-                    {queue.type.toUpperCase()}
-                  </span>
-                </td>
-                <td>{queue.depth}</td>
-                <td>{queue.in_flight}</td>
-                <td>{queue.dlq_depth ?? '-'}</td>
-              </tr>
-            ))}
+            {filteredQueues.map((queue) => {
+              const history = depthHistory.current.get(queue.name) || [];
+              return (
+                <tr
+                  key={queue.name}
+                  onClick={() => navigate(`/queues/${queue.name}`)}
+                  className="clickable-row"
+                >
+                  <td className="queue-name">{queue.name}</td>
+                  <td>
+                    <span className={`type-badge ${queue.type}`}>
+                      {queue.type.toUpperCase()}
+                    </span>
+                  </td>
+                  <td>{queue.depth}</td>
+                  <td className="sparkline-cell">
+                    <Sparkline data={history} width={100} height={30} />
+                  </td>
+                  <td>{queue.in_flight}</td>
+                  <td>{queue.dlq_depth ?? '-'}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       )}

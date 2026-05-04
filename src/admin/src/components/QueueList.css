@@ -116,3 +116,12 @@
 .btn-create:hover {
   background-color: var(--accent-hover);
 }
+
+.sparkline-cell {
+  padding: 0.5rem 1rem !important;
+}
+
+.sparkline {
+  display: block;
+  opacity: 0.8;
+}
