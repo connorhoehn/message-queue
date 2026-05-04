@@ -64,6 +64,7 @@ export interface ReceiveMessageRequest {
   attribute_names?: string[];
   message_attribute_names?: string[];
   receive_request_attempt_id?: string;
+  filter_expression?: string;
 }
 
 export interface ReceiveMessageResponse {

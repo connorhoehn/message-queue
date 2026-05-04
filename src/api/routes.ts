@@ -132,6 +132,7 @@ export function createQueueRoutes(queueService: QueueService) {
         wait_time_seconds: req.query.waitTimeSeconds
           ? parseInt(req.query.waitTimeSeconds as string, 10)
           : undefined,
+        filter_expression: req.query.filterExpression as string | undefined,
       });
       res.json(response);
     } catch (err) {

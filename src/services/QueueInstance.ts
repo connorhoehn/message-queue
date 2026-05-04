@@ -4,6 +4,7 @@ import { BatchedQueue } from 'distributed-core';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import logger from '../logger.js';
+import { MessageFilter } from './MessageFilter.js';
 import type {
   QueueConfiguration,
   Message,
@@ -229,6 +230,16 @@ export class QueueInstance {
         }
         this.fifoGroupLocks.set(internalMessage.message_group_id, true);
         processedGroups.add(internalMessage.message_group_id);
+      }
+
+      // Check filter expression
+      if (request.filter_expression) {
+        const matches = MessageFilter.matches(request.filter_expression, internalMessage.attributes);
+        if (!matches) {
+          // Message doesn't match filter - re-enqueue without consuming
+          await this.batchedQueue.enqueue({ id: item.id, data: internalMessage, delay: 0 });
+          continue;
+        }
       }
 
       // Update receive count and timestamp
