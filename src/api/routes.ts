@@ -428,5 +428,20 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     }
   });
 
+  // Admin: Get cluster rebalance status
+  router.get('/api/v1/cluster/rebalance/status', async (_req, res, next) => {
+    try {
+      const status = queueService.getRebalanceStatus();
+      res.json({
+        in_progress: status.inProgress,
+        last_completed_at: status.lastCompletedAt,
+        last_reason: status.lastReason,
+        total_transfers: status.totalTransfers,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   return router;
 }

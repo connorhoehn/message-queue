@@ -30,6 +30,15 @@ async function main() {
 
   const queueService = new QueueService();
 
+  // Wire cluster to QueueService for partition rebalancing
+  if (clusterManager) {
+    const cluster = clusterManager.getCluster();
+    if (cluster) {
+      queueService.setCluster(cluster);
+      logger.info('Cluster wired to QueueService for partition rebalancing');
+    }
+  }
+
   // Start retention sweeper
   const retentionSweeper = new RetentionSweeper(queueService, 300); // 5 minutes
   retentionSweeper.start();

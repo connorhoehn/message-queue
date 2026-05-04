@@ -1,6 +1,6 @@
 // QueueService — core orchestrator wrapping distributed-core primitives
 
-import { InMemoryBatchedQueue } from 'distributed-core';
+import { InMemoryBatchedQueue, Cluster, RebalanceManager } from 'distributed-core';
 import logger from '../logger.js';
 import type {
   QueueConfiguration,
@@ -34,6 +34,18 @@ import {
 
 export class QueueService {
   private queues: Map<string, QueueInstance> = new Map();
+  private rebalanceManager: RebalanceManager | null = null;
+  private rebalanceStatus: {
+    inProgress: boolean;
+    lastCompletedAt: number | null;
+    lastReason: string | null;
+    totalTransfers: number;
+  } = {
+    inProgress: false,
+    lastCompletedAt: null,
+    lastReason: null,
+    totalTransfers: 0,
+  };
 
   async createQueue(request: CreateQueueRequest): Promise<CreateQueueResponse> {
     const { queue_name, configuration } = request;
@@ -296,7 +308,84 @@ export class QueueService {
     return consumerGroupManager.getGroupInfo(groupId);
   }
 
+  /**
+   * Wire cluster for multi-node coordination and partition rebalancing
+   */
+  setCluster(cluster: Cluster): void {
+    // Initialize RebalanceManager for automatic partition reassignment
+    this.rebalanceManager = new RebalanceManager(cluster.router, cluster.clusterManager, {
+      autoRebalanceIntervalMs: 0, // Manual triggers only (on membership change)
+      rebalancePolicy: {
+        maxTransfersPerSecond: 20, // Rate limit transfers to 20/sec
+        jitterMs: 2000, // 2s jitter to desync nodes
+      },
+    });
+
+    // Track rebalance events for the admin endpoint
+    this.rebalanceManager.on('rebalance:triggered', ({ reason }: { reason: string }) => {
+      this.rebalanceStatus.inProgress = true;
+      logger.info({ reason }, 'Partition rebalance triggered');
+    });
+
+    this.rebalanceManager.on(
+      'rebalance:completed',
+      ({ reason, durationMs }: { reason: string; durationMs: number }) => {
+        this.rebalanceStatus.inProgress = false;
+        this.rebalanceStatus.lastCompletedAt = Date.now();
+        this.rebalanceStatus.lastReason = reason;
+        logger.info({ reason, durationMs }, 'Partition rebalance completed');
+      }
+    );
+
+    this.rebalanceManager.on(
+      'rebalance:transferred',
+      ({ resourceId, fromNode, toNode }: { resourceId: string; fromNode: string; toNode: string }) => {
+        this.rebalanceStatus.totalTransfers += 1;
+        logger.info({ resourceId, fromNode, toNode }, 'Queue partition transferred');
+      }
+    );
+
+    // Trigger rebalance when nodes join/leave
+    cluster.clusterManager.on('member:joined', ({ nodeId }: { nodeId: string }) => {
+      logger.info({ nodeId }, 'Node joined, triggering rebalance');
+      this.rebalanceManager?.rebalanceNow('member-joined');
+    });
+
+    cluster.clusterManager.on('member:left', ({ nodeId }: { nodeId: string }) => {
+      logger.info({ nodeId }, 'Node left, triggering rebalance');
+      this.rebalanceManager?.rebalanceNow('member-left');
+    });
+
+    cluster.clusterManager.on('member:failed', ({ nodeId }: { nodeId: string }) => {
+      logger.warn({ nodeId }, 'Node failed, triggering rebalance');
+      this.rebalanceManager?.rebalanceNow('member-left');
+    });
+
+    // Start the rebalance manager
+    this.rebalanceManager.start();
+
+    logger.info('Cluster and RebalanceManager wired to QueueService');
+  }
+
+  /**
+   * Get current partition rebalance status (for admin API)
+   */
+  getRebalanceStatus(): {
+    inProgress: boolean;
+    lastCompletedAt: number | null;
+    lastReason: string | null;
+    totalTransfers: number;
+  } {
+    return { ...this.rebalanceStatus };
+  }
+
   async shutdownAll(drainTimeoutMs: number = 30000): Promise<void> {
+    // Stop rebalance manager first
+    if (this.rebalanceManager) {
+      await this.rebalanceManager.stop();
+      this.rebalanceManager = null;
+    }
+
     const queueNames = Array.from(this.queues.keys());
     await Promise.all(
       queueNames.map((name) => {
