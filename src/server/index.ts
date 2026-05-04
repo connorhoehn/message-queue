@@ -7,9 +7,13 @@ import { QueueService } from '../services/QueueService.js';
 import { RetentionSweeper } from '../services/RetentionSweeper.js';
 import { WebSocketService } from '../services/WebSocketService.js';
 import { initClusterManager } from '../services/ClusterManager.js';
+import { initTracing, shutdownTracing } from '../tracing.js';
 import { createApp } from './app.js';
 
 async function main() {
+  // Initialize OpenTelemetry tracing first
+  initTracing('message-queue');
+
   const config = loadConfig();
 
   // Initialize cluster if enabled
@@ -96,6 +100,9 @@ async function main() {
       await clusterManager.stop();
       logger.info('Cluster manager stopped');
     }
+
+    // Shutdown OpenTelemetry
+    await shutdownTracing();
 
     const elapsed = Date.now() - startTime;
     logger.info({ signal, elapsed_ms: elapsed }, 'Graceful shutdown complete');
