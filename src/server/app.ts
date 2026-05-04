@@ -70,6 +70,9 @@ export function createApp(queueService: QueueService) {
 
   app.use(express.json({ limit: `${config.maxMessageSize}b` }));
 
+  // Serve admin UI static files (production builds only)
+  app.use('/admin', express.static('dist/admin'));
+
   // Health check
   app.get('/health', (_req, res) => {
     res.json({ status: 'healthy' });

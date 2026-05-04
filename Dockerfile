@@ -1,6 +1,6 @@
 # Multi-stage build for message queue service
 
-# Stage 1: Build TypeScript
+# Stage 1: Build TypeScript server
 FROM node:20-alpine AS builder
 
 WORKDIR /app
@@ -18,7 +18,24 @@ COPY src ./src
 # Build TypeScript
 RUN npm run build
 
-# Stage 2: Production runtime
+# Stage 2: Build admin UI
+FROM node:20-alpine AS admin-builder
+
+WORKDIR /app/admin
+
+# Copy admin package files
+COPY src/admin/package*.json ./
+
+# Install admin dependencies
+RUN npm ci
+
+# Copy admin source
+COPY src/admin ./
+
+# Build admin UI (Vite production build)
+RUN npm run build
+
+# Stage 3: Production runtime
 FROM node:20-alpine
 
 WORKDIR /app
@@ -29,6 +46,9 @@ RUN npm ci --only=production && npm cache clean --force
 
 # Copy built application from builder
 COPY --from=builder /app/dist ./dist
+
+# Copy built admin UI from admin-builder
+COPY --from=admin-builder /app/admin/dist ./dist/admin
 
 # Create non-root user
 RUN addgroup -g 1001 -S nodejs && adduser -S nodejs -u 1001
