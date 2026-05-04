@@ -456,5 +456,25 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     }
   });
 
+  // Cluster status endpoint
+  router.get('/cluster/status', async (_req, res, next) => {
+    try {
+      // TODO: wire ClusterManager once RaftNode access is resolved (#651, #646)
+      // For now, return basic node info
+      const nodeId = process.env.NODE_ID || 'node-0';
+
+      res.json({
+        node_id: nodeId,
+        role: 'standalone', // will be 'leader' | 'follower' | 'candidate' once cluster is wired
+        term: 0,
+        peers: [],
+        shard_assignments: [],
+        uptime_seconds: Math.floor(process.uptime()),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   return router;
 }
