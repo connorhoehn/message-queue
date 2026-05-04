@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Link, useParams, useLocation } from 'reac
 import { useState, useEffect } from 'react';
 import QueueList from './components/QueueList';
 import QueueDetail from './components/QueueDetail';
+import QueueSettings from './components/QueueSettings';
 import DLQManager from './components/DLQManager';
 import ConsumerGroupMonitor from './components/ConsumerGroupMonitor';
 import MetricsDashboard from './components/MetricsDashboard';
@@ -110,6 +111,14 @@ function Breadcrumbs() {
     }
 
     if (params.queueName) {
+      if (path.includes('/settings')) {
+        return [
+          { label: 'Dashboard', path: '/' },
+          { label: 'Queues', path: '/queues' },
+          { label: params.queueName, path: `/queues/${params.queueName}` },
+          { label: 'Settings' },
+        ];
+      }
       return [
         { label: 'Dashboard', path: '/' },
         { label: 'Queues', path: '/queues' },
@@ -190,6 +199,7 @@ function AppContent() {
             <Route path="/queues" element={<QueueList />} />
             <Route path="/queues/create" element={<CreateQueueForm />} />
             <Route path="/queues/:queueName" element={<QueueDetail />} />
+            <Route path="/queues/:queueName/settings" element={<QueueSettings />} />
             <Route path="/dlq" element={<DLQManager />} />
             <Route path="/consumers" element={<ConsumerGroupMonitor />} />
             <Route path="/metrics" element={<MetricsDashboard />} />
