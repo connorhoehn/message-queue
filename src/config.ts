@@ -9,6 +9,7 @@ export interface AppConfig {
   defaultVisibilityTimeout: number;
   defaultRetentionPeriod: number;
   metricsEnabled: boolean;
+  consumerGroupPartitions: number;
 }
 
 function parseArray(value: string | undefined, defaultValue: string[]): string[] {
@@ -32,5 +33,6 @@ export function loadConfig(): AppConfig {
     defaultVisibilityTimeout: parseNumber(process.env.DEFAULT_VISIBILITY_TIMEOUT, 30),
     defaultRetentionPeriod: parseNumber(process.env.DEFAULT_RETENTION_PERIOD, 345600), // 4 days
     metricsEnabled: process.env.METRICS_ENABLED !== 'false',
+    consumerGroupPartitions: parseNumber(process.env.CONSUMER_GROUP_PARTITIONS, 10),
   };
 }

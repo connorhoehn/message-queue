@@ -9,6 +9,7 @@ import { InMemoryConsumerGroup } from 'distributed-core/dist/messaging/queue/Con
 import type { Assignor } from 'distributed-core/dist/messaging/queue/Assignor.js';
 import { RangeAssignor, RoundRobinAssignor } from 'distributed-core/dist/messaging/queue/Assignor.js';
 import { InMemoryOffsetStore } from 'distributed-core/dist/messaging/queue/OffsetStore.js';
+import { loadConfig } from '../config.js';
 import logger from '../logger.js';
 
 export interface PartitionAssignment {
@@ -56,9 +57,8 @@ export class ConsumerGroupManager {
     const assignor: Assignor =
       strategy === 'round-robin' ? new RoundRobinAssignor() : new RangeAssignor();
 
-    // Fixed partition count for now (should be configurable via env var - see task #540)
-    const partitionCount = 10;
-    const partitions = Array.from({ length: partitionCount }, (_, i) => String(i));
+    const config = loadConfig();
+    const partitions = Array.from({ length: config.consumerGroupPartitions }, (_, i) => String(i));
 
     return new InMemoryConsumerGroup({
       groupId,
