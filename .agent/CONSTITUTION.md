@@ -6,9 +6,8 @@
 
 ## Mission
 
-*To be refined by the kickoff audit task. Until then: extend the
-existing repo at `/Users/connor.hoehn/Projects/message-queue` consistent with its README, planning
-docs, and recent commit history.*
+Build a Rust-based SQS-compliant message queue with React admin UI,
+integrated with distributed-core for multi-node coordination.
 
 ## Scope
 
@@ -44,19 +43,33 @@ docs, and recent commit history.*
 
 ## Current phase
 
-**Unknown — to be determined by the kickoff audit task.**
+**Phase 1: Foundation — Rust + Core Integration**
 
-The audit reads `.planning/STATE.md`, `.planning/ROADMAP.md`,
-`.planning/MILESTONES.md`, any `*-HANDOFF.md` docs, and recent git
-log. It then proposes a real `## Current phase` + `## Phase
-north-star` via handoff to orchestrator.
+### Phase north-star
 
-Until the audit lands: idle when the dispatched queue is empty.
-Don't self-generate against this placeholder.
+Rust-based message queue library with SQS-compliant semantics (send,
+receive, delete, visibility timeout, DLQ, FIFO) integrated with
+distributed-core for multi-node coordination. Core library stable; no
+UI or HTTP server yet.
 
-## Self-driven backlog (placeholder — to be populated by kickoff audit)
+### Exit criteria
 
-The audit task will populate this section.
+Rust project configured, core primitives implemented, distributed-core
+integration, unit tests green ≥80% coverage. No npm, HTTP, or React
+yet (Phase 2).
+
+## Self-driven backlog
+
+1. **P1**: Bootstrap Rust project structure (~40 LOC)
+2. **P1**: Define core message types + in-memory queue stub (~120 LOC)
+3. **P1**: Integrate distributed-core for cross-node state (~180 LOC)
+4. **P2**: Implement visibility timeout (~100 LOC)
+5. **P2**: Implement dead-letter queue (DLQ) (~90 LOC)
+6. **P2**: Implement FIFO ordering (~140 LOC)
+7. **P3**: Add structured logging (tracing crate) (~60 LOC)
+8. **P3**: Add metrics (prometheus) (~80 LOC)
+9. **P3**: Property-based tests for queue invariants (~120 LOC)
+10. **P3**: Benchmarks for send/receive throughput (~70 LOC)
 
 ## User-facing framing
 
@@ -102,11 +115,10 @@ never silent-commit constitution changes.
 
 ## Cross-repo contracts
 
-To be determined by the kickoff audit. Default assumption: this is a
-leaf application; producers it depends on are external (npm packages,
-cloud SDKs). All cross-project dependencies must follow the project
-linkage rules in `worker-template.md` — git-published artifacts only,
-no filesystem coupling, no auto-correlation across languages.
+`distributed-core` is a sibling agent-hub repo at
+`/Users/connor.hoehn/projects/distributed-core`. Cross-repo integration
+uses git-published artifacts only per worker-template.md rules — no
+filesystem coupling, no auto-correlation across languages.
 
 ## Kill-switch
 
