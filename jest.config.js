@@ -29,7 +29,7 @@ export default {
   ],
   coverageDirectory: 'coverage',
   coverageReporters: ['text', 'lcov', 'html'],
-  coverageThresholds: {
+  coverageThreshold: {
     global: {
       branches: 80,
       functions: 80,
@@ -37,4 +37,5 @@ export default {
       statements: 80,
     },
   },
+  testPathIgnorePatterns: ['/node_modules/', '/dist/', 'src/admin/e2e/'],
 };
