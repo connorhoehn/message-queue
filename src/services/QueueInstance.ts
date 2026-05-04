@@ -64,6 +64,7 @@ export class QueueInstance {
   private fifoGroupLocks: Map<string, boolean> = new Map(); // group_id -> locked
   private dlqCallback?: (envelope: Envelope<InternalMessage>) => Promise<void>;
   private isShuttingDown = false;
+  private dedupCleanupTimer?: NodeJS.Timeout;
 
   constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>) {
     this.config = config;
@@ -81,6 +82,18 @@ export class QueueInstance {
     });
     // Start the sweeper
     this.delayedSweeper.start();
+
+    // Start dedup store cleanup sweep (runs every 60s)
+    // Calling size() triggers lazy expiry cleanup in InMemoryDedupStore
+    if (config.fifo_queue) {
+      this.dedupCleanupTimer = setInterval(() => {
+        const size = this.dedupStore.size();
+        logger.debug(
+          { queue: this.config.queue_name, dedupStoreSize: size },
+          'Dedup store cleanup sweep'
+        );
+      }, 60000);
+    }
 
     // Initialize DLQ if redrive policy configured
     if (config.redrive_policy) {
@@ -528,6 +541,12 @@ export class QueueInstance {
 
     // Stop the delayed sweeper
     await this.delayedSweeper.stop();
+
+    // Stop dedup cleanup timer
+    if (this.dedupCleanupTimer) {
+      clearInterval(this.dedupCleanupTimer);
+      this.dedupCleanupTimer = undefined;
+    }
 
     // Wait for in-flight messages to complete or timeout
     const startDrain = Date.now();
