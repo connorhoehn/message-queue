@@ -237,4 +237,114 @@ describe('DLQ full lifecycle integration', () => {
       receipt_handle: dlqMsg.receipt_handle!,
     });
   }, 15000);
+
+  it('should respect max_messages limit when redriving from DLQ', async () => {
+    const mainQueue = 'main-redrive-limit';
+    const dlqName = 'main-redrive-limit-dlq';
+
+    // Create queues
+    await queueService.createQueue({ queue_name: mainQueue });
+    await queueService.createQueue({ queue_name: dlqName });
+
+    // Send 10 messages directly to DLQ
+    for (let i = 0; i < 10; i++) {
+      await queueService.sendMessage({
+        queue_name: dlqName,
+        message_body: `msg-${i}`,
+      });
+    }
+
+    // Verify DLQ has 10 messages
+    const dlqAttrs = await queueService.getQueueAttributes({ queue_name: dlqName });
+    const dlqCount = parseInt(dlqAttrs.attributes.ApproximateNumberOfMessages || '0', 10);
+    expect(dlqCount).toBe(10);
+
+    // Redrive with max_messages=5
+    const redriveResponse = await queueService.redriveMessages({
+      source_queue_name: dlqName,
+      target_queue_name: mainQueue,
+      max_messages: 5,
+    });
+
+    // Should only redrive 5 messages
+    expect(redriveResponse.messages_redriven).toBe(5);
+
+    // Verify 5 messages remain in DLQ
+    const dlqAfter = await queueService.getQueueAttributes({ queue_name: dlqName });
+    const dlqRemaining = parseInt(dlqAfter.attributes.ApproximateNumberOfMessages || '0', 10);
+    expect(dlqRemaining).toBe(5);
+
+    // Clean up
+    await queueService.deleteQueue({ queue_name: mainQueue });
+    await queueService.deleteQueue({ queue_name: dlqName });
+  }, 10000);
+
+  it('should redrive all messages when max_messages is not specified', async () => {
+    const mainQueue = 'main-redrive-all';
+    const dlqName = 'main-redrive-all-dlq';
+
+    await queueService.createQueue({
+      queue_name: mainQueue,
+      configuration: {
+        redrive_policy: {
+          dead_letter_target_arn: `arn:message-queue:queue:${dlqName}`,
+          max_receive_count: 1,
+        },
+      },
+    });
+    await queueService.createQueue({ queue_name: dlqName });
+
+    // Send 3 messages directly to DLQ for simplicity
+    for (let i = 0; i < 3; i++) {
+      await queueService.sendMessage({
+        queue_name: dlqName,
+        message_body: `msg-${i}`,
+      });
+    }
+
+    // Redrive without max_messages
+    const redriveResponse = await queueService.redriveMessages({
+      source_queue_name: dlqName,
+      target_queue_name: mainQueue,
+    });
+
+    // Should redrive all 3 messages
+    expect(redriveResponse.messages_redriven).toBe(3);
+
+    // Clean up
+    await queueService.deleteQueue({ queue_name: mainQueue });
+    await queueService.deleteQueue({ queue_name: dlqName });
+  }, 10000);
+
+  it('should reject redrive with invalid source queue', async () => {
+    const mainQueue = 'main-redrive-invalid';
+    await queueService.createQueue({ queue_name: mainQueue });
+
+    await expect(
+      queueService.redriveMessages({
+        source_queue_name: 'nonexistent-queue',
+        target_queue_name: mainQueue,
+        max_messages: 10,
+      })
+    ).rejects.toThrow('does not exist');
+
+    // Clean up
+    await queueService.deleteQueue({ queue_name: mainQueue });
+  });
+
+  it('should reject redrive with invalid target queue', async () => {
+    const dlqName = 'dlq-redrive-invalid-target';
+    await queueService.createQueue({ queue_name: dlqName });
+
+    await expect(
+      queueService.redriveMessages({
+        source_queue_name: dlqName,
+        target_queue_name: 'nonexistent-target',
+        max_messages: 10,
+      })
+    ).rejects.toThrow('does not exist');
+
+    // Clean up
+    await queueService.deleteQueue({ queue_name: dlqName });
+  });
 });
