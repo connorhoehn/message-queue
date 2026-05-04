@@ -97,9 +97,9 @@ describe('DLQ full lifecycle integration', () => {
     expect(dlqMessage.approximate_receive_count).toBeGreaterThanOrEqual(1);
 
     // Step 7: Inspect DLQ attributes to verify depth=1
-    const dlqInspectBeforeRedrive = await queueService.inspectQueue({ queue_name: dlqName });
-    expect(dlqInspectBeforeRedrive.approximate_number_of_messages).toBe(1);
-    expect(dlqInspectBeforeRedrive.approximate_number_of_messages_not_visible).toBe(1); // in-flight due to our receive
+    const dlqInspectBeforeRedrive = await queueService.getQueueAttributes({ queue_name: dlqName });
+    expect(Number(dlqInspectBeforeRedrive.attributes.ApproximateNumberOfMessages)).toBe(1);
+    expect(dlqInspectBeforeRedrive.attributes.ApproximateNumberOfMessages_not_visible).toBe(1); // in-flight due to our receive
 
     // Delete the DLQ message to reset the lease state for redrive test
     await queueService.deleteMessage({
@@ -131,8 +131,8 @@ describe('DLQ full lifecycle integration', () => {
     });
 
     // Step 8: Inspect DLQ before redrive - should have 1 message available
-    const dlqBeforeRedrive = await queueService.inspectQueue({ queue_name: dlqName });
-    expect(dlqBeforeRedrive.approximate_number_of_messages).toBe(1);
+    const dlqBeforeRedrive = await queueService.getQueueAttributes({ queue_name: dlqName });
+    expect(Number(dlqBeforeRedrive.attributes.ApproximateNumberOfMessages)).toBe(1);
 
     // Step 9: Redrive message back to main queue
     const redriveResponse = await queueService.redriveMessages({
@@ -144,11 +144,11 @@ describe('DLQ full lifecycle integration', () => {
     expect(redriveResponse.messages_redriven).toBe(1);
 
     // Step 10: Verify DLQ depth=0 and main queue depth=1 after redrive
-    const dlqAfterRedrive = await queueService.inspectQueue({ queue_name: dlqName });
-    expect(dlqAfterRedrive.approximate_number_of_messages).toBe(0);
+    const dlqAfterRedrive = await queueService.getQueueAttributes({ queue_name: dlqName });
+    expect(Number(dlqAfterRedrive.attributes.ApproximateNumberOfMessages)).toBe(0);
 
-    const mainAfterRedrive = await queueService.inspectQueue({ queue_name: mainQueue });
-    expect(mainAfterRedrive.approximate_number_of_messages).toBe(1);
+    const mainAfterRedrive = await queueService.getQueueAttributes({ queue_name: mainQueue });
+    expect(Number(mainAfterRedrive.attributes.ApproximateNumberOfMessages)).toBe(1);
 
     // Step 11: Successfully process the redriven message
     const finalReceive = await queueService.receiveMessage({
@@ -166,11 +166,11 @@ describe('DLQ full lifecycle integration', () => {
     });
 
     // Step 12: Verify all queues are clean
-    const finalMainInspect = await queueService.inspectQueue({ queue_name: mainQueue });
-    expect(finalMainInspect.approximate_number_of_messages).toBe(0);
+    const finalMainInspect = await queueService.getQueueAttributes({ queue_name: mainQueue });
+    expect(Number(finalMainInspect.attributes.ApproximateNumberOfMessages)).toBe(0);
 
-    const finalDlqInspect = await queueService.inspectQueue({ queue_name: dlqName });
-    expect(finalDlqInspect.approximate_number_of_messages).toBe(0);
+    const finalDlqInspect = await queueService.getQueueAttributes({ queue_name: dlqName });
+    expect(Number(finalDlqInspect.attributes.ApproximateNumberOfMessages)).toBe(0);
   }, 30000);
 
   it('should preserve system attributes across DLQ routing and redrive', async () => {
@@ -237,4 +237,132 @@ describe('DLQ full lifecycle integration', () => {
       receipt_handle: dlqMsg.receipt_handle!,
     });
   }, 15000);
+
+  it('should enforce max_messages limit when redriving from DLQ', async () => {
+    const mainQueue = 'main-full-lifecycle';
+    const dlqName = 'main-full-lifecycle-dlq';
+
+    // Create queues
+    await queueService.createQueue({ queue_name: mainQueue });
+    await queueService.createQueue({ queue_name: dlqName });
+
+    // Send 10 messages directly to DLQ
+    for (let i = 0; i < 10; i++) {
+      await queueService.sendMessage({
+        queue_name: dlqName,
+        message_body: `DLQ message ${i}`,
+      });
+    }
+
+    // Verify DLQ has 10 messages
+    const dlqInspect = await queueService.getQueueAttributes({ queue_name: dlqName });
+    expect(Number(dlqInspect.attributes.ApproximateNumberOfMessages)).toBe(10);
+
+    // Redrive with max_messages=5 (should only redrive 5)
+    const redriveResponse = await queueService.redriveMessages({
+      source_queue_name: dlqName,
+      target_queue_name: mainQueue,
+      max_messages: 5,
+    });
+
+    expect(redriveResponse.messages_redriven).toBe(5);
+
+    // Verify DLQ still has 5 messages
+    const dlqAfterRedrive = await queueService.getQueueAttributes({ queue_name: dlqName });
+    expect(Number(dlqAfterRedrive.attributes.ApproximateNumberOfMessages)).toBe(5);
+
+    // Verify main queue has 5 messages
+    const mainAfterRedrive = await queueService.getQueueAttributes({ queue_name: mainQueue });
+    expect(Number(mainAfterRedrive.attributes.ApproximateNumberOfMessages)).toBe(5);
+  }, 30000);
+
+  it('should handle redrive when max_messages exceeds DLQ depth', async () => {
+    const mainQueue = 'main-full-lifecycle';
+    const dlqName = 'main-full-lifecycle-dlq';
+
+    // Create queues
+    await queueService.createQueue({ queue_name: mainQueue });
+    await queueService.createQueue({ queue_name: dlqName });
+
+    // Send only 3 messages directly to DLQ
+    for (let i = 0; i < 3; i++) {
+      await queueService.sendMessage({
+        queue_name: dlqName,
+        message_body: `DLQ message ${i}`,
+      });
+    }
+
+    // Redrive with max_messages=10 (DLQ only has 3)
+    const redriveResponse = await queueService.redriveMessages({
+      source_queue_name: dlqName,
+      target_queue_name: mainQueue,
+      max_messages: 10,
+    });
+
+    expect(redriveResponse.messages_redriven).toBe(3); // Only 3 available
+
+    // Verify DLQ is empty
+    const dlqAfterRedrive = await queueService.getQueueAttributes({ queue_name: dlqName });
+    expect(Number(dlqAfterRedrive.attributes.ApproximateNumberOfMessages)).toBe(0);
+
+    // Verify main queue has 3 messages
+    const mainAfterRedrive = await queueService.getQueueAttributes({ queue_name: mainQueue });
+    expect(Number(mainAfterRedrive.attributes.ApproximateNumberOfMessages)).toBe(3);
+  }, 30000);
+
+  it('should reject redrive to non-existent destination queue', async () => {
+    const dlqName = 'main-full-lifecycle-dlq';
+
+    // Create only DLQ
+    await queueService.createQueue({ queue_name: dlqName });
+
+    // Attempt to redrive to non-existent queue
+    await expect(
+      queueService.redriveMessages({
+        source_queue_name: dlqName,
+        target_queue_name: 'non-existent-queue',
+        max_messages: 10,
+      })
+    ).rejects.toThrow();
+  });
+
+  it('should support multiple redrive batches to drain DLQ completely', async () => {
+    const mainQueue = 'main-full-lifecycle';
+    const dlqName = 'main-full-lifecycle-dlq';
+
+    // Create queues
+    await queueService.createQueue({ queue_name: mainQueue });
+    await queueService.createQueue({ queue_name: dlqName });
+
+    // Send 12 messages directly to DLQ
+    for (let i = 0; i < 12; i++) {
+      await queueService.sendMessage({
+        queue_name: dlqName,
+        message_body: `Batch message ${i}`,
+      });
+    }
+
+    // Redrive in batches of 5
+    let totalRedriven = 0;
+    for (let batch = 0; batch < 3; batch++) {
+      const redriveResponse = await queueService.redriveMessages({
+        source_queue_name: dlqName,
+        target_queue_name: mainQueue,
+        max_messages: 5,
+      });
+      totalRedriven += redriveResponse.messages_redriven;
+
+      if (redriveResponse.messages_redriven === 0) break;
+    }
+
+    expect(totalRedriven).toBe(12);
+
+    // Verify DLQ is empty
+    const dlqFinal = await queueService.getQueueAttributes({ queue_name: dlqName });
+    expect(Number(dlqFinal.attributes.ApproximateNumberOfMessages)).toBe(0);
+
+    // Verify main queue has all 12 messages
+    const mainFinal = await queueService.getQueueAttributes({ queue_name: mainQueue });
+    expect(Number(mainFinal.attributes.ApproximateNumberOfMessages)).toBe(12);
+  }, 60000);
 });
