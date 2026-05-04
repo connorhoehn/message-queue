@@ -19,6 +19,7 @@ import { metricsCollector } from '../api/metrics.js';
 export interface PartitionAssignment {
   consumer_id: string;
   partitions: number[];
+  generation?: number; // Fencing token for detecting stale consumers
 }
 
 export type AssignmentStrategy = 'range' | 'round-robin';
@@ -51,11 +52,12 @@ export class ConsumerGroupManager {
       'Consumer joined group'
     );
 
-    // Convert distributed-core format to our API format
+    // Convert distributed-core format to our API format, including generation for fencing
     return [
       {
         consumer_id: consumerId,
         partitions: result.partitions.map((p: string) => parseInt(p, 10)),
+        generation: result.generation, // Fencing token to detect stale consumers
       },
     ];
   }
