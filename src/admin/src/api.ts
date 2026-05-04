@@ -6,25 +6,25 @@ export async function fetchQueues(prefix?: string): Promise<{ queues: string[] }
   const url = prefix ? `${API_BASE}/queues?prefix=${prefix}` : `${API_BASE}/queues`;
   const res = await fetch(url);
   if (!res.ok) throw new Error(`Failed to fetch queues: ${res.statusText}`);
-  return res.json();
+  return res.json() as Promise<{ queues: string[] }>;
 }
 
 export async function fetchQueueAttributes(queueName: string): Promise<{ attributes: QueueAttributes }> {
   const res = await fetch(`${API_BASE}/queues/${queueName}/attributes`);
   if (!res.ok) throw new Error(`Failed to fetch attributes: ${res.statusText}`);
-  return res.json();
+  return res.json() as Promise<{ attributes: QueueAttributes }>;
 }
 
 export async function fetchQueueInspection(queueName: string): Promise<QueueInspection> {
   const res = await fetch(`${API_BASE}/queues/${queueName}/inspect`);
   if (!res.ok) throw new Error(`Failed to inspect queue: ${res.statusText}`);
-  return res.json();
+  return res.json() as Promise<QueueInspection>;
 }
 
 export async function fetchMessages(queueName: string, maxMessages = 10): Promise<{ messages: Message[] }> {
   const res = await fetch(`${API_BASE}/queues/${queueName}/messages?maxMessages=${maxMessages}`);
   if (!res.ok) throw new Error(`Failed to fetch messages: ${res.statusText}`);
-  return res.json();
+  return res.json() as Promise<{ messages: Message[] }>;
 }
 
 export async function deleteQueue(queueName: string): Promise<void> {
@@ -56,7 +56,7 @@ export async function redriveMessages(
     }),
   });
   if (!res.ok) throw new Error(`Failed to redrive messages: ${res.statusText}`);
-  return res.json();
+  return res.json() as Promise<{ messages_redriven: number }>;
 }
 
 export async function fetchConsumerGroup(groupId: string): Promise<{
@@ -65,13 +65,13 @@ export async function fetchConsumerGroup(groupId: string): Promise<{
 }> {
   const res = await fetch(`${API_BASE}/consumer-groups/${groupId}`);
   if (!res.ok) throw new Error(`Failed to fetch consumer group: ${res.statusText}`);
-  return res.json();
+  return res.json() as Promise<{ consumers: string[]; assignments: Array<{ consumer_id: string; partitions: number[] }> }>;
 }
 
 export async function fetchConsumerGroupOffsets(groupId: string): Promise<{ offsets: Record<string, number> }> {
   const res = await fetch(`${API_BASE}/consumer-groups/${groupId}/offsets`);
   if (!res.ok) throw new Error(`Failed to fetch offsets: ${res.statusText}`);
-  return res.json();
+  return res.json() as Promise<{ offsets: Record<string, number> }>;
 }
 
 export async function fetchMetrics(): Promise<string> {
@@ -99,5 +99,5 @@ export async function createQueue(config: {
     const error = await res.text();
     throw new Error(`Failed to create queue: ${error}`);
   }
-  return res.json();
+  return res.json() as Promise<{ queue_url: string; queue_arn: string }>;
 }
