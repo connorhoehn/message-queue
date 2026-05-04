@@ -404,7 +404,7 @@ export class QueueInstance {
       // Check in-flight limit
       const bq = this.batchedQueue as any;
       const currentInflight = bq.inflightCount?.() ?? 0;
-      const maxInflight = this.config.max_inflight_messages;
+      const maxInflight = this.config.max_inflight_messages ?? 120000; // SQS default
 
       // Calculate how many messages we can lease without exceeding the limit
       const availableSlots = Math.max(0, maxInflight - currentInflight);
