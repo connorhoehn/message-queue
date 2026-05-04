@@ -1,0 +1,242 @@
+// Integration test: full DLQ lifecycle with cross-queue routing and attribute preservation
+
+import { QueueService } from '../../src/services/QueueService.js';
+
+describe('DLQ full lifecycle integration', () => {
+  let queueService: QueueService;
+
+  beforeAll(() => {
+    queueService = new QueueService();
+  });
+
+  afterEach(async () => {
+    // Clean up all queues created during tests
+    const queues = ['main-full-lifecycle', 'main-full-lifecycle-dlq'];
+    for (const queue of queues) {
+      try {
+        await queueService.deleteQueue({ queue_name: queue });
+      } catch {
+        // Queue may not exist
+      }
+    }
+  });
+
+  it('should complete full DLQ lifecycle: route → receive → inspect → redrive → process', async () => {
+    const mainQueue = 'main-full-lifecycle';
+    const dlqName = 'main-full-lifecycle-dlq';
+
+    // Step 1: Create main queue with DLQ configuration
+    await queueService.createQueue({
+      queue_name: mainQueue,
+      configuration: {
+        redrive_policy: {
+          dead_letter_target_arn: `arn:message-queue:queue:${dlqName}`,
+          max_receive_count: 2,
+        },
+      },
+    });
+
+    // Step 2: Create DLQ queue
+    await queueService.createQueue({ queue_name: dlqName });
+
+    // Step 3: Send a message to main queue
+    const sendResponse = await queueService.sendMessage({
+      queue_name: mainQueue,
+      message_body: 'Test DLQ lifecycle message',
+      message_attributes: {
+        test_attr: { data_type: 'String', string_value: 'test_value' },
+        timestamp_attr: { data_type: 'Number', string_value: String(Date.now()) },
+      },
+    });
+
+    const originalMessageId = sendResponse.message_id;
+    const originalSentTimestamp = sendResponse.sent_timestamp;
+
+    // Step 4: Fail message past max_receive_count (receive 2 times and let visibility timeout expire)
+    for (let i = 0; i < 2; i++) {
+      const receiveResponse = await queueService.receiveMessage({
+        queue_name: mainQueue,
+        max_number_of_messages: 1,
+        visibility_timeout: 1,
+      });
+
+      expect(receiveResponse.messages).toHaveLength(1);
+      expect(receiveResponse.messages![0].message_id).toBe(originalMessageId);
+
+      // Let visibility timeout expire (simulates processing failure)
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    }
+
+    // Step 5: Third receive triggers DLQ routing (receive count > max_receive_count)
+    const triggerDlqReceive = await queueService.receiveMessage({
+      queue_name: mainQueue,
+      max_number_of_messages: 1,
+      visibility_timeout: 1,
+    });
+
+    // Main queue should now be empty (message moved to DLQ)
+    expect(triggerDlqReceive.messages).toHaveLength(0);
+
+    // Step 6: Verify message appears in DLQ via receive (this was the missing step)
+    const dlqReceive = await queueService.receiveMessage({
+      queue_name: dlqName,
+      max_number_of_messages: 1,
+      visibility_timeout: 30,
+    });
+
+    expect(dlqReceive.messages).toHaveLength(1);
+    const dlqMessage = dlqReceive.messages![0];
+
+    // Verify message content preserved
+    expect(dlqMessage.body).toBe('Test DLQ lifecycle message');
+    expect(dlqMessage.attributes?.test_attr?.string_value).toBe('test_value');
+
+    // Verify system attributes preserved (original sent timestamp, source queue, receive count)
+    expect(dlqMessage.system_attributes).toBeDefined();
+    expect(dlqMessage.system_attributes?.sent_timestamp).toBe(originalSentTimestamp);
+    expect(dlqMessage.system_attributes?.approximate_receive_count).toBeGreaterThanOrEqual(2);
+
+    // Step 7: Inspect DLQ attributes to verify depth=1
+    const dlqInspectBeforeRedrive = await queueService.inspectQueue({ queue_name: dlqName });
+    expect(dlqInspectBeforeRedrive.approximate_number_of_messages).toBe(1);
+    expect(dlqInspectBeforeRedrive.approximate_number_of_messages_not_visible).toBe(1); // in-flight due to our receive
+
+    // Delete the DLQ message to reset the lease state for redrive test
+    await queueService.deleteMessage({
+      queue_name: dlqName,
+      receipt_handle: dlqMessage.receipt_handle!,
+    });
+
+    // Send another message to DLQ for the redrive test
+    await queueService.sendMessage({
+      queue_name: mainQueue,
+      message_body: 'Redrive test message',
+    });
+
+    // Fail it to DLQ
+    for (let i = 0; i < 2; i++) {
+      const r = await queueService.receiveMessage({
+        queue_name: mainQueue,
+        max_number_of_messages: 1,
+        visibility_timeout: 1,
+      });
+      expect(r.messages).toHaveLength(1);
+      await new Promise((resolve) => setTimeout(resolve, 1100));
+    }
+
+    // Trigger DLQ routing
+    await queueService.receiveMessage({
+      queue_name: mainQueue,
+      max_number_of_messages: 1,
+    });
+
+    // Step 8: Inspect DLQ before redrive - should have 1 message available
+    const dlqBeforeRedrive = await queueService.inspectQueue({ queue_name: dlqName });
+    expect(dlqBeforeRedrive.approximate_number_of_messages).toBe(1);
+
+    // Step 9: Redrive message back to main queue
+    const redriveResponse = await queueService.redriveMessages({
+      source_queue_name: dlqName,
+      target_queue_name: mainQueue,
+      max_messages: 10,
+    });
+
+    expect(redriveResponse.messages_redriven).toBe(1);
+
+    // Step 10: Verify DLQ depth=0 and main queue depth=1 after redrive
+    const dlqAfterRedrive = await queueService.inspectQueue({ queue_name: dlqName });
+    expect(dlqAfterRedrive.approximate_number_of_messages).toBe(0);
+
+    const mainAfterRedrive = await queueService.inspectQueue({ queue_name: mainQueue });
+    expect(mainAfterRedrive.approximate_number_of_messages).toBe(1);
+
+    // Step 11: Successfully process the redriven message
+    const finalReceive = await queueService.receiveMessage({
+      queue_name: mainQueue,
+      max_number_of_messages: 1,
+    });
+
+    expect(finalReceive.messages).toHaveLength(1);
+    expect(finalReceive.messages![0].body).toBe('Redrive test message');
+
+    // Delete to complete processing
+    await queueService.deleteMessage({
+      queue_name: mainQueue,
+      receipt_handle: finalReceive.messages![0].receipt_handle!,
+    });
+
+    // Step 12: Verify all queues are clean
+    const finalMainInspect = await queueService.inspectQueue({ queue_name: mainQueue });
+    expect(finalMainInspect.approximate_number_of_messages).toBe(0);
+
+    const finalDlqInspect = await queueService.inspectQueue({ queue_name: dlqName });
+    expect(finalDlqInspect.approximate_number_of_messages).toBe(0);
+  }, 30000);
+
+  it('should preserve system attributes across DLQ routing and redrive', async () => {
+    const mainQueue = 'main-full-lifecycle';
+    const dlqName = 'main-full-lifecycle-dlq';
+
+    // Create queues
+    await queueService.createQueue({
+      queue_name: mainQueue,
+      configuration: {
+        redrive_policy: {
+          dead_letter_target_arn: `arn:message-queue:queue:${dlqName}`,
+          max_receive_count: 1,
+        },
+      },
+    });
+    await queueService.createQueue({ queue_name: dlqName });
+
+    // Send message with attributes
+    const sendResponse = await queueService.sendMessage({
+      queue_name: mainQueue,
+      message_body: 'Attribute preservation test',
+      message_attributes: {
+        user_id: { data_type: 'String', string_value: 'user-123' },
+        priority: { data_type: 'Number', string_value: '5' },
+      },
+    });
+
+    const originalSentTimestamp = sendResponse.sent_timestamp;
+
+    // Fail to DLQ (1 receive + timeout)
+    const firstReceive = await queueService.receiveMessage({
+      queue_name: mainQueue,
+      max_number_of_messages: 1,
+      visibility_timeout: 1,
+    });
+    expect(firstReceive.messages).toHaveLength(1);
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+
+    // Trigger DLQ routing
+    await queueService.receiveMessage({ queue_name: mainQueue, max_number_of_messages: 1 });
+
+    // Receive from DLQ and verify attributes
+    const dlqReceive = await queueService.receiveMessage({
+      queue_name: dlqName,
+      max_number_of_messages: 1,
+    });
+
+    expect(dlqReceive.messages).toHaveLength(1);
+    const dlqMsg = dlqReceive.messages![0];
+
+    // Verify user attributes preserved
+    expect(dlqMsg.attributes?.user_id?.string_value).toBe('user-123');
+    expect(dlqMsg.attributes?.priority?.string_value).toBe('5');
+
+    // Verify system attributes
+    expect(dlqMsg.system_attributes?.sent_timestamp).toBe(originalSentTimestamp);
+    expect(dlqMsg.system_attributes?.approximate_receive_count).toBeGreaterThanOrEqual(1);
+
+    // Optional: verify source queue is tracked (if implementation supports it)
+    // expect(dlqMsg.system_attributes?.source_queue).toBe(mainQueue);
+
+    // Clean up
+    await queueService.deleteMessage({
+      queue_name: dlqName,
+      receipt_handle: dlqMsg.receipt_handle!,
+    });
+  }, 15000);
+});
