@@ -9,6 +9,8 @@ import {
   InMemoryDelayedStore,
   type DelayedStore,
   DelayedSweeper,
+  InMemoryDeadLetterQueue,
+  type DeadLetterQueue,
 } from 'distributed-core';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
@@ -34,7 +36,7 @@ import type {
   PurgeQueueResponse,
 } from '../types/index.js';
 
-interface InternalMessage {
+export interface InternalMessage {
   message_id: string;
   body: string;
   attributes: Record<string, string>;
@@ -46,22 +48,21 @@ interface InternalMessage {
   message_group_id?: string;
   message_deduplication_id?: string;
   sequence_number?: string;
-  visibility_deadline?: number;
-  delay_until?: number;
 }
 
 export class QueueInstance {
   private config: QueueConfiguration;
-  private batchedQueue: BatchedQueue;
+  private batchedQueue: BatchedQueue<InternalMessage>;
   private receiptHandles: Map<string, BatchLease<InternalMessage>> = new Map(); // receipt_handle -> lease
   private sequenceCounter = 0;
   private lastPurgeTimestamp = 0;
   private dedupStore: DedupStore;
   private delayedStore: DelayedStore<InternalMessage>;
   private delayedSweeper: DelayedSweeper<InternalMessage>;
+  private deadLetterQueue?: DeadLetterQueue<InternalMessage>;
   private fifoGroupLocks: Map<string, boolean> = new Map(); // group_id -> locked
 
-  constructor(config: QueueConfiguration, batchedQueue: BatchedQueue) {
+  constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>) {
     this.config = config;
     this.batchedQueue = batchedQueue;
     this.dedupStore = new InMemoryDedupStore();
@@ -77,6 +78,17 @@ export class QueueInstance {
     });
     // Start the sweeper
     this.delayedSweeper.start();
+
+    // Initialize DLQ if redrive policy configured
+    if (config.redrive_policy) {
+      this.deadLetterQueue = new InMemoryDeadLetterQueue({
+        redriveSink: {
+          enqueue: async (env: Envelope<InternalMessage>) => {
+            await this.batchedQueue.enqueueBatch([env]);
+          },
+        },
+      });
+    }
   }
 
   async sendMessage(request: SendMessageRequest): Promise<SendMessageResponse> {
@@ -110,7 +122,7 @@ export class QueueInstance {
         throw new Error('message_deduplication_id is required when content_based_deduplication is false');
       }
 
-      // Use DedupStore for atomic check-then-set with 5-minute TTL
+      // Check deduplication store (5-minute window)
       const dedupResult = this.dedupStore.putIfAbsent(dedup_id, message_id, 300000);
       if (!dedupResult.reserved) {
         throw new Error('DuplicateMessage');
@@ -277,7 +289,17 @@ export class QueueInstance {
           { message_id: internalMessage.message_id, queue: this.config.queue_name },
           'Message moved to DLQ (max receive count exceeded)'
         );
-        // Complete the lease (delete)
+
+        // Move to DLQ
+        if (this.deadLetterQueue) {
+          await this.deadLetterQueue.put(lease.envelope, {
+            lastError: 'Max receive count exceeded',
+            failedAtMs: Date.now(),
+            totalAttempts: approximate_receive_count,
+          });
+        }
+
+        // Complete (remove from main queue)
         await this.batchedQueue.completeBatch([lease]);
         continue;
       }
@@ -312,10 +334,11 @@ export class QueueInstance {
     const internalMessage = lease.envelope.body;
 
     // Release FIFO group lock
-    if (this.config.fifo_queue && internalMessage?.message_group_id) {
+    if (this.config.fifo_queue && internalMessage.message_group_id) {
       this.fifoGroupLocks.delete(internalMessage.message_group_id);
     }
 
+    // Complete the lease (removes from queue)
     await this.batchedQueue.completeBatch([lease]);
     this.receiptHandles.delete(receipt_handle);
 
@@ -399,8 +422,10 @@ export class QueueInstance {
         durationMs: 1000,
         nowMs: Date.now(),
       });
-      if (leases.length === 0) break;
-      await this.batchedQueue.completeBatch(leases);
+      if (leases.length > 0) {
+        await this.batchedQueue.completeBatch(leases);
+      }
+      if (leases.length < 100) break;
     }
 
     this.receiptHandles.clear();
@@ -415,15 +440,18 @@ export class QueueInstance {
     return this.config;
   }
 
-  deleteExpiredMessages(retentionMs: number): number {
-    // TODO: BatchedQueue doesn't expose message store for direct iteration
-    // Retention needs to be handled at the BatchedQueue level or via a sweep operation
-    // For now, return 0 (no-op) to prevent crash
+  deleteExpiredMessages(_retentionMs: number): number {
+    // BatchedQueue doesn't expose internal message iteration
+    // Retention sweeping should be implemented in distributed-core itself
     return 0;
   }
 
   async shutdown(): Promise<void> {
     // Stop the delayed sweeper
     await this.delayedSweeper.stop();
+  }
+
+  getDLQ(): DeadLetterQueue<InternalMessage> | undefined {
+    return this.deadLetterQueue;
   }
 }

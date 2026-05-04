@@ -13,6 +13,7 @@ export interface AppConfig {
   defaultSendRateLimit?: number;
   defaultReceiveRateLimit?: number;
   authEnabled: boolean;
+  consumerGroupPartitions: number;
 }
 
 function parseArray(value: string | undefined, defaultValue: string[]): string[] {
@@ -44,5 +45,6 @@ export function loadConfig(): AppConfig {
       ? parseNumber(process.env.DEFAULT_RECEIVE_RATE_LIMIT, 100)
       : undefined,
     authEnabled: process.env.AUTH_ENABLED === 'true',
+    consumerGroupPartitions: parseNumber(process.env.CONSUMER_GROUP_PARTITIONS, 10),
   };
 }
