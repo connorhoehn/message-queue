@@ -336,12 +336,33 @@ export class QueueInstance {
           'Message moved to DLQ (max receive count exceeded)'
         );
 
+        // Preserve original metadata in system_attributes
+        const enrichedMessage = {
+          ...internalMessage,
+          system_attributes: {
+            ...internalMessage.system_attributes,
+            SourceQueue: this.config.queue_name,
+            OriginalSentTimestamp: internalMessage.sent_timestamp,
+            OriginalMessageId: internalMessage.message_id,
+          },
+        };
+
+        const enrichedEnvelope = {
+          ...lease.envelope,
+          body: enrichedMessage,
+        };
+
         // Move to DLQ
         if (this.dlqCallback) {
-          await this.dlqCallback(lease.envelope);
+          await this.dlqCallback(enrichedEnvelope);
+        } else {
+          logger.warn(
+            { message_id: internalMessage.message_id, queue: this.config.queue_name },
+            'DLQ target queue not found, retaining in local DLQ'
+          );
         }
         if (this.deadLetterQueue) {
-          await this.deadLetterQueue.put(lease.envelope, {
+          await this.deadLetterQueue.put(enrichedEnvelope, {
             lastError: 'Max receive count exceeded',
             failedAtMs: Date.now(),
             totalAttempts: approximate_receive_count,

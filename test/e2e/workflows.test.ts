@@ -558,4 +558,112 @@ describe('E2E Workflow Tests', () => {
       await queueService.deleteQueue({ queue_name: queueName });
     }, 10000);
   });
+
+  describe('DLQ metadata preservation', () => {
+    it('should preserve original message metadata when routing to DLQ', async () => {
+      const mainQueue = 'main-metadata-test';
+      const dlqName = 'main-metadata-test-dlq';
+
+      // Create main queue with DLQ configuration
+      await queueService.createQueue({
+        queue_name: mainQueue,
+        configuration: {
+          redrive_policy: {
+            dead_letter_target_arn: `arn:message-queue:queue:${dlqName}`,
+            max_receive_count: 2,
+          },
+        },
+      });
+
+      // Create DLQ
+      await queueService.createQueue({ queue_name: dlqName });
+
+      // Send a message with attributes
+      const sendResponse = await queueService.sendMessage({
+        queue_name: mainQueue,
+        message_body: 'Test metadata preservation',
+        message_attributes: {
+          priority: { string_value: 'high' },
+          source: { string_value: 'test-suite' },
+        },
+      });
+
+      const originalMessageId = sendResponse.message_id;
+
+      // Fail the message by receiving 3 times (exceeds max_receive_count=2)
+      for (let i = 0; i < 3; i++) {
+        const receiveResponse = await queueService.receiveMessage({
+          queue_name: mainQueue,
+          max_number_of_messages: 1,
+          visibility_timeout: 1,
+        });
+
+        if (i < 2) {
+          expect(receiveResponse.messages).toHaveLength(1);
+          // Let visibility timeout expire to simulate failure
+          await new Promise((resolve) => setTimeout(resolve, 1100));
+        } else {
+          // 3rd receive should trigger DLQ routing
+          expect(receiveResponse.messages).toHaveLength(0);
+        }
+      }
+
+      // Receive from DLQ and verify metadata preservation
+      const dlqReceive = await queueService.receiveMessage({
+        queue_name: dlqName,
+        max_number_of_messages: 1,
+      });
+
+      expect(dlqReceive.messages).toHaveLength(1);
+      const dlqMessage = dlqReceive.messages![0];
+
+      // Verify original message body
+      expect(dlqMessage.body).toBe('Test metadata preservation');
+
+      // Verify original attributes are preserved
+      expect(dlqMessage.attributes.priority).toBe('high');
+      expect(dlqMessage.attributes.source).toBe('test-suite');
+
+      // Verify system_attributes include DLQ metadata
+      expect(dlqMessage.system_attributes.SourceQueue).toBe(mainQueue);
+      expect(dlqMessage.system_attributes.OriginalSentTimestamp).toBeDefined();
+      expect(dlqMessage.system_attributes.OriginalMessageId).toBe(originalMessageId);
+
+      // Verify original timestamps are preserved
+      expect(dlqMessage.sent_timestamp).toBeDefined();
+      expect(dlqMessage.system_attributes.SentTimestamp).toBeDefined();
+
+      // Redrive message back to main queue
+      const redriveResponse = await queueService.redriveMessages({
+        source_queue_name: dlqName,
+        target_queue_name: mainQueue,
+        max_messages: 1,
+      });
+      expect(redriveResponse.messages_redriven).toBe(1);
+
+      // Verify redriven message still has metadata
+      const redrivenReceive = await queueService.receiveMessage({
+        queue_name: mainQueue,
+        max_number_of_messages: 1,
+      });
+
+      expect(redrivenReceive.messages).toHaveLength(1);
+      const redrivenMessage = redrivenReceive.messages![0];
+
+      // Verify DLQ metadata is still present after redrive
+      expect(redrivenMessage.system_attributes.SourceQueue).toBe(mainQueue);
+      expect(redrivenMessage.system_attributes.OriginalMessageId).toBe(originalMessageId);
+
+      // Cleanup
+      if (redrivenMessage.receipt_handle) {
+        await queueService.deleteMessage({
+          queue_name: mainQueue,
+          receipt_handle: redrivenMessage.receipt_handle,
+        });
+      }
+
+      await queueService.deleteQueue({ queue_name: mainQueue });
+      await queueService.deleteQueue({ queue_name: dlqName });
+    }, 15000);
+  });
 });
