@@ -77,7 +77,7 @@ export class MetricsCollector {
     this.metrics.apiErrors.set(endpoint, (this.metrics.apiErrors.get(endpoint) ?? 0) + 1);
   }
 
-  incrementCounter(name: string, _labels?: Record<string, string>): void {
+  incrementCounter(_name: string, _labels?: Record<string, string>): void {
     // Generic counter for custom metrics (e.g., replication_mutations_received)
     // TODO: store in a separate map when more custom counters are needed
   }

@@ -46,31 +46,64 @@ async function main() {
   // Initialize WebSocket service
   const wsService = new WebSocketService(server, queueService);
 
-  process.on('SIGTERM', async () => {
-    logger.info('SIGTERM received, shutting down gracefully');
-    retentionSweeper.stop();
-    wsService.close();
-    server.close(async () => {
-      if (clusterManager) {
-        await clusterManager.stop();
-      }
-      logger.info('Server closed');
-      process.exit(0);
-    });
-  });
+  const gracefulShutdown = async (signal: string) => {
+    logger.info({ signal }, 'Shutdown signal received, beginning graceful drain');
 
-  process.on('SIGINT', async () => {
-    logger.info('SIGINT received, shutting down gracefully');
+    // 1. Mark node as draining (readiness returns false)
+    // TODO: add app.setDraining(true) once health endpoint supports draining state
+
+    // 2. Stop accepting new connections
+    server.close(async (err) => {
+      if (err) {
+        logger.error({ err }, 'Error closing server');
+      }
+    });
+
+    // 3. Wait for in-flight requests to complete (with timeout)
+    const shutdownTimeoutMs = 30000; // 30s from K8s terminationGracePeriodSeconds
+    const startTime = Date.now();
+
+    // Stop background services
     retentionSweeper.stop();
     wsService.close();
-    server.close(async () => {
-      if (clusterManager) {
-        await clusterManager.stop();
-      }
-      logger.info('Server closed');
-      process.exit(0);
+
+    // TODO: 4. Transfer queue shard leadership to another node (once cluster is operational)
+    // TODO: 5. Leave cluster cleanly via distributed-core node.stop()
+    // TODO: 6. Close WAL and flush snapshots
+
+    // Wait for graceful shutdown with timeout
+    const waitForShutdown = new Promise<void>((resolve) => {
+      const checkInterval = setInterval(() => {
+        const elapsed = Date.now() - startTime;
+        if (elapsed >= shutdownTimeoutMs) {
+          logger.warn({ elapsed }, 'Shutdown timeout reached, forcing exit');
+          clearInterval(checkInterval);
+          resolve();
+        }
+      }, 1000);
+
+      // When server.close() callback fires, we're done
+      server.on('close', () => {
+        clearInterval(checkInterval);
+        resolve();
+      });
     });
-  });
+
+    await waitForShutdown;
+
+    // Stop cluster manager
+    if (clusterManager) {
+      await clusterManager.stop();
+      logger.info('Cluster manager stopped');
+    }
+
+    const elapsed = Date.now() - startTime;
+    logger.info({ signal, elapsed_ms: elapsed }, 'Graceful shutdown complete');
+    process.exit(0);
+  };
+
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 main().catch((err) => {
