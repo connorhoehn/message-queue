@@ -2,16 +2,19 @@
 
 import request from 'supertest';
 import { createApp } from '../../src/server/app.js';
+import { QueueService } from '../../src/services/QueueService.js';
 import type { Application } from 'express';
 
 describe('Auth ACL Integration', () => {
   let app: Application;
+  let queueService: QueueService;
   const queueName = 'test-auth-queue';
 
   beforeAll(() => {
     // Enable auth for this test
     process.env.AUTH_ENABLED = 'true';
-    app = createApp();
+    queueService = new QueueService();
+    app = createApp(queueService);
   });
 
   afterAll(() => {
@@ -51,7 +54,7 @@ describe('Auth ACL Integration', () => {
         .post(`/api/v1/queues/${queueName}/messages`)
         .set('Authorization', 'Bearer client-a')
         .send({ message_body: 'test message' })
-        .expect(200);
+        .expect(201);
 
       expect(response.body.message_id).toBeDefined();
     });
@@ -93,7 +96,7 @@ describe('Auth ACL Integration', () => {
         .post(`/api/v1/queues/${queueName}/messages`)
         .set('Authorization', 'Bearer client-a')
         .send({ message_body: 'test message' })
-        .expect(200);
+        .expect(201);
 
       // client-A can receive
       const response = await request(app)
@@ -190,7 +193,7 @@ describe('Auth ACL Integration', () => {
         .post(`/api/v1/queues/${queueName}/messages`)
         .set('Authorization', 'Bearer client-b')
         .send({ message_body: 'test' })
-        .expect(200);
+        .expect(201);
     });
   });
 

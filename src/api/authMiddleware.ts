@@ -67,12 +67,20 @@ export class AuthManager {
       }
 
       const queueName = req.params.queueName;
-      const token = this.extractToken(req);
-
       const acl = this.queueACLs.get(queueName);
+
       if (!acl) {
         // No ACL configured for this queue - allow by default in dev mode
         return next();
+      }
+
+      const token = this.extractToken(req);
+      if (!token) {
+        res.status(401).json({
+          error: 'Unauthorized',
+          message: 'Authentication required.',
+        });
+        return;
       }
 
       if (!acl.allowSend.includes(token)) {
@@ -98,12 +106,20 @@ export class AuthManager {
       }
 
       const queueName = req.params.queueName;
-      const token = this.extractToken(req);
-
       const acl = this.queueACLs.get(queueName);
+
       if (!acl) {
         // No ACL configured - allow by default
         return next();
+      }
+
+      const token = this.extractToken(req);
+      if (!token) {
+        res.status(401).json({
+          error: 'Unauthorized',
+          message: 'Authentication required.',
+        });
+        return;
       }
 
       if (!acl.allowReceive.includes(token)) {
@@ -129,12 +145,20 @@ export class AuthManager {
       }
 
       const queueName = req.params.queueName;
-      const token = this.extractToken(req);
-
       const acl = this.queueACLs.get(queueName);
+
       if (!acl) {
         // No ACL configured - allow by default
         return next();
+      }
+
+      const token = this.extractToken(req);
+      if (!token) {
+        res.status(401).json({
+          error: 'Unauthorized',
+          message: 'Authentication required.',
+        });
+        return;
       }
 
       if (!acl.allowAdmin.includes(token)) {
@@ -151,9 +175,23 @@ export class AuthManager {
   }
 
   /**
-   * Extract auth token from X-API-Key header.
+   * Extract auth token from X-API-Key or Authorization header.
+   * Supports both "X-API-Key: token" and "Authorization: Bearer token" formats.
+   * Returns null if no auth header present.
    */
-  private extractToken(req: Request): string {
-    return req.header('X-API-Key') || 'anonymous';
+  private extractToken(req: Request): string | null {
+    // Try X-API-Key first
+    const apiKey = req.header('X-API-Key');
+    if (apiKey) {
+      return apiKey;
+    }
+
+    // Try Authorization: Bearer <token>
+    const authHeader = req.header('Authorization');
+    if (authHeader?.startsWith('Bearer ')) {
+      return authHeader.substring(7);
+    }
+
+    return null;
   }
 }
