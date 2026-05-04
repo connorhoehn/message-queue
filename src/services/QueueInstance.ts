@@ -1,6 +1,12 @@
 // QueueInstance — per-queue state wrapper around BatchedQueue
 
-import { type BatchedQueue, type Envelope, type BatchLease } from 'distributed-core';
+import {
+  type BatchedQueue,
+  type Envelope,
+  type BatchLease,
+  InMemoryDedupStore,
+  type DedupStore,
+} from 'distributed-core';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import logger from '../logger.js';
@@ -45,12 +51,13 @@ export class QueueInstance {
   private receiptHandles: Map<string, BatchLease<InternalMessage>> = new Map(); // receipt_handle -> lease
   private sequenceCounter = 0;
   private lastPurgeTimestamp = 0;
-  private deduplicationCache: Map<string, number> = new Map(); // dedup_id -> timestamp
+  private dedupStore: DedupStore;
   private fifoGroupLocks: Map<string, boolean> = new Map(); // group_id -> locked
 
   constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>) {
     this.config = config;
     this.batchedQueue = batchedQueue;
+    this.dedupStore = new InMemoryDedupStore();
   }
 
   async sendMessage(request: SendMessageRequest): Promise<SendMessageResponse> {
@@ -72,6 +79,9 @@ export class QueueInstance {
       throw new Error('message_group_id is required for FIFO queues');
     }
 
+    // Generate message ID
+    const message_id = uuidv4();
+
     // FIFO deduplication
     let dedup_id = message_deduplication_id;
     if (this.config.fifo_queue) {
@@ -81,16 +91,12 @@ export class QueueInstance {
         throw new Error('message_deduplication_id is required when content_based_deduplication is false');
       }
 
-      // Check deduplication cache (5-minute window)
-      const now = Date.now();
-      const cachedTimestamp = this.deduplicationCache.get(dedup_id);
-      if (cachedTimestamp && now - cachedTimestamp < 300000) {
+      // Check deduplication store (5-minute window)
+      const dedupResult = this.dedupStore.putIfAbsent(dedup_id, message_id, 300000);
+      if (!dedupResult.reserved) {
         throw new Error('DuplicateMessage');
       }
-      this.deduplicationCache.set(dedup_id, now);
     }
-
-    const message_id = uuidv4();
     const md5_of_body = crypto.createHash('md5').update(message_body).digest('hex');
     const sent_timestamp = new Date().toISOString();
 
