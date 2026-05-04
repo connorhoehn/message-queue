@@ -15,6 +15,7 @@ import {
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import logger from '../logger.js';
+import { metricsCollector } from '../api/metrics.js';
 import type {
   QueueConfiguration,
   Message,
@@ -297,6 +298,7 @@ export class QueueInstance {
             failedAtMs: Date.now(),
             totalAttempts: approximate_receive_count,
           });
+          metricsCollector.incrementMessagesSentToDlq();
         }
 
         // Complete (remove from main queue)

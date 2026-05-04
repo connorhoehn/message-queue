@@ -11,6 +11,7 @@ import { RangeAssignor, RoundRobinAssignor } from 'distributed-core/dist/messagi
 import { InMemoryOffsetStore } from 'distributed-core/dist/messaging/queue/OffsetStore.js';
 import { loadConfig } from '../config.js';
 import logger from '../logger.js';
+import { metricsCollector } from '../api/metrics.js';
 
 export interface PartitionAssignment {
   consumer_id: string;
@@ -38,6 +39,9 @@ export class ConsumerGroupManager {
     }
 
     const result: JoinResult = await group.join({ memberId: consumerId });
+
+    // Increment rebalance metric (join triggers rebalance in distributed-core)
+    metricsCollector.incrementConsumerGroupRebalance();
 
     logger.info(
       { group_id: groupId, consumer_id: consumerId, partitions: result.partitions },
@@ -74,6 +78,10 @@ export class ConsumerGroupManager {
     if (!group) return;
 
     await group.leave(consumerId);
+
+    // Increment rebalance metric (leave triggers rebalance in distributed-core)
+    metricsCollector.incrementConsumerGroupRebalance();
+
     logger.info({ group_id: groupId, consumer_id: consumerId }, 'Consumer left group');
 
     // Check if group is now empty and clean up

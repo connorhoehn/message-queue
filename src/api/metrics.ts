@@ -5,8 +5,10 @@ export interface Metrics {
   messagesReceived: number;
   messagesDeleted: number;
   messagesInFlight: number;
+  messagesSentToDlq: number;
   queuesCreated: number;
   queuesDeleted: number;
+  consumerGroupRebalances: number;
   apiRequests: Map<string, number>;
   apiErrors: Map<string, number>;
 }
@@ -17,8 +19,10 @@ export class MetricsCollector {
     messagesReceived: 0,
     messagesDeleted: 0,
     messagesInFlight: 0,
+    messagesSentToDlq: 0,
     queuesCreated: 0,
     queuesDeleted: 0,
+    consumerGroupRebalances: 0,
     apiRequests: new Map(),
     apiErrors: new Map(),
   };
@@ -39,12 +43,20 @@ export class MetricsCollector {
     this.metrics.messagesInFlight = count;
   }
 
+  incrementMessagesSentToDlq(count = 1): void {
+    this.metrics.messagesSentToDlq += count;
+  }
+
   incrementQueuesCreated(): void {
     this.metrics.queuesCreated++;
   }
 
   incrementQueuesDeleted(): void {
     this.metrics.queuesDeleted++;
+  }
+
+  incrementConsumerGroupRebalance(): void {
+    this.metrics.consumerGroupRebalances++;
   }
 
   incrementApiRequest(endpoint: string): void {
@@ -82,6 +94,11 @@ export class MetricsCollector {
     lines.push(`messages_in_flight ${this.metrics.messagesInFlight}`);
     lines.push('');
 
+    lines.push('# HELP messages_sent_to_dlq_total Total number of messages sent to dead-letter queues');
+    lines.push('# TYPE messages_sent_to_dlq_total counter');
+    lines.push(`messages_sent_to_dlq_total ${this.metrics.messagesSentToDlq}`);
+    lines.push('');
+
     lines.push('# HELP queues_created_total Total number of queues created');
     lines.push('# TYPE queues_created_total counter');
     lines.push(`queues_created_total ${this.metrics.queuesCreated}`);
@@ -90,6 +107,11 @@ export class MetricsCollector {
     lines.push('# HELP queues_deleted_total Total number of queues deleted');
     lines.push('# TYPE queues_deleted_total counter');
     lines.push(`queues_deleted_total ${this.metrics.queuesDeleted}`);
+    lines.push('');
+
+    lines.push('# HELP consumer_group_rebalances_total Total number of consumer group rebalances');
+    lines.push('# TYPE consumer_group_rebalances_total counter');
+    lines.push(`consumer_group_rebalances_total ${this.metrics.consumerGroupRebalances}`);
     lines.push('');
 
     lines.push('# HELP api_requests_total Total number of API requests by endpoint');
