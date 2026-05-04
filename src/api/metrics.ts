@@ -27,6 +27,8 @@ export interface Metrics {
   wsSubscriptionsActive: number;
   wsMessagesPushed: number;
   wsAcksTotal: number;
+  failoversTotal: number;
+  shardReassignmentsTotal: number;
 }
 
 export class MetricsCollector {
@@ -48,6 +50,8 @@ export class MetricsCollector {
     wsSubscriptionsActive: 0,
     wsMessagesPushed: 0,
     wsAcksTotal: 0,
+    failoversTotal: 0,
+    shardReassignmentsTotal: 0,
   };
 
   private createHistogram(): Histogram {
@@ -133,6 +137,14 @@ export class MetricsCollector {
     this.metrics.wsAcksTotal += count;
   }
 
+  incrementFailovers(count = 1): void {
+    this.metrics.failoversTotal += count;
+  }
+
+  incrementShardReassignments(count = 1): void {
+    this.metrics.shardReassignmentsTotal += count;
+  }
+
   getMetrics(): Metrics {
     return this.metrics;
   }
@@ -178,6 +190,16 @@ export class MetricsCollector {
     lines.push('# HELP consumer_group_rebalances_total Total number of consumer group rebalances');
     lines.push('# TYPE consumer_group_rebalances_total counter');
     lines.push(`consumer_group_rebalances_total ${this.metrics.consumerGroupRebalances}`);
+    lines.push('');
+
+    lines.push('# HELP failovers_total Total number of cluster node failovers detected');
+    lines.push('# TYPE failovers_total counter');
+    lines.push(`failovers_total ${this.metrics.failoversTotal}`);
+    lines.push('');
+
+    lines.push('# HELP shard_reassignments_total Total number of queue shard reassignments');
+    lines.push('# TYPE shard_reassignments_total counter');
+    lines.push(`shard_reassignments_total ${this.metrics.shardReassignmentsTotal}`);
     lines.push('');
 
     lines.push('# HELP api_requests_total Total number of API requests by endpoint');

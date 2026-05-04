@@ -2,6 +2,7 @@
 
 import { InMemoryBatchedQueue, Cluster, RebalanceManager } from 'distributed-core';
 import logger from '../logger.js';
+import { metricsCollector } from '../api/metrics.js';
 import type {
   QueueConfiguration,
   CreateQueueRequest,
@@ -412,7 +413,19 @@ export class QueueService {
 
     cluster.clusterManager.on('member:failed', ({ nodeId }: { nodeId: string }) => {
       logger.warn({ nodeId }, 'Node failed, triggering rebalance');
+      metricsCollector.incrementFailovers();
       this.rebalanceManager?.rebalanceNow('member-left');
+    });
+
+    // Listen for orphaned resources (queues owned by dead nodes)
+    cluster.router.on('resource:orphaned', ({ resourceId, formerOwner }: { resourceId: string; formerOwner: string }) => {
+      logger.warn({ resourceId, formerOwner }, 'Queue orphaned, triggering reclaim');
+      metricsCollector.incrementShardReassignments();
+
+      // Attempt to claim the orphaned queue
+      cluster.router.claim(resourceId).catch((err) => {
+        logger.error({ resourceId, error: err instanceof Error ? err.message : 'Unknown' }, 'Failed to reclaim orphaned queue');
+      });
     });
 
     // Start the rebalance manager
