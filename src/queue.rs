@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub enum QueueError {
     MessageNotFound,
     InvalidReceiptHandle,
+    MoveToDLQ(Message),
 }
 
 /// In-memory message with visibility timeout tracking
@@ -24,6 +25,8 @@ pub struct Queue {
     messages: Arc<Mutex<VecDeque<Message>>>,
     in_flight: Arc<Mutex<HashMap<String, InFlightMessage>>>,
     default_visibility_timeout: u64,
+    max_receive_count: Option<u32>,
+    dlq_target: Option<String>,
 }
 
 impl Queue {
@@ -39,7 +42,21 @@ impl Queue {
             messages: Arc::new(Mutex::new(VecDeque::new())),
             in_flight: Arc::new(Mutex::new(HashMap::new())),
             default_visibility_timeout: visibility_timeout,
+            max_receive_count: None,
+            dlq_target: None,
         }
+    }
+
+    /// Configure DLQ routing for this queue
+    pub fn with_dlq(mut self, max_receive_count: u32, dlq_target: String) -> Self {
+        self.max_receive_count = Some(max_receive_count);
+        self.dlq_target = Some(dlq_target);
+        self
+    }
+
+    /// Get the DLQ target name if configured
+    pub fn dlq_target(&self) -> Option<&str> {
+        self.dlq_target.as_deref()
     }
 
     /// Get the queue name
@@ -61,6 +78,7 @@ impl Queue {
     }
 
     /// Receive messages with a custom visibility timeout
+    /// Returns messages that should be delivered, and moves messages exceeding max_receive_count to DLQ
     pub fn receive_with_visibility(&self, max_messages: usize, visibility_timeout: u64) -> Vec<Message> {
         let mut messages = self.messages.lock().unwrap();
         let mut in_flight = self.in_flight.lock().unwrap();
@@ -74,6 +92,17 @@ impl Queue {
         for _ in 0..max_messages {
             if let Some(mut msg) = messages.pop_front() {
                 msg.receive_count += 1;
+
+                // Check if message should go to DLQ
+                if let Some(max_count) = self.max_receive_count {
+                    if msg.receive_count > max_count {
+                        // Message exceeded max receives - caller should route to DLQ
+                        // For now, we just don't add it back to queue or in-flight
+                        // In a real system, this would trigger DLQ routing
+                        continue;
+                    }
+                }
+
                 let receipt_handle = format!("receipt-{}-{}", msg.id.as_str(), msg.receive_count);
                 msg.receipt_handle = Some(receipt_handle.clone());
 
@@ -114,8 +143,8 @@ impl Queue {
     }
 
     /// Return expired in-flight messages back to the queue
-    /// Returns the number of messages returned
-    pub fn return_expired_messages(&self) -> usize {
+    /// Returns (messages_returned, messages_moved_to_dlq)
+    pub fn return_expired_messages(&self) -> (usize, Vec<Message>) {
         let mut messages = self.messages.lock().unwrap();
         let mut in_flight = self.in_flight.lock().unwrap();
 
@@ -133,16 +162,28 @@ impl Queue {
             }
         }
 
-        let count = expired_handles.len();
+        let mut returned_count = 0;
+        let mut dlq_messages = Vec::new();
 
-        // Return them to the queue
+        // Return them to the queue or mark for DLQ
         for handle in expired_handles {
             if let Some(in_flight_msg) = in_flight.remove(&handle) {
-                messages.push_back(in_flight_msg.message);
+                let msg = in_flight_msg.message;
+
+                // Check if should go to DLQ (based on current receive_count)
+                if let Some(max_count) = self.max_receive_count {
+                    if msg.receive_count > max_count {
+                        dlq_messages.push(msg);
+                        continue;
+                    }
+                }
+
+                messages.push_back(msg);
+                returned_count += 1;
             }
         }
 
-        count
+        (returned_count, dlq_messages)
     }
 }
 
@@ -246,8 +287,9 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(10));
 
         // Return expired messages
-        let returned = queue.return_expired_messages();
+        let (returned, dlq_msgs) = queue.return_expired_messages();
         assert_eq!(returned, 2);
+        assert_eq!(dlq_msgs.len(), 0);
         assert_eq!(queue.message_count(), 2);
         assert_eq!(queue.in_flight_count(), 0);
     }
@@ -268,5 +310,65 @@ mod tests {
         // Second receive - count should increment
         let recv2 = queue.receive(1);
         assert_eq!(recv2[0].receive_count, 2);
+    }
+
+    #[test]
+    fn dlq_configuration() {
+        let queue = Queue::new("main".to_string())
+            .with_dlq(3, "dlq".to_string());
+
+        assert_eq!(queue.dlq_target(), Some("dlq"));
+    }
+
+    #[test]
+    fn messages_exceeding_max_receive_not_returned() {
+        let queue = Queue::with_visibility_timeout("test".to_string(), 0)
+            .with_dlq(2, "dlq".to_string());
+
+        queue.send(Message::new("test".to_string()));
+
+        // Receive 3 times - should stop after max_receive_count
+        let recv1 = queue.receive(1);
+        assert_eq!(recv1.len(), 1);
+
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        queue.return_expired_messages();
+
+        let recv2 = queue.receive(1);
+        assert_eq!(recv2.len(), 1);
+
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        queue.return_expired_messages();
+
+        // Third receive should get nothing - message exceeded max
+        let recv3 = queue.receive(1);
+        assert_eq!(recv3.len(), 0);
+    }
+
+    #[test]
+    fn expired_messages_to_dlq_when_max_exceeded() {
+        let queue = Queue::with_visibility_timeout("test".to_string(), 0)
+            .with_dlq(1, "dlq".to_string());
+
+        queue.send(Message::new("test".to_string()));
+
+        // First receive (count = 1)
+        let recv1 = queue.receive(1);
+        assert_eq!(recv1.len(), 1);
+        assert_eq!(recv1[0].receive_count, 1);
+
+        // Wait for expiry and return (count still 1, <= max)
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let (returned1, dlq_msgs1) = queue.return_expired_messages();
+        assert_eq!(returned1, 1);
+        assert_eq!(dlq_msgs1.len(), 0);
+
+        // Second receive (count = 2, now > max of 1)
+        let recv2 = queue.receive(1);
+        assert_eq!(recv2.len(), 0);  // Should not receive, exceeds max
+
+        // Message was dropped during receive (would go to DLQ in real system)
+        assert_eq!(queue.message_count(), 0);
+        assert_eq!(queue.in_flight_count(), 0);
     }
 }

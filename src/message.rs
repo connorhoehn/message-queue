@@ -29,7 +29,7 @@ impl From<String> for MessageId {
 }
 
 /// A message in the queue
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Message {
     /// Unique message identifier
     pub id: MessageId,
