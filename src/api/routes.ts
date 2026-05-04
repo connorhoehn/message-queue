@@ -298,6 +298,21 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     }
   });
 
+  // Replay messages from offset or timestamp
+  router.post('/queues/:queueName/replay', authManager.requireAdminPermission(), async (req, res, next) => {
+    try {
+      const response = await queueService.replayMessages({
+        queue_name: req.params.queueName,
+        from_offset: req.body.from_offset,
+        from_timestamp: req.body.from_timestamp,
+        target_queue_name: req.body.target_queue_name,
+      });
+      res.json(response);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Consumer group: join
   router.post('/consumer-groups/:groupId/join', async (req, res, next) => {
     try {

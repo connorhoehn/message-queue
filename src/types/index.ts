@@ -179,3 +179,14 @@ export interface RedriveMessageRequest {
 export interface RedriveMessageResponse {
   messages_redriven: number;
 }
+
+export interface ReplayMessageRequest {
+  queue_name: string;
+  from_offset?: number;
+  from_timestamp?: string; // ISO 8601 format
+  target_queue_name?: string; // Optional: defaults to source queue
+}
+
+export interface ReplayMessageResponse {
+  messages_replayed: number;
+}

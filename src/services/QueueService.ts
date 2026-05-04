@@ -26,6 +26,8 @@ import type {
   ChangeMessageVisibilityResponse,
   RedriveMessageRequest,
   RedriveMessageResponse,
+  ReplayMessageRequest,
+  ReplayMessageResponse,
 } from '../types/index.js';
 import { QueueInstance, type InternalMessage } from './QueueInstance.js';
 import { PriorityQueueInstance } from './PriorityQueueInstance.js';
@@ -336,6 +338,55 @@ export class QueueService {
     }
 
     return queueInstance.redriveMessage(messageId);
+  }
+
+  async replayMessages(request: {
+    queue_name: string;
+    from_offset?: number;
+    from_timestamp?: string;
+    target_queue_name?: string;
+  }): Promise<{ messages_replayed: number }> {
+    const sourceQueue = this.queues.get(request.queue_name);
+    if (!sourceQueue) {
+      throw new Error(`Queue ${request.queue_name} does not exist`);
+    }
+
+    // Validate that at least one replay start point is provided
+    if (request.from_offset === undefined && !request.from_timestamp) {
+      throw new Error('Either from_offset or from_timestamp must be specified');
+    }
+
+    let targetQueue: AnyQueueInstance | undefined;
+    if (request.target_queue_name) {
+      targetQueue = this.queues.get(request.target_queue_name);
+      if (!targetQueue) {
+        throw new Error(`Target queue ${request.target_queue_name} does not exist`);
+      }
+    }
+
+    // QueueInstance has replayMessages, but PriorityQueueInstance doesn't yet
+    if ('replayMessages' in sourceQueue) {
+      const count = await sourceQueue.replayMessages({
+        fromOffset: request.from_offset,
+        fromTimestamp: request.from_timestamp,
+        targetQueue: targetQueue && 'replayMessages' in targetQueue ? targetQueue : undefined,
+      });
+
+      logger.info(
+        {
+          source: request.queue_name,
+          target: request.target_queue_name,
+          from_offset: request.from_offset,
+          from_timestamp: request.from_timestamp,
+          replayed: count,
+        },
+        'Message replay completed'
+      );
+
+      return { messages_replayed: count };
+    }
+
+    throw new Error('Replay not supported for this queue type');
   }
 
   // Consumer group operations

@@ -12,6 +12,8 @@ import {
   DelayedSweeper,
   InMemoryDeadLetterQueue,
   type DeadLetterQueue,
+  InMemoryReplayLog,
+  type ReplayLog,
 } from 'distributed-core';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
@@ -77,6 +79,7 @@ export class QueueInstance {
   private fifoGroupLockAuditInterval?: NodeJS.Timeout;
   private leaseExpirySweepInterval?: NodeJS.Timeout;
   private retentionSweeperInterval?: NodeJS.Timeout;
+  private replayLog: ReplayLog<InternalMessage>;
 
   constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>, schemaValidator?: SchemaValidator) {
     this.config = config;
@@ -84,6 +87,7 @@ export class QueueInstance {
     this.schemaValidator = schemaValidator;
     this.dedupStore = new InMemoryDedupStore();
     this.delayedStore = new InMemoryDelayedStore();
+    this.replayLog = new InMemoryReplayLog<InternalMessage>();
     this.delayedSweeper = new DelayedSweeper({
       store: this.delayedStore,
       onPromote: async (env: Envelope<InternalMessage>) => {
@@ -299,6 +303,9 @@ export class QueueInstance {
       dedupKey: dedup_id,
       delayUntilMs,
     });
+
+    // Append to replay log for replay capability
+    this.replayLog.append(envelope);
 
     // Route to delayed store or main queue
     if (delayUntilMs && delayUntilMs > Date.now()) {
@@ -840,5 +847,62 @@ export class QueueInstance {
   async enqueueRaw(envelope: Envelope<InternalMessage>): Promise<void> {
     const copy = { ...envelope, attemptCount: 0 };
     await this.batchedQueue.enqueueBatch([copy]);
+  }
+
+  /**
+   * Replay messages from a specific offset or timestamp.
+   * @param fromOffset - Offset to start replay from (0-indexed)
+   * @param fromTimestamp - ISO timestamp to start replay from
+   * @param targetQueue - Optional target queue to re-deliver to (defaults to this queue)
+   * @returns Number of messages replayed
+   */
+  async replayMessages(options: {
+    fromOffset?: number;
+    fromTimestamp?: string;
+    targetQueue?: QueueInstance;
+  }): Promise<number> {
+    const { fromOffset, fromTimestamp, targetQueue } = options;
+
+    // Determine replay start point
+    let from: number | { atMs: number };
+    if (fromOffset !== undefined) {
+      from = fromOffset;
+    } else if (fromTimestamp) {
+      from = { atMs: new Date(fromTimestamp).getTime() };
+    } else {
+      throw new Error('Either fromOffset or fromTimestamp must be specified');
+    }
+
+    let replayedCount = 0;
+    const target = targetQueue ?? this;
+
+    // Use ReplayLog to iterate from the specified point
+    const result = await this.replayLog.replay({
+      from,
+      to: 'latest',
+      handler: async (env: Envelope<InternalMessage>) => {
+        // Re-enqueue to target queue
+        await target.enqueueRaw(env);
+        replayedCount++;
+      },
+      concurrency: 1, // Maintain order
+    });
+
+    logger.info(
+      {
+        queue: this.config.queue_name,
+        fromOffset,
+        fromTimestamp,
+        replayed: result.replayed,
+        lastOffset: result.lastOffset,
+      },
+      'Message replay completed'
+    );
+
+    return replayedCount;
+  }
+
+  getReplayLogSize(): number {
+    return this.replayLog.size();
   }
 }
