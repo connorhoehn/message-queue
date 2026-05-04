@@ -8,7 +8,7 @@ const config = loadConfig();
 export const logger = pino({
   level: config.logLevel,
   transport:
-    process.env.NODE_ENV !== 'production'
+    process.env.NODE_ENV !== 'production' && process.env.NODE_ENV !== 'test'
       ? {
           target: 'pino-pretty',
           options: {
