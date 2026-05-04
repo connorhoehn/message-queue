@@ -501,7 +501,7 @@ export class QueueInstance {
             totalAttempts: approximate_receive_count,
           });
           logger.debug(
-            { message_id: internalMessage.message_id, dlqDepth: this.getDLQDepth() },
+            { message_id: internalMessage.message_id, dlqDepth: await this.getDLQDepth() },
             'After DLQ put'
           );
         }
@@ -660,7 +660,7 @@ export class QueueInstance {
     const pendingCount = batchedQueue.pendingCount?.() ?? 0;
     const inflightCount = batchedQueue.inflightCount?.() ?? 0;
     const delayedCount = this.getDelayedQueueDepth();
-    const dlqDepth = this.getDLQDepth();
+    const dlqDepth = await this.getDLQDepth();
     const maxInflight = this.config.max_inflight_messages ?? 0;
     const inflightSaturation =
       maxInflight > 0 ? ((inflightCount / maxInflight) * 100).toFixed(2) : '0';
@@ -790,45 +790,19 @@ export class QueueInstance {
     this.dlqCallback = cb;
   }
 
-  inspectDLQ(maxMessages: number = 10): InternalMessage[] {
+  async inspectDLQ(maxMessages: number = 10): Promise<InternalMessage[]> {
     if (!this.deadLetterQueue) {
       return [];
     }
-    const dlq = this.deadLetterQueue as any;
-    const entries = dlq.list?.() ?? {};
-    const messages: InternalMessage[] = [];
-
-    // Convert entries object/Map to array
-    const entriesArray = Object.values(entries);
-    const limit = Math.min(maxMessages, entriesArray.length);
-
-    for (let i = 0; i < limit; i++) {
-      const entry = entriesArray[i] as any;
-      if (entry?.envelope?.body) {
-        messages.push(entry.envelope.body);
-      }
-    }
-
-    return messages;
+    const page = await this.deadLetterQueue.list({ limit: maxMessages });
+    return page.items.map((entry) => entry.envelope.body);
   }
 
-  purgeDLQ(): number {
+  async purgeDLQ(): Promise<number> {
     if (!this.deadLetterQueue) {
       return 0;
     }
-    const dlq = this.deadLetterQueue as any;
-    const entries = dlq.list?.() ?? {};
-    const entriesArray = Object.values(entries);
-    const count = entriesArray.length;
-
-    // Clear all entries
-    for (const entry of entriesArray) {
-      const e = entry as any;
-      if (e?.envelope?.payload?.message_id) {
-        dlq.remove?.(e.envelope.body.message_id);
-      }
-    }
-
+    const count = await this.deadLetterQueue.purgeAll();
     logger.info({ queue: this.config.queue_name, count }, 'DLQ purged');
     return count;
   }
@@ -838,10 +812,8 @@ export class QueueInstance {
       return false;
     }
 
-    const dlq = this.deadLetterQueue as any;
-    const entries = dlq.list?.() ?? {};
-    const entriesArray = Object.values(entries) as any[];
-    const entry = entriesArray.find((e: any) => e.envelope?.body?.message_id === messageId);
+    const page = await this.deadLetterQueue.list({ limit: 1000 });
+    const entry = page.items.find((e) => e.envelope.body.message_id === messageId);
 
     if (!entry) {
       logger.warn({ messageId, queue: this.config.queue_name }, 'Message not found in DLQ');
@@ -855,13 +827,11 @@ export class QueueInstance {
     return true;
   }
 
-  getDLQDepth(): number {
+  async getDLQDepth(): Promise<number> {
     if (!this.deadLetterQueue) {
       return 0;
     }
-    const dlq = this.deadLetterQueue as any;
-    const entries = dlq.list?.() ?? {};
-    return Object.keys(entries).length;
+    return await this.deadLetterQueue.size();
   }
 
   async enqueueRaw(envelope: Envelope<InternalMessage>): Promise<void> {

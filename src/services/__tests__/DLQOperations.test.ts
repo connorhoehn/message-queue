@@ -68,17 +68,17 @@ describe('DLQ Operations', () => {
     }
 
     // Inspect DLQ
-    const dlqDepth = mainQueue.getDLQDepth();
+    const dlqDepth = await mainQueue.getDLQDepth();
     console.log('DLQ depth:', dlqDepth);
 
-    const messages = mainQueue.inspectDLQ(10);
+    const messages = await mainQueue.inspectDLQ(10);
     console.log('Inspected messages:', messages);
 
     expect(messages).toHaveLength(1);
     expect(messages[0].body).toBe('test message 1');
 
     // Verify message is still in DLQ after inspect
-    const messagesAgain = mainQueue.inspectDLQ(10);
+    const messagesAgain = await mainQueue.inspectDLQ(10);
     expect(messagesAgain).toHaveLength(1);
   });
 
@@ -101,16 +101,16 @@ describe('DLQ Operations', () => {
     }
 
     // Verify 3 messages in DLQ
-    const beforePurge = mainQueue.inspectDLQ(10);
+    const beforePurge = await mainQueue.inspectDLQ(10);
     expect(beforePurge).toHaveLength(3);
 
     // Purge DLQ
-    const purgedCount = mainQueue.purgeDLQ();
+    const purgedCount = await mainQueue.purgeDLQ();
 
     expect(purgedCount).toBe(3);
 
     // Verify DLQ is empty
-    const afterPurge = mainQueue.inspectDLQ(10);
+    const afterPurge = await mainQueue.inspectDLQ(10);
     expect(afterPurge).toHaveLength(0);
 
     // Verify queue attributes show 0 in DLQ
@@ -134,7 +134,7 @@ describe('DLQ Operations', () => {
     }
 
     // Verify in DLQ
-    let dlqDepth = mainQueue.getDLQDepth();
+    let dlqDepth = await mainQueue.getDLQDepth();
     expect(dlqDepth).toBe(1);
 
     // Redrive by ID
@@ -143,7 +143,7 @@ describe('DLQ Operations', () => {
     expect(success).toBe(true);
 
     // Verify DLQ is empty
-    dlqDepth = mainQueue.getDLQDepth();
+    dlqDepth = await mainQueue.getDLQDepth();
     expect(dlqDepth).toBe(0);
 
     // Verify message is back in main queue
@@ -158,7 +158,7 @@ describe('DLQ Operations', () => {
   });
 
   it('should handle purge of empty DLQ', async () => {
-    const purgedCount = mainQueue.purgeDLQ();
+    const purgedCount = await mainQueue.purgeDLQ();
 
     expect(purgedCount).toBe(0);
   });
@@ -205,7 +205,7 @@ describe('DLQ Operations', () => {
     }
 
     // Inspect with limit of 3
-    const messages = mainQueue.inspectDLQ(3);
+    const messages = await mainQueue.inspectDLQ(3);
 
     expect(messages.length).toBeLessThanOrEqual(3);
   });
