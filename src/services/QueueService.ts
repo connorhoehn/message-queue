@@ -38,7 +38,84 @@ export class QueueService {
 
   setCluster(cluster: Cluster) {
     this.cluster = cluster;
+    this.registerPeerHandlers();
     logger.info('QueueService cluster integration enabled');
+  }
+
+  private registerPeerHandlers() {
+    if (!this.cluster) {
+      return;
+    }
+
+    // Register handlers for forwarded queue operations
+    this.cluster.peer.onPeerRequest('queue:sendMessage', async (payload: SendMessageRequest) => {
+      const queueInstance = this.queues.get(payload.queue_name);
+      if (!queueInstance) {
+        throw new Error(`Queue ${payload.queue_name} does not exist`);
+      }
+      return queueInstance.sendMessage(payload);
+    });
+
+    this.cluster.peer.onPeerRequest('queue:sendMessageBatch', async (payload: SendMessageBatchRequest) => {
+      const queueInstance = this.queues.get(payload.queue_name);
+      if (!queueInstance) {
+        throw new Error(`Queue ${payload.queue_name} does not exist`);
+      }
+      return queueInstance.sendMessageBatch(payload);
+    });
+
+    this.cluster.peer.onPeerRequest('queue:receiveMessage', async (payload: ReceiveMessageRequest) => {
+      const queueInstance = this.queues.get(payload.queue_name);
+      if (!queueInstance) {
+        throw new Error(`Queue ${payload.queue_name} does not exist`);
+      }
+      return queueInstance.receiveMessage(payload);
+    });
+
+    this.cluster.peer.onPeerRequest('queue:deleteMessage', async (payload: DeleteMessageRequest) => {
+      const queueInstance = this.queues.get(payload.queue_name);
+      if (!queueInstance) {
+        throw new Error(`Queue ${payload.queue_name} does not exist`);
+      }
+      return queueInstance.deleteMessage(payload);
+    });
+
+    this.cluster.peer.onPeerRequest('queue:changeMessageVisibility', async (payload: ChangeMessageVisibilityRequest) => {
+      const queueInstance = this.queues.get(payload.queue_name);
+      if (!queueInstance) {
+        throw new Error(`Queue ${payload.queue_name} does not exist`);
+      }
+      return queueInstance.changeMessageVisibility(payload);
+    });
+
+    this.cluster.peer.onPeerRequest('queue:getQueueAttributes', async (payload: GetQueueAttributesRequest) => {
+      const queueInstance = this.queues.get(payload.queue_name);
+      if (!queueInstance) {
+        throw new Error(`Queue ${payload.queue_name} does not exist`);
+      }
+      return queueInstance.getQueueAttributes(payload);
+    });
+
+    this.cluster.peer.onPeerRequest('queue:purgeQueue', async (payload: PurgeQueueRequest) => {
+      const queueInstance = this.queues.get(payload.queue_name);
+      if (!queueInstance) {
+        throw new Error(`Queue ${payload.queue_name} does not exist`);
+      }
+      return queueInstance.purgeQueue(payload);
+    });
+
+    this.cluster.peer.onPeerRequest('queue:deleteQueue', async (payload: DeleteQueueRequest) => {
+      const { queue_name } = payload;
+      const queueInstance = this.queues.get(queue_name);
+      if (!queueInstance) {
+        throw new Error(`Queue ${queue_name} does not exist`);
+      }
+      this.queues.delete(queue_name);
+      logger.info({ queue_name }, 'Queue deleted');
+      return { success: true };
+    });
+
+    logger.info('Registered peer request handlers for queue operations');
   }
 
   private async claimQueue(queueName: string): Promise<void> {
