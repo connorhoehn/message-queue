@@ -1,6 +1,6 @@
 // QueueInstance — per-queue state wrapper around BatchedQueue
 
-import { BatchedQueue } from 'distributed-core';
+import { type BatchedQueue, type Envelope, type BatchLease } from 'distributed-core';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import logger from '../logger.js';
@@ -25,7 +25,7 @@ import type {
   PurgeQueueResponse,
 } from '../types/index.js';
 
-interface InternalMessage {
+export interface InternalMessage {
   message_id: string;
   body: string;
   attributes: Record<string, string>;
@@ -37,21 +37,18 @@ interface InternalMessage {
   message_group_id?: string;
   message_deduplication_id?: string;
   sequence_number?: string;
-  visibility_deadline?: number;
-  delay_until?: number;
 }
 
 export class QueueInstance {
   private config: QueueConfiguration;
-  private batchedQueue: BatchedQueue;
-  private messages: Map<string, InternalMessage> = new Map();
-  private receiptHandles: Map<string, string> = new Map(); // receipt_handle -> message_id
+  private batchedQueue: BatchedQueue<InternalMessage>;
+  private receiptHandles: Map<string, BatchLease<InternalMessage>> = new Map(); // receipt_handle -> lease
   private sequenceCounter = 0;
   private lastPurgeTimestamp = 0;
   private deduplicationCache: Map<string, number> = new Map(); // dedup_id -> timestamp
   private fifoGroupLocks: Map<string, boolean> = new Map(); // group_id -> locked
 
-  constructor(config: QueueConfiguration, batchedQueue: BatchedQueue) {
+  constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>) {
     this.config = config;
     this.batchedQueue = batchedQueue;
   }
@@ -125,19 +122,25 @@ export class QueueInstance {
 
     // Handle delay
     const effectiveDelay = delay_seconds ?? this.config.delay_seconds;
-    if (effectiveDelay > 0) {
-      internalMessage.delay_until = Date.now() + effectiveDelay * 1000;
-    }
+    const delayUntilMs = effectiveDelay > 0 ? Date.now() + effectiveDelay * 1000 : undefined;
 
-    // Store message
-    this.messages.set(message_id, internalMessage);
-
-    // Enqueue to distributed-core
-    await this.batchedQueue.enqueue({
+    // Wrap in Envelope and enqueue to distributed-core
+    const envelope: Envelope<InternalMessage> = {
       id: message_id,
-      data: internalMessage,
-      delay: effectiveDelay,
-    });
+      body: internalMessage,
+      attributes: internalMessage.attributes,
+      enqueuedAtMs: Date.now(),
+      attemptCount: 0,
+      groupId: message_group_id,
+      dedupKey: dedup_id,
+      delayUntilMs,
+    };
+
+    const result = await this.batchedQueue.enqueueBatch([envelope]);
+
+    if (result.failed.length > 0) {
+      throw new Error(result.failed[0].reason);
+    }
 
     logger.debug({ message_id, queue: this.config.queue_name }, 'Message sent');
 
@@ -198,28 +201,27 @@ export class QueueInstance {
     // FIFO queues: only one message per group at a time
     const processedGroups = new Set<string>();
 
-    // Dequeue from distributed-core
-    for (let i = 0; i < maxMessages; i++) {
-      const item = await this.batchedQueue.dequeue();
-      if (!item) break;
+    // Lease from distributed-core
+    const leases = await this.batchedQueue.leaseBatch('worker', {
+      maxMessages,
+      durationMs: visibilityTimeout * 1000,
+      nowMs: Date.now(),
+    });
 
-      const internalMessage = this.messages.get(item.id);
-      if (!internalMessage) continue;
-
-      // Check delay
-      if (internalMessage.delay_until && Date.now() < internalMessage.delay_until) {
-        await this.batchedQueue.enqueue({ id: item.id, data: internalMessage, delay: 1 });
-        continue;
-      }
+    for (const lease of leases) {
+      const internalMessage = lease.envelope.body;
+      const attemptCount = lease.attemptCount;
 
       // FIFO group lock check
       if (this.config.fifo_queue && internalMessage.message_group_id) {
         if (this.fifoGroupLocks.get(internalMessage.message_group_id)) {
-          await this.batchedQueue.enqueue({ id: item.id, data: internalMessage, delay: 1 });
+          // Release this lease back
+          await this.batchedQueue.nackBatch([lease], { retry: true });
           continue;
         }
         if (processedGroups.has(internalMessage.message_group_id)) {
-          await this.batchedQueue.enqueue({ id: item.id, data: internalMessage, delay: 1 });
+          // Release this lease back
+          await this.batchedQueue.nackBatch([lease], { retry: true });
           continue;
         }
         this.fifoGroupLocks.set(internalMessage.message_group_id, true);
@@ -227,39 +229,37 @@ export class QueueInstance {
       }
 
       // Update receive count and timestamp
-      internalMessage.approximate_receive_count++;
+      const approximate_receive_count = attemptCount + 1;
       if (!internalMessage.first_receive_timestamp) {
         internalMessage.first_receive_timestamp = new Date().toISOString();
         internalMessage.system_attributes.ApproximateFirstReceiveTimestamp =
           Date.now().toString();
       }
       internalMessage.system_attributes.ApproximateReceiveCount =
-        internalMessage.approximate_receive_count.toString();
+        approximate_receive_count.toString();
 
       // Check DLQ routing
       if (
         this.config.redrive_policy &&
-        internalMessage.approximate_receive_count > this.config.redrive_policy.max_receive_count
+        approximate_receive_count > this.config.redrive_policy.max_receive_count
       ) {
         logger.info(
           { message_id: internalMessage.message_id, queue: this.config.queue_name },
           'Message moved to DLQ (max receive count exceeded)'
         );
         // In production, this would move to DLQ queue
-        // For now, we delete it
-        this.messages.delete(internalMessage.message_id);
+        // For now, we complete it (delete)
+        await this.batchedQueue.completeBatch([lease]);
         continue;
       }
 
-      // Set visibility deadline
-      internalMessage.visibility_deadline = Date.now() + visibilityTimeout * 1000;
-
       // Generate receipt handle
       const receipt_handle = uuidv4();
-      this.receiptHandles.set(receipt_handle, internalMessage.message_id);
+      this.receiptHandles.set(receipt_handle, lease);
 
       messages.push({
         ...internalMessage,
+        approximate_receive_count,
         receipt_handle,
       });
 
@@ -275,22 +275,26 @@ export class QueueInstance {
   async deleteMessage(request: DeleteMessageRequest): Promise<DeleteMessageResponse> {
     const { receipt_handle } = request;
 
-    const message_id = this.receiptHandles.get(receipt_handle);
-    if (!message_id) {
+    const lease = this.receiptHandles.get(receipt_handle);
+    if (!lease) {
       throw new Error('Invalid receipt handle');
     }
 
-    const internalMessage = this.messages.get(message_id);
+    const internalMessage = lease.envelope.body;
 
     // Release FIFO group lock
-    if (this.config.fifo_queue && internalMessage?.message_group_id) {
+    if (this.config.fifo_queue && internalMessage.message_group_id) {
       this.fifoGroupLocks.delete(internalMessage.message_group_id);
     }
 
-    this.messages.delete(message_id);
+    // Complete the lease (removes from queue)
+    await this.batchedQueue.completeBatch([lease]);
     this.receiptHandles.delete(receipt_handle);
 
-    logger.debug({ message_id, queue: this.config.queue_name }, 'Message deleted');
+    logger.debug(
+      { message_id: internalMessage.message_id, queue: this.config.queue_name },
+      'Message deleted'
+    );
 
     return { success: true };
   }
@@ -300,19 +304,32 @@ export class QueueInstance {
   ): Promise<ChangeMessageVisibilityResponse> {
     const { receipt_handle, visibility_timeout } = request;
 
-    const message_id = this.receiptHandles.get(receipt_handle);
-    if (!message_id) {
+    const lease = this.receiptHandles.get(receipt_handle);
+    if (!lease) {
       throw new Error('Invalid receipt handle');
     }
 
-    const internalMessage = this.messages.get(message_id);
-    if (!internalMessage) {
-      throw new Error('Message not found');
+    // BatchedQueue doesn't support changing visibility directly
+    // We nack the message and re-lease it with new timeout
+    await this.batchedQueue.nackBatch([lease], { retry: true });
+    this.receiptHandles.delete(receipt_handle);
+
+    // Re-lease with new visibility timeout
+    const newLeases = await this.batchedQueue.leaseBatch('worker', {
+      maxMessages: 1,
+      durationMs: visibility_timeout * 1000,
+      nowMs: Date.now(),
+    });
+
+    if (newLeases.length > 0) {
+      const newReceiptHandle = uuidv4();
+      this.receiptHandles.set(newReceiptHandle, newLeases[0]);
     }
 
-    internalMessage.visibility_deadline = Date.now() + visibility_timeout * 1000;
-
-    logger.debug({ message_id, queue: this.config.queue_name }, 'Visibility timeout changed');
+    logger.debug(
+      { message_id: lease.envelope.body.message_id, queue: this.config.queue_name },
+      'Visibility timeout changed'
+    );
 
     return { success: true };
   }
@@ -320,11 +337,16 @@ export class QueueInstance {
   async getQueueAttributes(
     _request: GetQueueAttributesRequest
   ): Promise<GetQueueAttributesResponse> {
+    // InMemoryBatchedQueue exposes pendingCount() and inflightCount()
+    const batchedQueue = this.batchedQueue as any;
+    const pendingCount = batchedQueue.pendingCount?.() ?? 0;
+    const inflightCount = batchedQueue.inflightCount?.() ?? 0;
+
     return {
       attributes: {
         QueueArn: `arn:message-queue:queue:${this.config.queue_name}`,
-        ApproximateNumberOfMessages: this.messages.size.toString(),
-        ApproximateNumberOfMessagesNotVisible: '0',
+        ApproximateNumberOfMessages: pendingCount.toString(),
+        ApproximateNumberOfMessagesNotVisible: inflightCount.toString(),
         VisibilityTimeout: this.config.visibility_timeout_seconds.toString(),
         MessageRetentionPeriod: this.config.message_retention_period_seconds.toString(),
         MaximumMessageSize: this.config.max_message_size_bytes.toString(),
@@ -338,7 +360,23 @@ export class QueueInstance {
       throw new Error('Purge in progress');
     }
 
-    this.messages.clear();
+    // InMemoryBatchedQueue doesn't expose a purge method
+    // We need to drain all messages by leasing and completing them
+    const batchedQueue = this.batchedQueue as any;
+    const pendingCount = batchedQueue.pendingCount?.() ?? 0;
+
+    for (let i = 0; i < pendingCount; i += 100) {
+      const leases = await this.batchedQueue.leaseBatch('purge', {
+        maxMessages: 100,
+        durationMs: 1000,
+        nowMs: Date.now(),
+      });
+      if (leases.length > 0) {
+        await this.batchedQueue.completeBatch(leases);
+      }
+      if (leases.length < 100) break;
+    }
+
     this.receiptHandles.clear();
     this.lastPurgeTimestamp = now;
 
@@ -351,26 +389,10 @@ export class QueueInstance {
     return this.config;
   }
 
-  deleteExpiredMessages(retentionMs: number): number {
-    const now = Date.now();
-    const cutoff = now - retentionMs;
-    let deleted = 0;
-
-    for (const [messageId, message] of this.messages.entries()) {
-      const sentTimestamp = parseInt(message.system_attributes.SentTimestamp, 10);
-      if (sentTimestamp < cutoff) {
-        this.messages.delete(messageId);
-        deleted++;
-
-        // Clean up receipt handles
-        for (const [handle, id] of this.receiptHandles.entries()) {
-          if (id === messageId) {
-            this.receiptHandles.delete(handle);
-          }
-        }
-      }
-    }
-
-    return deleted;
+  deleteExpiredMessages(_retentionMs: number): number {
+    // BatchedQueue doesn't expose internal message iteration
+    // Retention sweeping should be implemented in distributed-core itself
+    // For now, return 0 (no-op)
+    return 0;
   }
 }
