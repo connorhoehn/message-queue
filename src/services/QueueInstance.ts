@@ -350,4 +350,27 @@ export class QueueInstance {
   getConfig(): QueueConfiguration {
     return this.config;
   }
+
+  deleteExpiredMessages(retentionMs: number): number {
+    const now = Date.now();
+    const cutoff = now - retentionMs;
+    let deleted = 0;
+
+    for (const [messageId, message] of this.messages.entries()) {
+      const sentTimestamp = parseInt(message.system_attributes.SentTimestamp, 10);
+      if (sentTimestamp < cutoff) {
+        this.messages.delete(messageId);
+        deleted++;
+
+        // Clean up receipt handles
+        for (const [handle, id] of this.receiptHandles.entries()) {
+          if (id === messageId) {
+            this.receiptHandles.delete(handle);
+          }
+        }
+      }
+    }
+
+    return deleted;
+  }
 }

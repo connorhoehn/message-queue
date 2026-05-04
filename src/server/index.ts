@@ -4,11 +4,16 @@
 import { loadConfig } from '../config.js';
 import logger from '../logger.js';
 import { QueueService } from '../services/QueueService.js';
+import { RetentionSweeper } from '../services/RetentionSweeper.js';
 import { createApp } from './app.js';
 
 async function main() {
   const config = loadConfig();
   const queueService = new QueueService();
+
+  // Start retention sweeper
+  const retentionSweeper = new RetentionSweeper(queueService, 300); // 5 minutes
+  retentionSweeper.start();
 
   const app = createApp(queueService);
 
@@ -21,6 +26,7 @@ async function main() {
 
   process.on('SIGTERM', () => {
     logger.info('SIGTERM received, shutting down gracefully');
+    retentionSweeper.stop();
     server.close(() => {
       logger.info('Server closed');
       process.exit(0);
@@ -29,6 +35,7 @@ async function main() {
 
   process.on('SIGINT', () => {
     logger.info('SIGINT received, shutting down gracefully');
+    retentionSweeper.stop();
     server.close(() => {
       logger.info('Server closed');
       process.exit(0);
