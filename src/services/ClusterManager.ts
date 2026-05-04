@@ -3,6 +3,7 @@
 import { Cluster } from 'distributed-core';
 import type { ClusterConfig } from '../config.js';
 import logger from '../logger.js';
+import { resolveSeedNodes, getPrimarySeed } from './DNSResolver.js';
 
 export class ClusterManager {
   private cluster: Cluster | null = null;
@@ -22,6 +23,22 @@ export class ClusterManager {
       'Creating cluster instance'
     );
 
+    // Resolve seed nodes with exponential backoff (handles DNS delays on StatefulSet startup)
+    const resolvedSeeds = await resolveSeedNodes(this.config.seedNodes, {
+      maxRetries: 5,
+      initialDelayMs: 500,
+      maxDelayMs: 8000,
+      backoffFactor: 2,
+    });
+
+    if (resolvedSeeds.length === 0 && this.config.seedNodes.length > 0) {
+      throw new Error('Failed to resolve any seed nodes, cannot start cluster');
+    }
+
+    // Use pod-0 as primary seed for initial cluster formation
+    const primarySeed = getPrimarySeed(resolvedSeeds);
+    logger.info({ primarySeed, resolvedSeeds }, 'Using primary seed for cluster discovery');
+
     // Create Cluster with TCP/WebSocket transport for multi-node
     const transportType = this.config.clusterTransport === 'ws' ? 'websocket' : 'tcp';
 
@@ -30,7 +47,7 @@ export class ClusterManager {
       topic: 'message-queue-cluster',
       transport: {
         type: transportType,
-        seedNodes: this.config.seedNodes,
+        seedNodes: resolvedSeeds,
         port: this.config.clusterBasePort,
       },
       pubsub: {
