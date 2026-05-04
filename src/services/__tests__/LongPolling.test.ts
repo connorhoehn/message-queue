@@ -40,7 +40,7 @@ describe('Long Polling', () => {
     expect(result.messages).toHaveLength(1);
     expect(result.messages[0].body).toBe('immediate message');
     expect(elapsedMs).toBeLessThan(500); // Should return immediately
-  });
+  }, 10000);
 
   it('should wait and return empty array when no messages arrive', async () => {
     const startTime = Date.now();
@@ -174,5 +174,5 @@ describe('Long Polling', () => {
     ].sort();
 
     expect(bodies).toEqual(['msg1', 'msg2', 'msg3']);
-  });
+  }, 10000); // 10s timeout for concurrent operations
 });

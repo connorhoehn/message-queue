@@ -4,6 +4,7 @@ import {
   type BatchedQueue,
   type Envelope,
   type BatchLease,
+  wrap,
   InMemoryDedupStore,
   type DedupStore,
   InMemoryDelayedStore,
@@ -95,11 +96,11 @@ export class QueueInstance {
           // If promotion fails, re-add to delay store so it's retried on next sweep
           metricsCollector.incrementDelayedSweeperErrors();
           logger.error(
-            { error, message_id: env.payload.message_id, queue: this.config.queue_name },
+            { error, message_id: env.body.message_id, queue: this.config.queue_name },
             'Failed to promote delayed message, re-queueing'
           );
           // Re-add with original delivery time to retry on next sweep
-          await this.delayedStore.add(env, env.deliverAtMs);
+          await this.delayedStore.add(env);
         }
       },
       intervalMs: 1000, // Check every second
@@ -288,17 +289,13 @@ export class QueueInstance {
     const effectiveDelay = delay_seconds ?? this.config.delay_seconds;
     const delayUntilMs = effectiveDelay > 0 ? Date.now() + effectiveDelay * 1000 : undefined;
 
-    // Wrap in Envelope
-    const envelope: Envelope<InternalMessage> = {
+    // Wrap in Envelope using distributed-core wrap() helper
+    const envelope: Envelope<InternalMessage> = wrap(internalMessage, {
       id: message_id,
-      body: internalMessage,
-      attributes: internalMessage.attributes,
-      enqueuedAtMs: Date.now(),
-      attemptCount: 0,
       groupId: message_group_id,
       dedupKey: dedup_id,
       delayUntilMs,
-    };
+    });
 
     // Route to delayed store or main queue
     if (delayUntilMs && delayUntilMs > Date.now()) {
@@ -370,7 +367,7 @@ export class QueueInstance {
     for (const [id, lease] of inflight) {
       if (lease.leaseExpiresAtMs <= now) {
         inflight.delete(id);
-        lease.envelope.attemptCount = (lease.envelope.attemptCount ?? 0) + 1;
+        // Attempt count is tracked by BatchedQueue internally
         bq.pending.push(lease.envelope);
 
         // Clear FIFO group lock if this was a FIFO message
@@ -378,7 +375,7 @@ export class QueueInstance {
           const groupId = lease.envelope.body.message_group_id;
           this.fifoGroupLocks.delete(groupId);
           logger.debug(
-            { groupId, messageId: lease.envelope.id, queue: this.config.queue_name },
+            { groupId, messageId: lease.envelope.body.message_id, queue: this.config.queue_name },
             'FIFO group lock cleared on lease expiry'
           );
         }
@@ -461,11 +458,12 @@ export class QueueInstance {
         await this.batchedQueue.nackBatch([skipped[i]], { retry: true });
       }
     } else {
-      leases = await this.batchedQueue.leaseBatch('worker', {
+      const leasedBatch = await this.batchedQueue.leaseBatch('worker', {
         maxMessages: effectiveMaxMessages,
         durationMs: visibilityTimeout * 1000,
         nowMs: Date.now(),
       });
+      leases = Array.from(leasedBatch); // Convert readonly array to mutable
     }
 
     for (const lease of leases) {
@@ -826,8 +824,8 @@ export class QueueInstance {
     // Clear all entries
     for (const entry of entriesArray) {
       const e = entry as any;
-      if (e?.envelope?.id) {
-        dlq.remove?.(e.envelope.id);
+      if (e?.envelope?.payload?.message_id) {
+        dlq.remove?.(e.envelope.body.message_id);
       }
     }
 

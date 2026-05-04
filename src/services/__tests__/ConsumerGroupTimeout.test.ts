@@ -26,11 +26,15 @@ describe('Consumer Group Session Timeout', () => {
     expect(info.consumers).toContain(consumer1);
     expect(info.consumers).toContain(consumer2);
 
-    // Consumer1 heartbeats, consumer2 stops
-    await manager.heartbeat(groupId, consumer1);
+    // Consumer1 keeps heartbeating, consumer2 stops
+    const heartbeatInterval = setInterval(async () => {
+      await manager.heartbeat(groupId, consumer1);
+    }, 5000);
 
     // Wait for session timeout (30s) + check interval (5s)
     await new Promise((resolve) => setTimeout(resolve, 35000));
+
+    clearInterval(heartbeatInterval);
 
     // Consumer2 should be evicted, consumer1 should remain
     info = manager.getGroupInfo(groupId);
@@ -100,11 +104,15 @@ describe('Consumer Group Session Timeout', () => {
     await manager.joinGroup(group1, consumer1, 'range');
     await manager.joinGroup(group2, consumer2, 'range');
 
-    // Consumer1 heartbeats in group1, consumer2 doesn't in group2
-    await manager.heartbeat(group1, consumer1);
+    // Consumer1 keeps heartbeating in group1, consumer2 doesn't in group2
+    const heartbeatInterval = setInterval(async () => {
+      await manager.heartbeat(group1, consumer1);
+    }, 5000);
 
     // Wait for timeout
     await new Promise((resolve) => setTimeout(resolve, 35000));
+
+    clearInterval(heartbeatInterval);
 
     // Consumer1 should remain in group1
     const info1 = manager.getGroupInfo(group1);
