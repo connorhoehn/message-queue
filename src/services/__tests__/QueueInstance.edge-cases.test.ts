@@ -1,0 +1,378 @@
+// QueueInstance edge case tests for improved coverage
+
+import { jest } from '@jest/globals';
+import { QueueInstance } from '../QueueInstance.js';
+import { InMemoryBatchedQueue } from 'distributed-core';
+import type { QueueConfiguration } from '../../types/index.js';
+import type { InternalMessage } from '../QueueInstance.js';
+
+describe('QueueInstance edge cases', () => {
+  let queueInstance: QueueInstance;
+  let batchedQueue: InMemoryBatchedQueue<InternalMessage>;
+
+  const queueConfig: QueueConfiguration = {
+    queue_name: 'edge-case-queue',
+    visibility_timeout_seconds: 30,
+    message_retention_period_seconds: 3600,
+    max_message_size_bytes: 262144,
+    receive_wait_time_seconds: 0,
+    delay_seconds: 0,
+    fifo_queue: false,
+    content_based_deduplication: false,
+  };
+
+  beforeEach(() => {
+    batchedQueue = new InMemoryBatchedQueue<InternalMessage>();
+    queueInstance = new QueueInstance(queueConfig, batchedQueue);
+  });
+
+  describe('receipt handle expiry', () => {
+    it('should throw error when deleting message with expired receipt handle', async () => {
+      // Send a message
+      await queueInstance.sendMessage({
+        queue_name: 'edge-case-queue',
+        message_body: 'test message',
+      });
+
+      // Receive with very short visibility timeout
+      const receiveResponse = await queueInstance.receiveMessage({
+        queue_name: 'edge-case-queue',
+        max_number_of_messages: 1,
+        visibility_timeout: 0, // Expire immediately
+      });
+
+      expect(receiveResponse.messages.length).toBe(1);
+      const receiptHandle = receiveResponse.messages[0].receipt_handle;
+
+      // Wait for receipt handle to expire
+      await new Promise(resolve => setTimeout(resolve, 100));
+
+      // Attempt to delete with expired handle
+      await expect(
+        queueInstance.deleteMessage({
+          queue_name: 'edge-case-queue',
+          receipt_handle: receiptHandle,
+        })
+      ).rejects.toThrow('Receipt handle expired');
+    });
+
+    it('should throw error when changing visibility with expired receipt handle', async () => {
+      // Send a message
+      await queueInstance.sendMessage({
+        queue_name: 'edge-case-queue',
+        message_body: 'test message',
+      });
+
+      // Receive with very short visibility timeout
+      const receiveResponse = await queueInstance.receiveMessage({
+        queue_name: 'edge-case-queue',
+        max_number_of_messages: 1,
+        visibility_timeout: 0,
+      });
+
+      const receiptHandle = receiveResponse.messages[0].receipt_handle;
+
+      // Wait for expiry
+      await new Promise(resolve => setTimeout(resolve, 100));
+
+      // Attempt to change visibility with expired handle
+      await expect(
+        queueInstance.changeMessageVisibility({
+          queue_name: 'edge-case-queue',
+          receipt_handle: receiptHandle,
+          visibility_timeout: 60,
+        })
+      ).rejects.toThrow('Receipt handle expired');
+    });
+
+    it('should throw error for invalid receipt handle in deleteMessage', async () => {
+      await expect(
+        queueInstance.deleteMessage({
+          queue_name: 'edge-case-queue',
+          receipt_handle: 'invalid-handle-12345',
+        })
+      ).rejects.toThrow('Invalid receipt handle');
+    });
+
+    it('should throw error for invalid receipt handle in changeMessageVisibility', async () => {
+      await expect(
+        queueInstance.changeMessageVisibility({
+          queue_name: 'edge-case-queue',
+          receipt_handle: 'invalid-handle-12345',
+          visibility_timeout: 60,
+        })
+      ).rejects.toThrow('Invalid receipt handle');
+    });
+  });
+
+  describe('schema validation', () => {
+    it('should pass validation when no schema is configured', async () => {
+      // Without schema validator, all messages should pass
+      const response = await queueInstance.sendMessage({
+        queue_name: 'edge-case-queue',
+        message_body: JSON.stringify({ userId: 'any-value', action: 'test' }),
+      });
+
+      expect(response.message_id).toBeDefined();
+    });
+
+    it('should handle non-JSON message bodies', async () => {
+      // Plain text messages should work
+      const response = await queueInstance.sendMessage({
+        queue_name: 'edge-case-queue',
+        message_body: 'This is plain text, not JSON',
+      });
+
+      expect(response.message_id).toBeDefined();
+    });
+  });
+
+  describe('message attributes', () => {
+    it('should send message with binary message attributes', async () => {
+      const binaryData = Buffer.from('test binary data');
+
+      const response = await queueInstance.sendMessage({
+        queue_name: 'edge-case-queue',
+        message_body: 'message with binary attribute',
+        message_attributes: {
+          BinaryAttr: {
+            data_type: 'Binary',
+            binary_value: binaryData,
+          },
+        },
+      });
+
+      expect(response.message_id).toBeDefined();
+    });
+
+    it('should send message with string message attributes', async () => {
+      const response = await queueInstance.sendMessage({
+        queue_name: 'edge-case-queue',
+        message_body: 'message with string attribute',
+        message_attributes: {
+          StringAttr: {
+            data_type: 'String',
+            string_value: 'test-value',
+          },
+          NumberAttr: {
+            data_type: 'Number',
+            string_value: '42',
+          },
+        },
+      });
+
+      expect(response.message_id).toBeDefined();
+
+      const receiveResponse = await queueInstance.receiveMessage({
+        queue_name: 'edge-case-queue',
+        max_number_of_messages: 1,
+      });
+
+      // Verify message was sent successfully
+      expect(receiveResponse.messages.length).toBe(1);
+    });
+  });
+
+  describe('utility methods', () => {
+    it('should return 0 for deleteExpiredMessages (not implemented)', () => {
+      const result = queueInstance.deleteExpiredMessages(3600000);
+      expect(result).toBe(0);
+    });
+
+    it('should shutdown cleanly and stop delayed sweeper', async () => {
+      await expect(queueInstance.shutdown()).resolves.not.toThrow();
+    });
+
+    it('should return DLQ when configured', () => {
+      const fifoConfig: QueueConfiguration = {
+        ...queueConfig,
+        fifo_queue: true,
+        redrive_policy: {
+          dead_letter_target_arn: 'arn:aws:sqs:us-east-1:123456789012:test-dlq.fifo',
+          max_receive_count: 3,
+        },
+      };
+
+      const fifoQueue = new InMemoryBatchedQueue<InternalMessage>();
+      const queueWithDLQ = new QueueInstance(fifoConfig, fifoQueue);
+
+      const dlq = queueWithDLQ.getDLQ();
+      expect(dlq).toBeDefined();
+    });
+
+    it('should return undefined DLQ when not configured', () => {
+      const dlq = queueInstance.getDLQ();
+      expect(dlq).toBeUndefined();
+    });
+
+    it('should set DLQ callback', async () => {
+      const callback = jest.fn();
+      queueInstance.setDlqCallback(callback);
+
+      // Callback will be used when messages are routed to DLQ
+      // This test just verifies the setter works without error
+      expect(() => queueInstance.setDlqCallback(callback)).not.toThrow();
+    });
+  });
+
+  describe('batch operations edge cases', () => {
+    it('should handle empty batch send', async () => {
+      const result = await queueInstance.sendMessageBatch({
+        queue_name: 'edge-case-queue',
+        entries: [],
+      });
+
+      expect(result.successful.length).toBe(0);
+      expect(result.failed.length).toBe(0);
+    });
+
+    it('should handle batch with all failures', async () => {
+      const oversizedBody = 'x'.repeat(300000); // Exceeds max_message_size_bytes
+
+      const result = await queueInstance.sendMessageBatch({
+        queue_name: 'edge-case-queue',
+        entries: [
+          { id: '1', message_body: oversizedBody },
+          { id: '2', message_body: oversizedBody },
+          { id: '3', message_body: oversizedBody },
+        ],
+      });
+
+      expect(result.successful.length).toBe(0);
+      expect(result.failed.length).toBe(3);
+      expect(result.failed[0].code).toBe('MessageTooLarge');
+    });
+
+    it('should handle FIFO batch with missing message_group_id', async () => {
+      const fifoConfig: QueueConfiguration = {
+        ...queueConfig,
+        fifo_queue: true,
+      };
+
+      const fifoQueue = new InMemoryBatchedQueue<InternalMessage>();
+      const fifoInstance = new QueueInstance(fifoConfig, fifoQueue);
+
+      const result = await fifoInstance.sendMessageBatch({
+        queue_name: 'edge-case-queue',
+        entries: [
+          { id: '1', message_body: 'message 1' }, // Missing message_group_id
+          {
+            id: '2',
+            message_body: 'message 2',
+            message_group_id: 'group-1',
+            message_deduplication_id: 'dedup-2',
+          },
+        ],
+      });
+
+      expect(result.successful.length).toBe(1);
+      expect(result.failed.length).toBe(1);
+      expect(result.failed[0].id).toBe('1');
+      expect(result.failed[0].code).toBe('InvalidParameterValue');
+    });
+
+    it('should handle FIFO batch with missing deduplication_id when content_based_deduplication is false', async () => {
+      const fifoConfig: QueueConfiguration = {
+        ...queueConfig,
+        fifo_queue: true,
+        content_based_deduplication: false,
+      };
+
+      const fifoQueue = new InMemoryBatchedQueue<InternalMessage>();
+      const fifoInstance = new QueueInstance(fifoConfig, fifoQueue);
+
+      const result = await fifoInstance.sendMessageBatch({
+        queue_name: 'edge-case-queue',
+        entries: [
+          {
+            id: '1',
+            message_body: 'message 1',
+            message_group_id: 'group-1',
+            // Missing message_deduplication_id
+          },
+        ],
+      });
+
+      expect(result.successful.length).toBe(0);
+      expect(result.failed.length).toBe(1);
+      expect(result.failed[0].code).toBe('InvalidParameterValue');
+      expect(result.failed[0].message).toContain('message_deduplication_id required');
+    });
+
+    it('should reject duplicate messages in FIFO batch', async () => {
+      const fifoConfig: QueueConfiguration = {
+        ...queueConfig,
+        fifo_queue: true,
+        content_based_deduplication: false,
+      };
+
+      const fifoQueue = new InMemoryBatchedQueue<InternalMessage>();
+      const fifoInstance = new QueueInstance(fifoConfig, fifoQueue);
+
+      const result = await fifoInstance.sendMessageBatch({
+        queue_name: 'edge-case-queue',
+        entries: [
+          {
+            id: '1',
+            message_body: 'message',
+            message_group_id: 'group-1',
+            message_deduplication_id: 'dedup-1',
+          },
+          {
+            id: '2',
+            message_body: 'message',
+            message_group_id: 'group-1',
+            message_deduplication_id: 'dedup-1', // Duplicate
+          },
+        ],
+      });
+
+      expect(result.successful.length).toBe(1);
+      expect(result.failed.length).toBe(1);
+      expect(result.failed[0].id).toBe('2');
+      expect(result.failed[0].code).toBe('DuplicateMessage');
+    });
+  });
+
+  describe('concurrent operations', () => {
+    it('should handle concurrent visibility timeout changes', async () => {
+      // Send a message
+      await queueInstance.sendMessage({
+        queue_name: 'edge-case-queue',
+        message_body: 'test message',
+      });
+
+      // Receive it
+      const receiveResponse = await queueInstance.receiveMessage({
+        queue_name: 'edge-case-queue',
+        max_number_of_messages: 1,
+        visibility_timeout: 5,
+      });
+
+      const receiptHandle = receiveResponse.messages[0].receipt_handle;
+
+      // Change visibility multiple times concurrently
+      const changes = await Promise.allSettled([
+        queueInstance.changeMessageVisibility({
+          queue_name: 'edge-case-queue',
+          receipt_handle: receiptHandle,
+          visibility_timeout: 10,
+        }),
+        queueInstance.changeMessageVisibility({
+          queue_name: 'edge-case-queue',
+          receipt_handle: receiptHandle,
+          visibility_timeout: 15,
+        }),
+        queueInstance.changeMessageVisibility({
+          queue_name: 'edge-case-queue',
+          receipt_handle: receiptHandle,
+          visibility_timeout: 20,
+        }),
+      ]);
+
+      // At least one should succeed
+      const successful = changes.filter(r => r.status === 'fulfilled');
+      expect(successful.length).toBeGreaterThan(0);
+    });
+  });
+});
