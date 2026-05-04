@@ -233,7 +233,8 @@ describe('Quota Rate Limit Integration', () => {
 
       expect(quotaArray.length).toBeGreaterThanOrEqual(2);
 
-      const clientAQuota = quotaArray.find((q: { clientId: string }) => q.clientId === 'client-a');
+      // distributed-core returns 'identity' field, not 'clientId'
+      const clientAQuota = quotaArray.find((q: any) => (q.identity || q.clientId) === 'client-a');
       expect(clientAQuota).toBeDefined();
       expect(clientAQuota.limits.produceMsgsPerSec).toBe(10);
 

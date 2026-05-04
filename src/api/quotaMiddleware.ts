@@ -38,7 +38,12 @@ export class QuotaEnforcer {
    * Get all configured quotas.
    */
   async listQuotas() {
-    return this.quotaManager.listQuotas();
+    const quotas = await this.quotaManager.listQuotas();
+    // Convert Map to plain object for JSON serialization
+    if (quotas instanceof Map) {
+      return Object.fromEntries(quotas);
+    }
+    return quotas;
   }
 
   /**

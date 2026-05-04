@@ -35,15 +35,15 @@ export function errorHandler(
   let statusCode = 500;
   let errorCode = 'InternalError';
 
-  if (err.message.includes('does not exist')) {
+  if (err.message.includes('Invalid receipt handle')) {
+    statusCode = 400;
+    errorCode = 'InvalidReceiptHandle';
+  } else if (err.message.includes('does not exist')) {
     statusCode = 404;
     errorCode = 'QueueDoesNotExist';
   } else if (err.message.includes('already exists')) {
     statusCode = 409;
     errorCode = 'QueueAlreadyExists';
-  } else if (err.message.includes('Invalid receipt handle')) {
-    statusCode = 400;
-    errorCode = 'InvalidReceiptHandle';
   } else if (err.message.includes('exceeds max size')) {
     statusCode = 400;
     errorCode = 'MessageTooLarge';
