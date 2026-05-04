@@ -1,0 +1,54 @@
+# Tests
+test/
+src/**/__tests__/
+**/*.test.ts
+**/*.spec.ts
+
+# Documentation
+docs/
+*.md
+README.md
+CHANGELOG.md
+LICENSE
+
+# Development files
+.planning/
+.agent/
+.claude/
+archive/
+.git/
+.gitignore
+
+# Dependencies
+node_modules/
+
+# Deployment configs not needed in image
+helm/
+Tiltfile
+docker-compose*.yml
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Build artifacts
+dist/
+coverage/
+.nyc_output/
+
+# Editor files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Logs
+logs/
+*.log
+npm-debug.log*
