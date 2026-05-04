@@ -9,6 +9,8 @@ import {
   InMemoryDelayedStore,
   type DelayedStore,
   DelayedSweeper,
+  InMemoryDeadLetterQueue,
+  type DeadLetterQueue,
 } from 'distributed-core';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
@@ -57,6 +59,7 @@ export class QueueInstance {
   private dedupStore: DedupStore;
   private delayedStore: DelayedStore<InternalMessage>;
   private delayedSweeper: DelayedSweeper<InternalMessage>;
+  private deadLetterQueue?: DeadLetterQueue<InternalMessage>;
   private fifoGroupLocks: Map<string, boolean> = new Map(); // group_id -> locked
 
   constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>) {
@@ -75,6 +78,17 @@ export class QueueInstance {
     });
     // Start the sweeper
     this.delayedSweeper.start();
+
+    // Initialize DLQ if redrive policy configured
+    if (config.redrive_policy) {
+      this.deadLetterQueue = new InMemoryDeadLetterQueue({
+        redriveSink: {
+          enqueue: async (env: Envelope<InternalMessage>) => {
+            await this.batchedQueue.enqueueBatch([env]);
+          },
+        },
+      });
+    }
   }
 
   async sendMessage(request: SendMessageRequest): Promise<SendMessageResponse> {
@@ -274,8 +288,17 @@ export class QueueInstance {
           { message_id: internalMessage.message_id, queue: this.config.queue_name },
           'Message moved to DLQ (max receive count exceeded)'
         );
-        // In production, this would move to DLQ queue
-        // For now, we complete it (delete)
+
+        // Move to DLQ
+        if (this.deadLetterQueue) {
+          await this.deadLetterQueue.put(lease.envelope, {
+            lastError: 'Max receive count exceeded',
+            failedAtMs: Date.now(),
+            totalAttempts: approximate_receive_count,
+          });
+        }
+
+        // Complete (remove from main queue)
         await this.batchedQueue.completeBatch([lease]);
         continue;
       }
@@ -426,5 +449,9 @@ export class QueueInstance {
   async shutdown(): Promise<void> {
     // Stop the delayed sweeper
     await this.delayedSweeper.stop();
+  }
+
+  getDLQ(): DeadLetterQueue<InternalMessage> | undefined {
+    return this.deadLetterQueue;
   }
 }
