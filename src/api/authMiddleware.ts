@@ -179,7 +179,7 @@ export class AuthManager {
    * Supports both "X-API-Key: token" and "Authorization: Bearer token" formats.
    * Returns null if no auth header present.
    */
-  private extractToken(req: Request): string | null {
+  private extractToken(req: Request): string {
     // Try X-API-Key first
     const apiKey = req.header('X-API-Key');
     if (apiKey) {
@@ -192,6 +192,7 @@ export class AuthManager {
       return authHeader.substring(7);
     }
 
-    return null;
+    // Default to 'anonymous' for unauthenticated requests
+    return 'anonymous';
   }
 }

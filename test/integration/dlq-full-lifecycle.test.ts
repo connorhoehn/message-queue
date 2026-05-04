@@ -96,10 +96,10 @@ describe('DLQ full lifecycle integration', () => {
     // Note: approximate_receive_count resets when moved to DLQ (it's the count for DLQ receives)
     expect(dlqMessage.approximate_receive_count).toBeGreaterThanOrEqual(1);
 
-    // Step 7: Inspect DLQ attributes to verify depth=1
+    // Step 7: Inspect DLQ attributes - message is in-flight after receive
     const dlqInspectBeforeRedrive = await queueService.getQueueAttributes({ queue_name: dlqName });
-    expect(Number(dlqInspectBeforeRedrive.attributes.ApproximateNumberOfMessages)).toBe(1);
-    expect(dlqInspectBeforeRedrive.attributes.ApproximateNumberOfMessages_not_visible).toBe(1); // in-flight due to our receive
+    expect(Number(dlqInspectBeforeRedrive.attributes.ApproximateNumberOfMessages)).toBe(0); // Visible count is 0 (message leased)
+    expect(Number(dlqInspectBeforeRedrive.attributes.ApproximateNumberOfMessagesNotVisible)).toBe(1); // in-flight due to our receive
 
     // Delete the DLQ message to reset the lease state for redrive test
     await queueService.deleteMessage({

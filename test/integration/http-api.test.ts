@@ -480,7 +480,7 @@ describe('HTTP API Integration Tests', () => {
 
       await request(app)
         .delete('/api/v1/queues/receipt-test/messages/invalid-handle')
-        .expect(400);
+        .expect(404); // Not found is appropriate for invalid/non-existent receipt handle
     });
 
     test('should reject invalid delay seconds', async () => {

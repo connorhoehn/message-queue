@@ -229,11 +229,11 @@ describe('Quota Rate Limit Integration', () => {
       // Convert array or map structure to array format
       const quotaArray = Array.isArray(response.body.quotas)
         ? response.body.quotas
-        : Object.entries(response.body.quotas).map(([clientId, limits]) => ({ clientId, limits }));
+        : Object.entries(response.body.quotas).map(([clientId, limits]) => ({ identity: clientId, limits }));
 
       expect(quotaArray.length).toBeGreaterThanOrEqual(2);
 
-      const clientAQuota = quotaArray.find((q: { clientId: string }) => q.clientId === 'client-a');
+      const clientAQuota = quotaArray.find((q: { identity: string }) => q.identity === 'client-a');
       expect(clientAQuota).toBeDefined();
       expect(clientAQuota.limits.produceMsgsPerSec).toBe(10);
 

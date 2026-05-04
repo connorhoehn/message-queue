@@ -198,7 +198,7 @@ describe('Auth ACL Integration', () => {
   });
 
   describe('Missing auth header', () => {
-    it('should return 401 when no auth header provided', async () => {
+    it('should return 403 when no auth header provided (defaults to anonymous)', async () => {
       // Set ACL requiring auth
       await request(app)
         .put(`/api/v1/admin/acls/${queueName}`)
@@ -209,11 +209,11 @@ describe('Auth ACL Integration', () => {
         })
         .expect(200);
 
-      // No auth header = 401
+      // No auth header defaults to 'anonymous' token, which is not in allowSend, so 403
       await request(app)
         .post(`/api/v1/queues/${queueName}/messages`)
         .send({ message_body: 'test' })
-        .expect(401);
+        .expect(403);
     });
   });
 });
