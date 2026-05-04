@@ -76,3 +76,17 @@ ingress:
     # - secretName: message-queue-tls
     #   hosts:
     #     - message-queue.example.com
+
+networkPolicy:
+  enabled: false
+  # Restrict admin port access to specific sources
+  adminAccessFrom: []
+    # - podSelector:
+    #     matchLabels:
+    #       app: admin-dashboard
+    # - ipBlock:
+    #     cidr: 10.0.0.0/8
+  # Allow egress to external endpoints (for cross-DC replication, webhooks)
+  allowExternalEgress: true
+  egressExclude: []
+    # - 169.254.169.254/32  # AWS metadata endpoint

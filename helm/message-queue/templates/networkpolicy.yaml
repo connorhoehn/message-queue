@@ -1,0 +1,91 @@
+{{- if .Values.networkPolicy.enabled -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "message-queue.fullname" . }}
+  labels:
+    {{- include "message-queue.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "message-queue.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Allow HTTP API from any (external clients, load balancers)
+    - from: []
+      ports:
+        - protocol: TCP
+          port: {{ .Values.service.httpPort }}
+    # Allow cluster gossip/raft only from peer pods
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "message-queue.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.service.clusterPort }}
+    # Allow admin UI from specified sources
+    {{- if .Values.networkPolicy.adminAccessFrom }}
+    - from:
+        {{- range .Values.networkPolicy.adminAccessFrom }}
+        {{- if .podSelector }}
+        - podSelector:
+            {{- toYaml .podSelector | nindent 12 }}
+          {{- if .namespaceSelector }}
+          namespaceSelector:
+            {{- toYaml .namespaceSelector | nindent 12 }}
+          {{- end }}
+        {{- end }}
+        {{- if .ipBlock }}
+        - ipBlock:
+            {{- toYaml .ipBlock | nindent 12 }}
+        {{- end }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.service.adminPort }}
+    {{- else }}
+    # If no adminAccessFrom specified, allow from any (default open)
+    - from: []
+      ports:
+        - protocol: TCP
+          port: {{ .Values.service.adminPort }}
+    {{- end }}
+  egress:
+    # Allow DNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+        - podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+    # Allow peer-to-peer cluster communication
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "message-queue.selectorLabels" . | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.service.clusterPort }}
+    # Allow egress to any on HTTP/HTTPS (for external replication, webhooks, etc.)
+    {{- if .Values.networkPolicy.allowExternalEgress }}
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            {{- if .Values.networkPolicy.egressExclude }}
+            except:
+              {{- toYaml .Values.networkPolicy.egressExclude | nindent 14 }}
+            {{- end }}
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443
+    {{- end }}
+{{- end }}
