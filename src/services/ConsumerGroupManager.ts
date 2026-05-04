@@ -245,7 +245,7 @@ export class ConsumerGroupManager {
     }
 
     // Get node ID from cluster
-    const nodeId = cluster.clusterManager.getLocalNodeId();
+    const nodeId = cluster.clusterManager.localNodeId;
 
     // Determine data directory - use from config if available, otherwise temp
     const config = loadConfig();
