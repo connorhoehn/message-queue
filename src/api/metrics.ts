@@ -11,6 +11,11 @@ export interface Metrics {
   consumerGroupRebalances: number;
   apiRequests: Map<string, number>;
   apiErrors: Map<string, number>;
+  clusterPeerCount: number;
+  raftTerm: number;
+  raftIsLeader: number; // 0 or 1
+  replicationLagSeconds: number;
+  clusterPartitionCount: number;
 }
 
 export class MetricsCollector {
@@ -25,6 +30,11 @@ export class MetricsCollector {
     consumerGroupRebalances: 0,
     apiRequests: new Map(),
     apiErrors: new Map(),
+    clusterPeerCount: 0,
+    raftTerm: 0,
+    raftIsLeader: 0,
+    replicationLagSeconds: 0,
+    clusterPartitionCount: 0,
   };
 
   incrementMessagesSent(count = 1): void {
@@ -65,6 +75,31 @@ export class MetricsCollector {
 
   incrementApiError(endpoint: string): void {
     this.metrics.apiErrors.set(endpoint, (this.metrics.apiErrors.get(endpoint) ?? 0) + 1);
+  }
+
+  incrementCounter(name: string, _labels?: Record<string, string>): void {
+    // Generic counter for custom metrics (e.g., replication_mutations_received)
+    // TODO: store in a separate map when more custom counters are needed
+  }
+
+  setClusterPeerCount(count: number): void {
+    this.metrics.clusterPeerCount = count;
+  }
+
+  setRaftTerm(term: number): void {
+    this.metrics.raftTerm = term;
+  }
+
+  setRaftIsLeader(isLeader: boolean): void {
+    this.metrics.raftIsLeader = isLeader ? 1 : 0;
+  }
+
+  setReplicationLagSeconds(lag: number): void {
+    this.metrics.replicationLagSeconds = lag;
+  }
+
+  setClusterPartitionCount(count: number): void {
+    this.metrics.clusterPartitionCount = count;
   }
 
   getMetrics(): Metrics {
@@ -126,6 +161,31 @@ export class MetricsCollector {
     for (const [endpoint, count] of this.metrics.apiErrors.entries()) {
       lines.push(`api_errors_total{endpoint="${endpoint}"} ${count}`);
     }
+    lines.push('');
+
+    lines.push('# HELP mq_cluster_peers Number of cluster peer nodes');
+    lines.push('# TYPE mq_cluster_peers gauge');
+    lines.push(`mq_cluster_peers ${this.metrics.clusterPeerCount}`);
+    lines.push('');
+
+    lines.push('# HELP mq_raft_term Current Raft term');
+    lines.push('# TYPE mq_raft_term gauge');
+    lines.push(`mq_raft_term ${this.metrics.raftTerm}`);
+    lines.push('');
+
+    lines.push('# HELP mq_raft_is_leader Whether this node is the Raft leader (1=leader, 0=follower)');
+    lines.push('# TYPE mq_raft_is_leader gauge');
+    lines.push(`mq_raft_is_leader ${this.metrics.raftIsLeader}`);
+    lines.push('');
+
+    lines.push('# HELP mq_replication_lag_seconds Replication lag in seconds');
+    lines.push('# TYPE mq_replication_lag_seconds gauge');
+    lines.push(`mq_replication_lag_seconds ${this.metrics.replicationLagSeconds}`);
+    lines.push('');
+
+    lines.push('# HELP mq_cluster_partition_count Number of queue partitions assigned to this node');
+    lines.push('# TYPE mq_cluster_partition_count gauge');
+    lines.push(`mq_cluster_partition_count ${this.metrics.clusterPartitionCount}`);
     lines.push('');
 
     return lines.join('\n');
