@@ -91,17 +91,16 @@ export class QueueService {
     // Add to local cluster registry
     this.clusterQueueRegistry.add(queue_name);
 
-    // Claim ownership in cluster router if clustering enabled
-    if (this.cluster?.router) {
-      await this.cluster.router.claim(queue_name);
-      logger.debug({ queue_name }, 'Queue ownership claimed in cluster router');
+    // Register queue entity in Raft-backed registry for cluster-wide ownership tracking
+    if (this.cluster?.registry) {
+      await this.cluster.registry.proposeEntity(queue_name, {
+        type: 'queue',
+        config,
+      });
+      logger.debug({ queue_name }, 'Queue entity registered in cluster registry');
     }
 
-    // Broadcast queue creation to all cluster nodes via PubSub
-    if (this.cluster?.pubsub) {
-      await this.cluster.pubsub.publish('queue:created', { queue_name });
-      logger.debug({ queue_name }, 'Broadcasted queue creation to cluster');
-    }
+    // Note: pubsub broadcast removed - Raft registry replication handles distribution
 
     logger.info({ queue_name }, 'Queue created');
 
@@ -254,11 +253,18 @@ export class QueueService {
   }
 
   listQueues(prefix?: string): string[] {
-    // Return all queues from cluster registry (cluster-wide view)
-    // Falls back to local queues if no cluster configured
-    const queueNames = this.cluster
-      ? Array.from(this.clusterQueueRegistry)
-      : Array.from(this.queues.keys());
+    let queueNames: string[];
+
+    if (this.cluster) {
+      // Query Raft registry for all queue entities across cluster
+      const allEntities = this.cluster.registry.getAllKnownEntities();
+      queueNames = allEntities
+        .filter((entity) => entity.metadata?.type === 'queue')
+        .map((entity) => entity.entityId);
+    } else {
+      // Single-node: return local queues
+      queueNames = Array.from(this.queues.keys());
+    }
 
     if (prefix) {
       return queueNames.filter((name) => name.startsWith(prefix));
@@ -447,18 +453,20 @@ export class QueueService {
       this.rebalanceManager?.rebalanceNow('member-left');
     });
 
-    // Subscribe to queue creation events from other nodes
-    cluster.pubsub.subscribe('queue:created', (_topic, payload) => {
-      const { queue_name } = payload as { queue_name: string };
-      this.clusterQueueRegistry.add(queue_name);
-      logger.debug({ queue_name }, 'Received queue creation event from cluster');
+    // Queue creation/deletion now handled by Raft registry replication
+    // Registry emits 'entity:created' and 'entity:deleted' events if needed
+    cluster.registry.on('entity:created', (entity) => {
+      if (entity.metadata?.type === 'queue') {
+        this.clusterQueueRegistry.add(entity.entityId);
+        logger.debug({ queue_name: entity.entityId }, 'Queue entity created in cluster');
+      }
     });
 
-    // Subscribe to queue deletion events from other nodes
-    cluster.pubsub.subscribe('queue:deleted', (_topic, payload) => {
-      const { queue_name } = payload as { queue_name: string };
-      this.clusterQueueRegistry.delete(queue_name);
-      logger.debug({ queue_name }, 'Received queue deletion event from cluster');
+    cluster.registry.on('entity:deleted', (entity) => {
+      if (entity.metadata?.type === 'queue') {
+        this.clusterQueueRegistry.delete(entity.entityId);
+        logger.debug({ queue_name: entity.entityId }, 'Queue entity deleted from cluster');
+      }
     });
 
     cluster.clusterManager.on('member:failed', ({ nodeId }: { nodeId: string }) => {
@@ -516,8 +524,9 @@ export class QueueService {
     if (!this.cluster) {
       return null; // Single-node mode, no routing
     }
-    const target = await this.cluster.router.route(queueName);
-    return target?.nodeId ?? null;
+    // Query Raft-backed registry for queue entity ownership
+    const entity = this.cluster.registry.getEntity(queueName);
+    return entity?.ownerNodeId ?? null;
   }
 
   /**
