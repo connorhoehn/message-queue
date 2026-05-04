@@ -137,7 +137,7 @@ export class MetricsCollector {
     return this.metrics;
   }
 
-  toPrometheus(): string {
+  toPrometheus(queueDepthSnapshot?: Map<string, { pending: number; inflight: number }>): string {
     const lines: string[] = [];
 
     lines.push('# HELP messages_sent_total Total number of messages sent');
@@ -236,6 +236,23 @@ export class MetricsCollector {
     lines.push('# TYPE mq_ws_acks_total counter');
     lines.push(`mq_ws_acks_total ${this.metrics.wsAcksTotal}`);
     lines.push('');
+
+    // Per-queue depth metrics (if snapshot provided)
+    if (queueDepthSnapshot) {
+      lines.push('# HELP mq_queue_depth Messages available for receive in queue');
+      lines.push('# TYPE mq_queue_depth gauge');
+      for (const [queueName, counts] of queueDepthSnapshot.entries()) {
+        lines.push(`mq_queue_depth{queue="${queueName}"} ${counts.pending}`);
+      }
+      lines.push('');
+
+      lines.push('# HELP mq_queue_inflight Messages currently in-flight (leased) in queue');
+      lines.push('# TYPE mq_queue_inflight gauge');
+      for (const [queueName, counts] of queueDepthSnapshot.entries()) {
+        lines.push(`mq_queue_inflight{queue="${queueName}"} ${counts.inflight}`);
+      }
+      lines.push('');
+    }
 
     return lines.join('\n');
   }

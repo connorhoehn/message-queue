@@ -89,8 +89,22 @@ export function createApp(queueService: QueueService) {
 
   // Metrics endpoint
   app.get('/metrics', (_req, res) => {
+    // Collect queue depth snapshot
+    const queueDepthSnapshot = new Map<string, { pending: number; inflight: number }>();
+    for (const queueName of queueService.listQueues()) {
+      const queue = queueService.getQueue(queueName);
+      if (queue) {
+        const batchedQueue = (queue as any).batchedQueue;
+        if (batchedQueue) {
+          const pending = batchedQueue.pendingCount?.() ?? 0;
+          const inflight = batchedQueue.inflightCount?.() ?? 0;
+          queueDepthSnapshot.set(queueName, { pending, inflight });
+        }
+      }
+    }
+
     res.set('Content-Type', 'text/plain; version=0.0.4');
-    res.send(metricsCollector.toPrometheus());
+    res.send(metricsCollector.toPrometheus(queueDepthSnapshot));
   });
 
   // Swagger documentation
