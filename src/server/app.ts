@@ -76,7 +76,58 @@ export function createApp(queueService: QueueService, clusterManager?: ClusterMa
 
   // Health check
   app.get('/health', (_req, res) => {
-    res.json({ status: 'healthy' });
+    // Base health: always healthy if process is running
+    const health: {
+      status: 'healthy' | 'degraded' | 'unhealthy';
+      cluster?: {
+        node_id: string;
+        peer_count: number;
+        leader_id: string | null;
+        is_leader: boolean;
+        members: string[];
+        has_quorum: boolean;
+      };
+    } = { status: 'healthy' };
+
+    // If clustering disabled, return simple healthy
+    if (!clusterManager) {
+      return res.json(health);
+    }
+
+    // Cluster-aware health: report cluster status
+    const cluster = clusterManager.getCluster();
+    if (!cluster) {
+      health.status = 'unhealthy';
+      return res.status(503).json(health);
+    }
+
+    const members = cluster.clusterManager.membership.getAllMembers();
+    const aliveMembers = members.filter(m => m.state === 'ALIVE');
+
+    // Check if registry is RaftEntityRegistry (has isLeader/getLeaderId methods)
+    const registry = cluster.registry as any;
+    const isLeader = typeof registry.isLeader === 'function' ? registry.isLeader() : false;
+    const leaderId = typeof registry.getLeaderId === 'function' ? registry.getLeaderId() : null;
+
+    // Replication factor from config (default 3)
+    const replicationFactor = config.cluster?.raftConfig?.snapshotThreshold ? 3 : 1;
+    const hasQuorum = aliveMembers.length >= Math.floor(replicationFactor / 2) + 1;
+
+    health.cluster = {
+      node_id: config.cluster?.nodeId || 'unknown',
+      peer_count: aliveMembers.length,
+      leader_id: leaderId,
+      is_leader: isLeader,
+      members: aliveMembers.map(m => m.nodeId),
+      has_quorum: hasQuorum,
+    };
+
+    // Degrade if no leader or below quorum
+    if (!leaderId || !hasQuorum) {
+      health.status = 'degraded';
+    }
+
+    res.json(health);
   });
 
   // Readiness check
