@@ -313,6 +313,48 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     }
   });
 
+  // Create webhook subscription
+  router.put('/queues/:queueName/webhooks', authManager.requireAdminPermission(), async (req, res, next) => {
+    try {
+      const webhookId = queueService.createWebhook(
+        req.params.queueName,
+        req.body.url,
+        req.body.events,
+        {
+          dlqThreshold: req.body.dlq_threshold,
+          queueDepthThreshold: req.body.queue_depth_threshold,
+        }
+      );
+      res.json({ webhook_id: webhookId });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Get webhook subscriptions
+  router.get('/queues/:queueName/webhooks', async (req, res, next) => {
+    try {
+      const webhooks = queueService.getWebhooks(req.params.queueName);
+      res.json({ webhooks });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Delete webhook subscription
+  router.delete('/queues/:queueName/webhooks/:webhookId', authManager.requireAdminPermission(), async (req, res, next) => {
+    try {
+      const success = queueService.deleteWebhook(req.params.queueName, req.params.webhookId);
+      if (success) {
+        res.json({ success: true });
+      } else {
+        res.status(404).json({ error: 'Webhook not found' });
+      }
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Consumer group: join
   router.post('/consumer-groups/:groupId/join', async (req, res, next) => {
     try {

@@ -36,6 +36,8 @@ import {
   type AssignmentStrategy,
   type PartitionAssignment,
 } from './ConsumerGroupManager.js';
+import { webhookManager } from './WebhookManager.js';
+import type { WebhookSubscription, WebhookEventType } from '../types/index.js';
 
 type AnyQueueInstance = QueueInstance | PriorityQueueInstance;
 
@@ -427,6 +429,43 @@ export class QueueService {
     assignments: PartitionAssignment[];
   } {
     return consumerGroupManager.getGroupInfo(groupId);
+  }
+
+  // Webhook management
+  createWebhook(
+    queueName: string,
+    url: string,
+    events: WebhookEventType[],
+    options?: { dlqThreshold?: number; queueDepthThreshold?: number }
+  ): string {
+    // Allow webhooks for consumer groups (which don't have QueueInstance)
+    // Otherwise require queue to exist
+    if (!events.includes('consumer_group_rebalanced')) {
+      const queueInstance = this.queues.get(queueName);
+      if (!queueInstance) {
+        throw new Error(`Queue ${queueName} does not exist`);
+      }
+    }
+
+    return webhookManager.createWebhook(queueName, url, events, options);
+  }
+
+  getWebhooks(queueName: string): WebhookSubscription[] {
+    const queueInstance = this.queues.get(queueName);
+    if (!queueInstance) {
+      throw new Error(`Queue ${queueName} does not exist`);
+    }
+
+    return webhookManager.getWebhooks(queueName);
+  }
+
+  deleteWebhook(queueName: string, webhookId: string): boolean {
+    const queueInstance = this.queues.get(queueName);
+    if (!queueInstance) {
+      throw new Error(`Queue ${queueName} does not exist`);
+    }
+
+    return webhookManager.deleteWebhook(queueName, webhookId);
   }
 
   // Schema management

@@ -190,3 +190,50 @@ export interface ReplayMessageRequest {
 export interface ReplayMessageResponse {
   messages_replayed: number;
 }
+
+export interface WebhookSubscription {
+  id: string;
+  url: string;
+  events: WebhookEventType[];
+  enabled: boolean;
+  created_at: string;
+  dlq_threshold?: number; // Optional: threshold for dlq_threshold_exceeded event
+  queue_depth_threshold?: number; // Optional: threshold for queue_depth_exceeded event
+}
+
+export type WebhookEventType =
+  | 'dlq_threshold_exceeded'
+  | 'queue_depth_exceeded'
+  | 'consumer_group_rebalanced';
+
+export interface WebhookPayload {
+  event: WebhookEventType;
+  queue_name: string;
+  timestamp: string;
+  data: Record<string, any>;
+}
+
+export interface CreateWebhookRequest {
+  queue_name: string;
+  url: string;
+  events: WebhookEventType[];
+  dlq_threshold?: number;
+  queue_depth_threshold?: number;
+}
+
+export interface CreateWebhookResponse {
+  webhook_id: string;
+}
+
+export interface GetWebhooksResponse {
+  webhooks: WebhookSubscription[];
+}
+
+export interface DeleteWebhookRequest {
+  queue_name: string;
+  webhook_id: string;
+}
+
+export interface DeleteWebhookResponse {
+  success: boolean;
+}

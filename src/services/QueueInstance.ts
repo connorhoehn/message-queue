@@ -21,6 +21,7 @@ import { EventEmitter } from 'events';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
 import type { SchemaValidator } from './SchemaValidator.js';
+import { webhookManager } from './WebhookManager.js';
 import type {
   QueueConfiguration,
   Message,
@@ -317,6 +318,15 @@ export class QueueInstance {
       }
       // Notify waiting consumers that a message is available
       this.messageAvailableEmitter.emit('message-available');
+
+      // Check queue depth and trigger webhook
+      const bq = this.batchedQueue as any;
+      const queueDepth = bq.pendingCount?.() ?? 0;
+      if (queueDepth > 0) {
+        await webhookManager.triggerEvent(this.config.queue_name, 'queue_depth_exceeded', {
+          queue_depth: queueDepth,
+        });
+      }
     }
 
     logger.debug({ message_id, queue: this.config.queue_name }, 'Message sent');
@@ -510,10 +520,18 @@ export class QueueInstance {
             failedAtMs: Date.now(),
             totalAttempts: approximate_receive_count,
           });
+
+          const dlqDepth = await this.getDLQDepth();
           logger.debug(
-            { message_id: internalMessage.message_id, dlqDepth: await this.getDLQDepth() },
+            { message_id: internalMessage.message_id, dlqDepth },
             'After DLQ put'
           );
+
+          // Trigger webhook for DLQ threshold
+          await webhookManager.triggerEvent(this.config.queue_name, 'dlq_threshold_exceeded', {
+            dlq_depth: dlqDepth,
+            message_id: internalMessage.message_id,
+          });
         }
         metricsCollector.incrementMessagesSentToDlq();
 

@@ -16,6 +16,7 @@ import {
 import { loadConfig } from '../config.js';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
+import { webhookManager } from './WebhookManager.js';
 
 export interface PartitionAssignment {
   consumer_id: string;
@@ -148,6 +149,16 @@ export class ConsumerGroupManager {
         },
         'Consumer group rebalance triggered'
       );
+
+      // Trigger webhook for consumer group rebalance
+      await webhookManager.triggerEvent(groupId, 'consumer_group_rebalanced', {
+        generation: event.generation,
+        member_count: event.assignment.length,
+        assignment: event.assignment.map(([memberId, partitions]) => ({
+          member_id: memberId,
+          partition_count: partitions.length,
+        })),
+      });
 
       // Call revoke callbacks for consumers that are losing partitions
       const callbacks = this.revokeCallbacks.get(groupId);
