@@ -42,6 +42,15 @@ export class ClusterManager {
     // Create Cluster with TCP/WebSocket transport for multi-node
     const transportType = this.config.clusterTransport === 'ws' ? 'websocket' : 'tcp';
 
+    // Build TLS options if enabled
+    const tlsOptions = this.config.tls?.enabled ? {
+      cert: this.config.tls.cert,
+      key: this.config.tls.key,
+      ca: this.config.tls.ca,
+      requestCert: true, // mTLS: require client certificates
+      rejectUnauthorized: true, // Verify peer certificates
+    } : undefined;
+
     this.cluster = await Cluster.create({
       nodeId: this.config.nodeId,
       topic: 'message-queue-cluster',
@@ -49,6 +58,7 @@ export class ClusterManager {
         type: transportType,
         seedNodes: resolvedSeeds,
         port: this.config.clusterBasePort,
+        ...(tlsOptions && { tlsOptions }),
       },
       pubsub: {
         type: 'memory', // Use in-memory pubsub for now (TODO: Redis for prod)

@@ -29,6 +29,12 @@ export interface ClusterConfig {
   raftSnapshotThreshold: number;
   replicationFactor: number;
   enabled: boolean;
+  tls?: {
+    enabled: boolean;
+    cert?: string;
+    key?: string;
+    ca?: string;
+  };
 }
 
 function parseArray(value: string | undefined, defaultValue: string[]): string[] {
@@ -48,6 +54,8 @@ function parseClusterConfig(): ClusterConfig | undefined {
     return undefined;
   }
 
+  const tlsEnabled = process.env.CLUSTER_TLS_ENABLED === 'true';
+
   return {
     nodeId: process.env.NODE_ID || `node-${Date.now()}`,
     seedNodes: parseArray(process.env.SEED_NODES, []),
@@ -57,6 +65,12 @@ function parseClusterConfig(): ClusterConfig | undefined {
     raftSnapshotThreshold: parseNumber(process.env.RAFT_SNAPSHOT_THRESHOLD, 1000),
     replicationFactor: parseNumber(process.env.REPLICATION_FACTOR, 3),
     enabled: true,
+    tls: tlsEnabled ? {
+      enabled: true,
+      cert: process.env.CLUSTER_TLS_CERT,
+      key: process.env.CLUSTER_TLS_KEY,
+      ca: process.env.CLUSTER_TLS_CA,
+    } : undefined,
   };
 }
 
