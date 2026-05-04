@@ -5,6 +5,7 @@ import type {
   JoinResult,
   HeartbeatResult,
   Assignor,
+  ConsumerGroupRebalanceEvent,
 } from 'distributed-core/dist/messaging/queue/index';
 import {
   InMemoryConsumerGroup,
@@ -23,12 +24,20 @@ export interface PartitionAssignment {
 
 export type AssignmentStrategy = 'range' | 'round-robin';
 
+export interface RebalanceCallback {
+  (event: { generation: number; revokedPartitions: number[]; assignedPartitions: number[] }): Promise<void>;
+}
+
 export class ConsumerGroupManager {
   // distributed-core ConsumerGroup instances keyed by groupId
   private groups: Map<string, ConsumerGroup> = new Map();
   // Shared offset store across all groups
   private readonly offsetStore = new InMemoryOffsetStore();
   private readonly sessionTimeoutMs = 30000; // 30 seconds
+  // Revoke callbacks per group + consumer
+  private readonly revokeCallbacks: Map<string, Map<string, RebalanceCallback>> = new Map();
+  // Track current generation per group
+  private readonly generations: Map<string, number> = new Map();
 
   async joinGroup(
     groupId: string,
@@ -67,18 +76,84 @@ export class ConsumerGroupManager {
     const config = loadConfig();
     const partitions = Array.from({ length: config.consumerGroupPartitions }, (_, i) => String(i));
 
-    return new InMemoryConsumerGroup({
+    const group = new InMemoryConsumerGroup({
       groupId,
       assignor,
       partitions,
       sessionTimeoutMs: this.sessionTimeoutMs,
       offsetStore: this.offsetStore,
     });
+
+    // Track old assignments for revoke calculation
+    const groupOldAssignments = new Map<string, Set<string>>();
+
+    // Wire rebalance listener to invoke revoke callbacks
+    group.on('rebalance', async (event: ConsumerGroupRebalanceEvent) => {
+      const oldGeneration = this.generations.get(groupId) ?? 0;
+      this.generations.set(groupId, event.generation);
+
+      logger.info(
+        {
+          group_id: groupId,
+          generation: event.generation,
+          old_generation: oldGeneration,
+          assignment: event.assignment,
+        },
+        'Consumer group rebalance triggered'
+      );
+
+      // Call revoke callbacks for consumers that are losing partitions
+      const callbacks = this.revokeCallbacks.get(groupId);
+      if (callbacks) {
+        // For each consumer, determine revoked partitions based on old assignments
+        for (const [memberId, callback] of Array.from(callbacks.entries())) {
+          const oldPartitions = groupOldAssignments.get(memberId) || new Set<string>();
+          const newPartitions = new Set(
+            event.assignment
+              .find(([id]) => id === memberId)?.[1] || []
+          );
+
+          const revokedPartitions = Array.from(oldPartitions)
+            .filter(p => !newPartitions.has(p))
+            .map(p => parseInt(p, 10));
+
+          const assignedPartitions = Array.from(newPartitions)
+            .filter(p => !oldPartitions.has(p))
+            .map(p => parseInt(p, 10));
+
+          if (revokedPartitions.length > 0 || assignedPartitions.length > 0) {
+            try {
+              await callback({
+                generation: event.generation,
+                revokedPartitions,
+                assignedPartitions,
+              });
+            } catch (err) {
+              logger.error(
+                { err, group_id: groupId, consumer_id: memberId },
+                'Revoke callback failed'
+              );
+            }
+          }
+        }
+      }
+
+      // Update old assignments for next rebalance
+      groupOldAssignments.clear();
+      event.assignment.forEach(([memberId, partitions]) => {
+        groupOldAssignments.set(memberId, new Set(partitions));
+      });
+    });
+
+    return group;
   }
 
   async leaveGroup(groupId: string, consumerId: string): Promise<void> {
     const group = this.groups.get(groupId);
     if (!group) return;
+
+    // Unregister revoke callback
+    this.unregisterRevokeCallback(groupId, consumerId);
 
     await group.leave(consumerId);
 
@@ -92,6 +167,8 @@ export class ConsumerGroupManager {
     if (membership.members.length === 0) {
       await group.drop();
       this.groups.delete(groupId);
+      this.revokeCallbacks.delete(groupId);
+      this.generations.delete(groupId);
     }
   }
 
@@ -141,7 +218,11 @@ export class ConsumerGroupManager {
   // Expiration handled internally by InMemoryConsumerGroup's sessionTimeoutMs
   // No manual pruning needed
 
-  getGroupInfo(groupId: string): { consumers: string[]; assignments: PartitionAssignment[] } {
+  getGroupInfo(groupId: string): {
+    consumers: string[];
+    assignments: PartitionAssignment[];
+    generation?: number;
+  } {
     const group = this.groups.get(groupId);
     if (!group) {
       return { consumers: [], assignments: [] };
@@ -158,7 +239,36 @@ export class ConsumerGroupManager {
     return {
       consumers: Array.from(membership.members),
       assignments,
+      generation: this.generations.get(groupId),
     };
+  }
+
+  /**
+   * Register a callback to be invoked when a rebalance happens for this consumer.
+   * The callback receives the current generation and lists of revoked/assigned partitions.
+   * Use this to commit offsets before losing partitions.
+   */
+  registerRevokeCallback(groupId: string, consumerId: string, callback: RebalanceCallback): void {
+    if (!this.revokeCallbacks.has(groupId)) {
+      this.revokeCallbacks.set(groupId, new Map());
+    }
+    this.revokeCallbacks.get(groupId)!.set(consumerId, callback);
+
+    logger.debug({ group_id: groupId, consumer_id: consumerId }, 'Revoke callback registered');
+  }
+
+  /**
+   * Unregister a rebalance callback (typically called on leave).
+   */
+  unregisterRevokeCallback(groupId: string, consumerId: string): void {
+    this.revokeCallbacks.get(groupId)?.delete(consumerId);
+  }
+
+  /**
+   * Get the current generation number for a group (for fencing).
+   */
+  getGeneration(groupId: string): number | undefined {
+    return this.generations.get(groupId);
   }
 }
 
