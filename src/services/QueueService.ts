@@ -34,6 +34,7 @@ import {
 
 export class QueueService {
   private queues: Map<string, QueueInstance> = new Map();
+  private cluster: Cluster | null = null;
   private rebalanceManager: RebalanceManager | null = null;
   private rebalanceStatus: {
     inProgress: boolean;
@@ -106,6 +107,23 @@ export class QueueService {
   }
 
   async sendMessage(request: SendMessageRequest): Promise<SendMessageResponse> {
+    // Check if we need to forward to owner node
+    if (this.cluster && !this.ownsQueue(request.queue_name)) {
+      return await this.executeOrForward(
+        request.queue_name,
+        'sendMessage',
+        request,
+        async (req) => {
+          const queueInstance = this.queues.get(req.queue_name);
+          if (!queueInstance) {
+            throw new Error(`Queue ${req.queue_name} does not exist`);
+          }
+          return queueInstance.sendMessage(req);
+        }
+      );
+    }
+
+    // Execute locally
     const queueInstance = this.queues.get(request.queue_name);
     if (!queueInstance) {
       throw new Error(`Queue ${request.queue_name} does not exist`);
@@ -124,6 +142,23 @@ export class QueueService {
   }
 
   async receiveMessage(request: ReceiveMessageRequest): Promise<ReceiveMessageResponse> {
+    // Check if we need to forward to owner node
+    if (this.cluster && !this.ownsQueue(request.queue_name)) {
+      return await this.executeOrForward(
+        request.queue_name,
+        'receiveMessage',
+        request,
+        async (req) => {
+          const queueInstance = this.queues.get(req.queue_name);
+          if (!queueInstance) {
+            throw new Error(`Queue ${req.queue_name} does not exist`);
+          }
+          return queueInstance.receiveMessage(req);
+        }
+      );
+    }
+
+    // Execute locally
     const queueInstance = this.queues.get(request.queue_name);
     if (!queueInstance) {
       throw new Error(`Queue ${request.queue_name} does not exist`);
@@ -133,6 +168,23 @@ export class QueueService {
   }
 
   async deleteMessage(request: DeleteMessageRequest): Promise<DeleteMessageResponse> {
+    // Check if we need to forward to owner node
+    if (this.cluster && !this.ownsQueue(request.queue_name)) {
+      return await this.executeOrForward(
+        request.queue_name,
+        'deleteMessage',
+        request,
+        async (req) => {
+          const queueInstance = this.queues.get(req.queue_name);
+          if (!queueInstance) {
+            throw new Error(`Queue ${req.queue_name} does not exist`);
+          }
+          return queueInstance.deleteMessage(req);
+        }
+      );
+    }
+
+    // Execute locally
     const queueInstance = this.queues.get(request.queue_name);
     if (!queueInstance) {
       throw new Error(`Queue ${request.queue_name} does not exist`);
@@ -312,6 +364,8 @@ export class QueueService {
    * Wire cluster for multi-node coordination and partition rebalancing
    */
   setCluster(cluster: Cluster): void {
+    this.cluster = cluster;
+
     // Initialize RebalanceManager for automatic partition reassignment
     this.rebalanceManager = new RebalanceManager(cluster.router, cluster.clusterManager, {
       autoRebalanceIntervalMs: 0, // Manual triggers only (on membership change)
@@ -364,6 +418,9 @@ export class QueueService {
     // Start the rebalance manager
     this.rebalanceManager.start();
 
+    // Register peer request handlers for cross-node forwarding
+    this.registerPeerHandlers();
+
     logger.info('Cluster and RebalanceManager wired to QueueService');
   }
 
@@ -377,6 +434,124 @@ export class QueueService {
     totalTransfers: number;
   } {
     return { ...this.rebalanceStatus };
+  }
+
+  /**
+   * Check if this node owns the given queue
+   */
+  ownsQueue(queueName: string): boolean {
+    if (!this.cluster) {
+      return true; // Single-node mode, we own everything
+    }
+    return this.cluster.router.isLocal(queueName);
+  }
+
+  /**
+   * Get the node ID that owns the given queue
+   */
+  async getQueueOwner(queueName: string): Promise<string | null> {
+    if (!this.cluster) {
+      return null; // Single-node mode, no routing
+    }
+    const target = await this.cluster.router.route(queueName);
+    return target?.nodeId ?? null;
+  }
+
+  /**
+   * Execute operation locally or forward to owning node via PeerMessaging
+   */
+  async executeOrForward<TReq, TRes>(
+    queueName: string,
+    operation: string,
+    request: TReq,
+    localHandler: (req: TReq) => Promise<TRes>
+  ): Promise<TRes> {
+    if (!this.cluster || this.ownsQueue(queueName)) {
+      // Single-node mode or we own this queue - execute locally
+      return await localHandler(request);
+    }
+
+    // Find owner and forward
+    const ownerNodeId = await this.getQueueOwner(queueName);
+    if (!ownerNodeId) {
+      throw new Error(`No owner found for queue ${queueName}`);
+    }
+
+    if (!this.cluster.peer) {
+      throw new Error('PeerMessaging not available');
+    }
+
+    // Forward to owner via PeerMessaging
+    logger.debug({ queueName, ownerNodeId, operation }, 'Forwarding request to owner');
+    const response = await this.cluster.peer.requestPeer<TReq, TRes>(
+      ownerNodeId,
+      `queue:${operation}`,
+      request,
+      { timeoutMs: 5000 }
+    );
+
+    return response;
+  }
+
+  /**
+   * Register peer request handlers for cluster forwarding
+   */
+  private registerPeerHandlers(): void {
+    if (!this.cluster?.peer) {
+      return;
+    }
+
+    // Register handler for each queue operation
+    // Handlers receive the payload directly, not wrapped in PeerMessageContext
+    this.cluster.peer.onPeerRequest<SendMessageRequest, SendMessageResponse>(
+      'queue:sendMessage',
+      async (payload) => {
+        const req = payload as unknown as SendMessageRequest;
+        return await this.sendMessage(req);
+      }
+    );
+
+    this.cluster.peer.onPeerRequest<ReceiveMessageRequest, ReceiveMessageResponse>(
+      'queue:receiveMessage',
+      async (payload) => {
+        const req = payload as unknown as ReceiveMessageRequest;
+        return await this.receiveMessage(req);
+      }
+    );
+
+    this.cluster.peer.onPeerRequest<DeleteMessageRequest, DeleteMessageResponse>(
+      'queue:deleteMessage',
+      async (payload) => {
+        const req = payload as unknown as DeleteMessageRequest;
+        return await this.deleteMessage(req);
+      }
+    );
+
+    this.cluster.peer.onPeerRequest<GetQueueAttributesRequest, GetQueueAttributesResponse>(
+      'queue:getQueueAttributes',
+      async (payload) => {
+        const req = payload as unknown as GetQueueAttributesRequest;
+        return await this.getQueueAttributes(req);
+      }
+    );
+
+    this.cluster.peer.onPeerRequest<PurgeQueueRequest, PurgeQueueResponse>(
+      'queue:purgeQueue',
+      async (payload) => {
+        const req = payload as unknown as PurgeQueueRequest;
+        return await this.purgeQueue(req);
+      }
+    );
+
+    this.cluster.peer.onPeerRequest<ChangeMessageVisibilityRequest, ChangeMessageVisibilityResponse>(
+      'queue:changeMessageVisibility',
+      async (payload) => {
+        const req = payload as unknown as ChangeMessageVisibilityRequest;
+        return await this.changeMessageVisibility(req);
+      }
+    );
+
+    logger.info('Registered peer request handlers for queue operations');
   }
 
   async shutdownAll(drainTimeoutMs: number = 30000): Promise<void> {
