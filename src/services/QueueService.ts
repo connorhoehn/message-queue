@@ -448,14 +448,14 @@ export class QueueService {
     });
 
     // Subscribe to queue creation events from other nodes
-    cluster.pubsub.subscribe('queue:created', (topic, payload) => {
+    cluster.pubsub.subscribe('queue:created', (_topic, payload) => {
       const { queue_name } = payload as { queue_name: string };
       this.clusterQueueRegistry.add(queue_name);
       logger.debug({ queue_name }, 'Received queue creation event from cluster');
     });
 
     // Subscribe to queue deletion events from other nodes
-    cluster.pubsub.subscribe('queue:deleted', (topic, payload) => {
+    cluster.pubsub.subscribe('queue:deleted', (_topic, payload) => {
       const { queue_name } = payload as { queue_name: string };
       this.clusterQueueRegistry.delete(queue_name);
       logger.debug({ queue_name }, 'Received queue deletion event from cluster');

@@ -407,11 +407,12 @@ export class QueueInstance extends EventEmitter {
         await this.batchedQueue.nackBatch([skipped[i]], { retry: true });
       }
     } else {
-      leases = await this.batchedQueue.leaseBatch('worker', {
+      const batch = await this.batchedQueue.leaseBatch('worker', {
         maxMessages,
         durationMs: visibilityTimeout * 1000,
         nowMs: Date.now(),
       });
+      leases = Array.from(batch);
     }
 
     for (const lease of leases) {

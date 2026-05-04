@@ -237,7 +237,6 @@ export class ConsumerGroupManager {
     }
 
     // Access transport from cluster (private field _transport)
-    // @ts-expect-error - accessing internal _transport from Cluster
     const transport = (cluster as any)._transport;
     if (!transport) {
       logger.warn('Cluster does not expose _transport - falling back to in-memory consumer groups');

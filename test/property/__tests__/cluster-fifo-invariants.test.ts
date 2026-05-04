@@ -44,11 +44,24 @@ describe('FIFO ordering invariants in clustered mode (property-based)', () => {
       nodes.push({ cluster, queueService, nodeId });
     }
 
-    // Wait for cluster formation
+    // Wait for cluster formation and leader election
     const startTime = Date.now();
-    while (Date.now() - startTime < 5000) {
+    while (Date.now() - startTime < 10000) {
       const members = nodes[0].cluster.clusterManager.getAliveMembers();
-      if (members.length === 3) break;
+      if (members.length === 3) {
+        // Check if Raft has elected a leader
+        const hasLeader = nodes.some((node) => {
+          try {
+            // @ts-expect-error - accessing internal registry for test
+            return node.cluster.registry?.raftNode?.isLeader() === true;
+          } catch {
+            return false;
+          }
+        });
+        if (hasLeader) {
+          break;
+        }
+      }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }, 30000);
@@ -63,6 +76,21 @@ describe('FIFO ordering invariants in clustered mode (property-based)', () => {
   }, 15000);
 
   test('FIFO ordering maintained within message group across nodes', async () => {
+    // Wait for leader to be stable before test runs
+    const waitStart = Date.now();
+    while (Date.now() - waitStart < 5000) {
+      const hasLeader = nodes.some((node) => {
+        try {
+          // @ts-expect-error - accessing internal registry for test
+          return node.cluster.registry?.raftNode?.isLeader() === true;
+        } catch {
+          return false;
+        }
+      });
+      if (hasLeader) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
     await fc.assert(
       fc.asyncProperty(
         fc.string({ minLength: 1, maxLength: 20 }), // group ID
@@ -137,6 +165,21 @@ describe('FIFO ordering invariants in clustered mode (property-based)', () => {
   }, 120000);
 
   test('Deduplication IDs respected cluster-wide', async () => {
+    // Wait for leader to be stable before test runs
+    const waitStart = Date.now();
+    while (Date.now() - waitStart < 5000) {
+      const hasLeader = nodes.some((node) => {
+        try {
+          // @ts-expect-error - accessing internal registry for test
+          return node.cluster.registry?.raftNode?.isLeader() === true;
+        } catch {
+          return false;
+        }
+      });
+      if (hasLeader) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
     await fc.assert(
       fc.asyncProperty(
         fc.string({ minLength: 1, maxLength: 20 }), // group ID
@@ -201,6 +244,21 @@ describe('FIFO ordering invariants in clustered mode (property-based)', () => {
   }, 120000);
 
   test('Visibility timeout globally consistent across nodes', async () => {
+    // Wait for leader to be stable before test runs
+    const waitStart = Date.now();
+    while (Date.now() - waitStart < 5000) {
+      const hasLeader = nodes.some((node) => {
+        try {
+          // @ts-expect-error - accessing internal registry for test
+          return node.cluster.registry?.raftNode?.isLeader() === true;
+        } catch {
+          return false;
+        }
+      });
+      if (hasLeader) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
     await fc.assert(
       fc.asyncProperty(
         fc.integer({ min: 1, max: 5 }), // visibility timeout in seconds
