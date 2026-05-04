@@ -7,6 +7,7 @@ import { messagesCommand } from './commands/messages.js';
 import { consumerGroupsCommand } from './commands/consumer-groups.js';
 import { dlqCommand } from './commands/dlq.js';
 import { adminCommand } from './commands/admin.js';
+import { clusterCommand } from './commands/cluster.js';
 
 const program = new Command();
 
@@ -20,5 +21,6 @@ program.addCommand(messagesCommand);
 program.addCommand(consumerGroupsCommand);
 program.addCommand(dlqCommand);
 program.addCommand(adminCommand);
+program.addCommand(clusterCommand);
 
 program.parse();
