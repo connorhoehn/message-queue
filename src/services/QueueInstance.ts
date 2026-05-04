@@ -14,8 +14,13 @@ import {
 } from 'distributed-core';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
+import { gzip, gunzip } from 'zlib';
+import { promisify } from 'util';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
+
+const gzipAsync = promisify(gzip);
+const gunzipAsync = promisify(gunzip);
 import type {
   QueueConfiguration,
   Message,
@@ -131,12 +136,39 @@ export class QueueInstance {
       }
     }
 
+    // Check if compression requested (opt-in via message attribute)
+    const shouldCompress =
+      message_attributes?.EnableCompression?.string_value === 'true' ||
+      message_attributes?.EnableCompression?.string_value === '1';
+
+    let bodyToStore = message_body;
+    let compressed = false;
+    const originalSize = Buffer.byteLength(message_body, 'utf8');
+
+    // Compress if requested and body > 10KB
+    if (shouldCompress && originalSize > 10240) {
+      const compressed_buffer = await gzipAsync(Buffer.from(message_body, 'utf8'));
+      bodyToStore = compressed_buffer.toString('base64');
+      compressed = true;
+      const compressedSize = compressed_buffer.length;
+      const ratio = originalSize / compressedSize;
+
+      // Track compression metrics
+      metricsCollector.incrementCounter('mq_messages_compressed_total', 1);
+      metricsCollector.setGauge('mq_compression_ratio', ratio);
+
+      logger.debug(
+        { message_id, originalSize, compressedSize, ratio: ratio.toFixed(2) },
+        'Message compressed'
+      );
+    }
+
     const md5_of_body = crypto.createHash('md5').update(message_body).digest('hex');
     const sent_timestamp = new Date().toISOString();
 
     const internalMessage: InternalMessage = {
       message_id,
-      body: message_body,
+      body: bodyToStore,
       attributes: message_attributes
         ? Object.fromEntries(
             Object.entries(message_attributes).map(([k, v]) => [
@@ -148,6 +180,7 @@ export class QueueInstance {
       system_attributes: {
         SentTimestamp: Date.now().toString(),
         SenderId: 'system',
+        ...(compressed && { Compressed: 'true' }),
       },
       md5_of_body,
       sent_timestamp,
@@ -354,12 +387,29 @@ export class QueueInstance {
         continue;
       }
 
+      // Decompress message body if needed
+      let bodyToReturn = internalMessage.body;
+      if (internalMessage.system_attributes.Compressed === 'true') {
+        try {
+          const compressed_buffer = Buffer.from(internalMessage.body, 'base64');
+          const decompressed_buffer = await gunzipAsync(compressed_buffer);
+          bodyToReturn = decompressed_buffer.toString('utf8');
+        } catch (err) {
+          logger.error(
+            { message_id: internalMessage.message_id, error: err },
+            'Failed to decompress message'
+          );
+          throw new Error('Failed to decompress message');
+        }
+      }
+
       // Generate receipt handle
       const receipt_handle = uuidv4();
       this.receiptHandles.set(receipt_handle, lease);
 
       messages.push({
         ...internalMessage,
+        body: bodyToReturn,
         approximate_receive_count,
         receipt_handle,
       });

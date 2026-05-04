@@ -9,6 +9,8 @@ export interface Metrics {
   queuesCreated: number;
   queuesDeleted: number;
   consumerGroupRebalances: number;
+  messagesCompressed: number;
+  compressionRatio: number;
   apiRequests: Map<string, number>;
   apiErrors: Map<string, number>;
 }
@@ -23,6 +25,8 @@ export class MetricsCollector {
     queuesCreated: 0,
     queuesDeleted: 0,
     consumerGroupRebalances: 0,
+    messagesCompressed: 0,
+    compressionRatio: 0,
     apiRequests: new Map(),
     apiErrors: new Map(),
   };
@@ -57,6 +61,18 @@ export class MetricsCollector {
 
   incrementConsumerGroupRebalance(): void {
     this.metrics.consumerGroupRebalances++;
+  }
+
+  incrementCounter(name: string, value: number): void {
+    if (name === 'mq_messages_compressed_total') {
+      this.metrics.messagesCompressed += value;
+    }
+  }
+
+  setGauge(name: string, value: number): void {
+    if (name === 'mq_compression_ratio') {
+      this.metrics.compressionRatio = value;
+    }
   }
 
   incrementApiRequest(endpoint: string): void {
@@ -112,6 +128,16 @@ export class MetricsCollector {
     lines.push('# HELP consumer_group_rebalances_total Total number of consumer group rebalances');
     lines.push('# TYPE consumer_group_rebalances_total counter');
     lines.push(`consumer_group_rebalances_total ${this.metrics.consumerGroupRebalances}`);
+    lines.push('');
+
+    lines.push('# HELP mq_messages_compressed_total Total number of messages compressed');
+    lines.push('# TYPE mq_messages_compressed_total counter');
+    lines.push(`mq_messages_compressed_total ${this.metrics.messagesCompressed}`);
+    lines.push('');
+
+    lines.push('# HELP mq_compression_ratio Current compression ratio (original size / compressed size)');
+    lines.push('# TYPE mq_compression_ratio gauge');
+    lines.push(`mq_compression_ratio ${this.metrics.compressionRatio}`);
     lines.push('');
 
     lines.push('# HELP api_requests_total Total number of API requests by endpoint');
