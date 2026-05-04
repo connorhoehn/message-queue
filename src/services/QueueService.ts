@@ -3,6 +3,7 @@
 import { InMemoryBatchedQueue } from 'distributed-core';
 import logger from '../logger.js';
 import { auditLog } from './AuditLog.js';
+import { SchemaValidator } from './SchemaValidator.js';
 import type {
   QueueConfiguration,
   CreateQueueRequest,
@@ -35,6 +36,7 @@ import {
 
 export class QueueService {
   private queues: Map<string, QueueInstance> = new Map();
+  private schemaValidator: SchemaValidator = new SchemaValidator();
 
   async createQueue(request: CreateQueueRequest): Promise<CreateQueueResponse> {
     const { queue_name, configuration } = request;
@@ -56,7 +58,7 @@ export class QueueService {
     };
 
     const batchedQueue = new InMemoryBatchedQueue<InternalMessage>();
-    const queueInstance = new QueueInstance(config, batchedQueue);
+    const queueInstance = new QueueInstance(config, batchedQueue, this.schemaValidator);
 
     if (config.redrive_policy) {
       const dlqArn = config.redrive_policy.dead_letter_target_arn;
@@ -310,5 +312,40 @@ export class QueueService {
     assignments: PartitionAssignment[];
   } {
     return consumerGroupManager.getGroupInfo(groupId);
+  }
+
+  // Schema management
+  setQueueSchema(queueName: string, schema: object): void {
+    const queueInstance = this.queues.get(queueName);
+    if (!queueInstance) {
+      throw new Error(`Queue ${queueName} does not exist`);
+    }
+
+    this.schemaValidator.setSchema(queueName, schema);
+    logger.info({ queueName }, 'Queue schema updated');
+
+    // Audit log
+    auditLog.log({
+      client_id: 'system',
+      operation: 'queue.schema.set',
+      target_resource: queueName,
+      new_value: schema,
+    });
+  }
+
+  getQueueSchema(queueName: string): object | null {
+    return this.schemaValidator.getSchema(queueName);
+  }
+
+  clearQueueSchema(queueName: string): void {
+    this.schemaValidator.clearSchema(queueName);
+    logger.info({ queueName }, 'Queue schema cleared');
+
+    // Audit log
+    auditLog.log({
+      client_id: 'system',
+      operation: 'queue.schema.clear',
+      target_resource: queueName,
+    });
   }
 }

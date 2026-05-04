@@ -96,6 +96,40 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     }
   });
 
+  // Set queue schema
+  router.put('/queues/:queueName/schema', authManager.requireAdminPermission(), async (req, res, next) => {
+    try {
+      queueService.setQueueSchema(req.params.queueName, req.body);
+      res.json({ success: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Get queue schema
+  router.get('/queues/:queueName/schema', async (req, res, next) => {
+    try {
+      const schema = queueService.getQueueSchema(req.params.queueName);
+      if (!schema) {
+        res.status(404).json({ error: 'Schema not configured for this queue' });
+        return;
+      }
+      res.json({ schema });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Clear queue schema
+  router.delete('/queues/:queueName/schema', authManager.requireAdminPermission(), async (req, res, next) => {
+    try {
+      queueService.clearQueueSchema(req.params.queueName);
+      res.json({ success: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Send message
   router.post('/queues/:queueName/messages', authManager.requireSendPermission(), quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
     try {

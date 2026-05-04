@@ -16,6 +16,7 @@ import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
+import type { SchemaValidator } from './SchemaValidator.js';
 import type {
   QueueConfiguration,
   Message,
@@ -63,10 +64,12 @@ export class QueueInstance {
   private deadLetterQueue?: DeadLetterQueue<InternalMessage>;
   private fifoGroupLocks: Map<string, boolean> = new Map(); // group_id -> locked
   private dlqCallback?: (envelope: Envelope<InternalMessage>) => Promise<void>;
+  private schemaValidator?: SchemaValidator;
 
-  constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>) {
+  constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>, schemaValidator?: SchemaValidator) {
     this.config = config;
     this.batchedQueue = batchedQueue;
+    this.schemaValidator = schemaValidator;
     this.dedupStore = new InMemoryDedupStore();
     this.delayedStore = new InMemoryDelayedStore();
     this.delayedSweeper = new DelayedSweeper({
@@ -78,6 +81,11 @@ export class QueueInstance {
       intervalMs: 1000, // Check every second
       batchSize: 100,
     });
+
+    // Configure schema if provided
+    if (config.message_schema && schemaValidator) {
+      schemaValidator.setSchema(config.queue_name, config.message_schema);
+    }
     // Start the sweeper
     this.delayedSweeper.start();
 
@@ -105,6 +113,15 @@ export class QueueInstance {
     // Validate message size
     if (Buffer.byteLength(message_body, 'utf8') > this.config.max_message_size_bytes) {
       throw new Error('Message body exceeds max size');
+    }
+
+    // Validate message schema if configured
+    if (this.schemaValidator) {
+      const validation = this.schemaValidator.validate(this.config.queue_name, message_body);
+      if (!validation.valid) {
+        const errorMsg = validation.errors?.join('; ') || 'Schema validation failed';
+        throw new Error(`Schema validation failed: ${errorMsg}`);
+      }
     }
 
     // Validate FIFO requirements

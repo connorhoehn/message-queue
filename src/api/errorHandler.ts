@@ -56,6 +56,9 @@ export function errorHandler(
   } else if (err.message === 'DuplicateMessage') {
     statusCode = 400;
     errorCode = 'DuplicateMessage';
+  } else if (err.message.includes('Schema validation failed')) {
+    statusCode = 400;
+    errorCode = 'SchemaValidationError';
   }
 
   res.status(statusCode).json({

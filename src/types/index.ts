@@ -27,6 +27,7 @@ export interface QueueConfiguration {
   content_based_deduplication: boolean;
   deduplication_scope?: 'queue' | 'messageGroup';
   fifo_throughput_limit?: 'perQueue' | 'perMessageGroupId';
+  message_schema?: object; // JSON Schema for message body validation
 }
 
 export interface RedrivePolicy {
