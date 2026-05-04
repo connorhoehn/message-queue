@@ -1,6 +1,6 @@
 // QueueService — core orchestrator wrapping distributed-core primitives
 
-import { InMemoryBatchedQueue } from 'distributed-core';
+import { InMemoryBatchedQueue, type Cluster } from 'distributed-core';
 import logger from '../logger.js';
 import type {
   QueueConfiguration,
@@ -34,6 +34,45 @@ import {
 
 export class QueueService {
   private queues: Map<string, QueueInstance> = new Map();
+  private cluster: Cluster | null = null;
+
+  setCluster(cluster: Cluster) {
+    this.cluster = cluster;
+    logger.info('QueueService cluster integration enabled');
+  }
+
+  private async claimQueue(queueName: string): Promise<void> {
+    if (!this.cluster) {
+      return;
+    }
+    try {
+      await this.cluster.router.claim(queueName);
+      logger.debug({ queueName }, 'Claimed queue ownership');
+    } catch (error) {
+      logger.warn({ queueName, error }, 'Failed to claim queue ownership');
+    }
+  }
+
+  private async forwardOrHandle<TReq, TRes>(
+    queueName: string,
+    topic: string,
+    request: TReq,
+    localHandler: () => Promise<TRes>
+  ): Promise<TRes> {
+    if (!this.cluster) {
+      // Single-node mode: handle locally
+      return localHandler();
+    }
+
+    // Multi-node mode: forward to owner if not local
+    return this.cluster.router.handleOrForward<TRes>(
+      queueName,
+      topic,
+      request,
+      localHandler,
+      { timeoutMs: 5000 }
+    );
+  }
 
   async createQueue(request: CreateQueueRequest): Promise<CreateQueueResponse> {
     const { queue_name, configuration } = request;
@@ -70,6 +109,9 @@ export class QueueService {
 
     this.queues.set(queue_name, queueInstance);
 
+    // Claim queue ownership in cluster
+    await this.claimQueue(queue_name);
+
     logger.info({ queue_name }, 'Queue created');
 
     return {
@@ -79,85 +121,134 @@ export class QueueService {
   }
 
   async deleteQueue(request: DeleteQueueRequest): Promise<DeleteQueueResponse> {
-    const { queue_name } = request;
+    return this.forwardOrHandle(
+      request.queue_name,
+      'queue:deleteQueue',
+      request,
+      async () => {
+        const { queue_name } = request;
 
-    const queueInstance = this.queues.get(queue_name);
-    if (!queueInstance) {
-      throw new Error(`Queue ${queue_name} does not exist`);
-    }
+        const queueInstance = this.queues.get(queue_name);
+        if (!queueInstance) {
+          throw new Error(`Queue ${queue_name} does not exist`);
+        }
 
-    this.queues.delete(queue_name);
+        this.queues.delete(queue_name);
 
-    logger.info({ queue_name }, 'Queue deleted');
+        logger.info({ queue_name }, 'Queue deleted');
 
-    return { success: true };
+        return { success: true };
+      }
+    );
   }
 
   async sendMessage(request: SendMessageRequest): Promise<SendMessageResponse> {
-    const queueInstance = this.queues.get(request.queue_name);
-    if (!queueInstance) {
-      throw new Error(`Queue ${request.queue_name} does not exist`);
-    }
-
-    return queueInstance.sendMessage(request);
+    return this.forwardOrHandle(
+      request.queue_name,
+      'queue:sendMessage',
+      request,
+      async () => {
+        const queueInstance = this.queues.get(request.queue_name);
+        if (!queueInstance) {
+          throw new Error(`Queue ${request.queue_name} does not exist`);
+        }
+        return queueInstance.sendMessage(request);
+      }
+    );
   }
 
   async sendMessageBatch(request: SendMessageBatchRequest): Promise<SendMessageBatchResponse> {
-    const queueInstance = this.queues.get(request.queue_name);
-    if (!queueInstance) {
-      throw new Error(`Queue ${request.queue_name} does not exist`);
-    }
-
-    return queueInstance.sendMessageBatch(request);
+    return this.forwardOrHandle(
+      request.queue_name,
+      'queue:sendMessageBatch',
+      request,
+      async () => {
+        const queueInstance = this.queues.get(request.queue_name);
+        if (!queueInstance) {
+          throw new Error(`Queue ${request.queue_name} does not exist`);
+        }
+        return queueInstance.sendMessageBatch(request);
+      }
+    );
   }
 
   async receiveMessage(request: ReceiveMessageRequest): Promise<ReceiveMessageResponse> {
-    const queueInstance = this.queues.get(request.queue_name);
-    if (!queueInstance) {
-      throw new Error(`Queue ${request.queue_name} does not exist`);
-    }
-
-    return queueInstance.receiveMessage(request);
+    return this.forwardOrHandle(
+      request.queue_name,
+      'queue:receiveMessage',
+      request,
+      async () => {
+        const queueInstance = this.queues.get(request.queue_name);
+        if (!queueInstance) {
+          throw new Error(`Queue ${request.queue_name} does not exist`);
+        }
+        return queueInstance.receiveMessage(request);
+      }
+    );
   }
 
   async deleteMessage(request: DeleteMessageRequest): Promise<DeleteMessageResponse> {
-    const queueInstance = this.queues.get(request.queue_name);
-    if (!queueInstance) {
-      throw new Error(`Queue ${request.queue_name} does not exist`);
-    }
-
-    return queueInstance.deleteMessage(request);
+    return this.forwardOrHandle(
+      request.queue_name,
+      'queue:deleteMessage',
+      request,
+      async () => {
+        const queueInstance = this.queues.get(request.queue_name);
+        if (!queueInstance) {
+          throw new Error(`Queue ${request.queue_name} does not exist`);
+        }
+        return queueInstance.deleteMessage(request);
+      }
+    );
   }
 
   async changeMessageVisibility(
     request: ChangeMessageVisibilityRequest
   ): Promise<ChangeMessageVisibilityResponse> {
-    const queueInstance = this.queues.get(request.queue_name);
-    if (!queueInstance) {
-      throw new Error(`Queue ${request.queue_name} does not exist`);
-    }
-
-    return queueInstance.changeMessageVisibility(request);
+    return this.forwardOrHandle(
+      request.queue_name,
+      'queue:changeMessageVisibility',
+      request,
+      async () => {
+        const queueInstance = this.queues.get(request.queue_name);
+        if (!queueInstance) {
+          throw new Error(`Queue ${request.queue_name} does not exist`);
+        }
+        return queueInstance.changeMessageVisibility(request);
+      }
+    );
   }
 
   async getQueueAttributes(
     request: GetQueueAttributesRequest
   ): Promise<GetQueueAttributesResponse> {
-    const queueInstance = this.queues.get(request.queue_name);
-    if (!queueInstance) {
-      throw new Error(`Queue ${request.queue_name} does not exist`);
-    }
-
-    return queueInstance.getQueueAttributes(request);
+    return this.forwardOrHandle(
+      request.queue_name,
+      'queue:getQueueAttributes',
+      request,
+      async () => {
+        const queueInstance = this.queues.get(request.queue_name);
+        if (!queueInstance) {
+          throw new Error(`Queue ${request.queue_name} does not exist`);
+        }
+        return queueInstance.getQueueAttributes(request);
+      }
+    );
   }
 
   async purgeQueue(request: PurgeQueueRequest): Promise<PurgeQueueResponse> {
-    const queueInstance = this.queues.get(request.queue_name);
-    if (!queueInstance) {
-      throw new Error(`Queue ${request.queue_name} does not exist`);
-    }
-
-    return queueInstance.purgeQueue(request);
+    return this.forwardOrHandle(
+      request.queue_name,
+      'queue:purgeQueue',
+      request,
+      async () => {
+        const queueInstance = this.queues.get(request.queue_name);
+        if (!queueInstance) {
+          throw new Error(`Queue ${request.queue_name} does not exist`);
+        }
+        return queueInstance.purgeQueue(request);
+      }
+    );
   }
 
   listQueues(prefix?: string): string[] {
