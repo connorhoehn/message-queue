@@ -632,6 +632,12 @@ export class QueueInstance extends EventEmitter {
       this.dedupCleanupTimer = undefined;
     }
 
+    // Stop producer cleanup timer
+    if (this.producerCleanupTimer) {
+      clearInterval(this.producerCleanupTimer);
+      this.producerCleanupTimer = undefined;
+    }
+
     // Wait for in-flight messages to complete or timeout
     const startDrain = Date.now();
     const batchedQueue = this.batchedQueue as any;

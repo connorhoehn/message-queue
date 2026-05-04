@@ -21,7 +21,7 @@ describe('QueueInstance Edge Cases', () => {
   });
 
   afterEach(async () => {
-    await queueInstance.shutdown();
+    await queueInstance.shutdown(1000); // 1s timeout for unit tests
   });
 
   describe('purge rate limiting', () => {
