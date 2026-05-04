@@ -9,18 +9,20 @@
 /* Sidebar */
 .sidebar {
   width: 250px;
-  background: #2c3e50;
-  color: white;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
   padding: 1.5rem;
   flex-shrink: 0;
   transition: transform 0.3s ease;
+  border-right: 1px solid var(--border-color);
 }
 
 .sidebar h2 {
   margin: 0 0 2rem 0;
   font-size: 1.5rem;
-  border-bottom: 2px solid #34495e;
+  border-bottom: 2px solid var(--border-color);
   padding-bottom: 0.5rem;
+  color: var(--accent);
 }
 
 .sidebar ul {
@@ -34,7 +36,7 @@
 }
 
 .sidebar a {
-  color: #ecf0f1;
+  color: var(--text-primary);
   text-decoration: none;
   display: block;
   padding: 0.75rem 1rem;
@@ -43,7 +45,7 @@
 }
 
 .sidebar a:hover {
-  background: #34495e;
+  background: var(--bg-hover);
 }
 
 /* Main container */
@@ -56,8 +58,8 @@
 
 /* Header */
 .app-header {
-  background: white;
-  border-bottom: 1px solid #ddd;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-color);
   padding: 1rem 2rem;
   display: flex;
   justify-content: space-between;
@@ -67,7 +69,30 @@
 .app-header h1 {
   margin: 0;
   font-size: 1.5rem;
-  color: #2c3e50;
+  color: var(--text-primary);
+}
+
+.header-controls {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+}
+
+.theme-toggle {
+  background: transparent;
+  border: 1px solid var(--border-color);
+  border-radius: 4px;
+  padding: 0.5rem;
+  font-size: 1.25rem;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.2s;
+}
+
+.theme-toggle:hover {
+  background: var(--bg-hover);
 }
 
 /* Status indicator */
@@ -126,9 +151,9 @@
 
 /* Breadcrumbs */
 .breadcrumbs {
-  background: #f8f9fa;
+  background: var(--bg-secondary);
   padding: 0.75rem 2rem;
-  border-bottom: 1px solid #dee2e6;
+  border-bottom: 1px solid var(--border-color);
   font-size: 0.875rem;
 }
 
@@ -137,7 +162,7 @@
 }
 
 .breadcrumb-item a {
-  color: #007bff;
+  color: var(--accent);
   text-decoration: none;
 }
 
@@ -146,18 +171,19 @@
 }
 
 .breadcrumb-item > span:not(.breadcrumb-separator) {
-  color: #6c757d;
+  color: var(--text-secondary);
 }
 
 .breadcrumb-separator {
   margin: 0 0.5rem;
-  color: #6c757d;
+  color: var(--text-secondary);
 }
 
 /* Content area */
 .content {
   padding: 2rem;
   flex: 1;
+  background: var(--bg-primary);
 }
 
 /* Sidebar toggle button */
@@ -167,9 +193,9 @@
   top: 1rem;
   left: 1rem;
   z-index: 1000;
-  background: #2c3e50;
-  color: white;
-  border: none;
+  background: var(--bg-secondary);
+  color: var(--text-primary);
+  border: 1px solid var(--border-color);
   padding: 0.5rem 0.75rem;
   font-size: 1.5rem;
   cursor: pointer;
@@ -178,7 +204,7 @@
 }
 
 .sidebar-toggle:hover {
-  background: #34495e;
+  background: var(--bg-hover);
 }
 
 /* Responsive layout for smaller screens */
