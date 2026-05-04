@@ -6,10 +6,28 @@ import logger from '../logger.js';
 import { QueueService } from '../services/QueueService.js';
 import { RetentionSweeper } from '../services/RetentionSweeper.js';
 import { WebSocketService } from '../services/WebSocketService.js';
+import { initClusterManager } from '../services/ClusterManager.js';
 import { createApp } from './app.js';
 
 async function main() {
   const config = loadConfig();
+
+  // Initialize cluster if enabled
+  let clusterManager = null;
+  if (config.cluster?.enabled) {
+    logger.info('Cluster mode enabled, initializing ClusterManager');
+    clusterManager = initClusterManager(config.cluster);
+    await clusterManager.start();
+    logger.info('ClusterManager started, waiting for cluster readiness');
+
+    // Wait for cluster to be ready before accepting traffic
+    if (!clusterManager.isReady()) {
+      throw new Error('Cluster failed to initialize');
+    }
+  } else {
+    logger.info('Cluster mode disabled, running in single-node mode');
+  }
+
   const queueService = new QueueService();
 
   // Start retention sweeper
@@ -20,7 +38,7 @@ async function main() {
 
   const server = app.listen(config.port, config.host, () => {
     logger.info(
-      { host: config.host, port: config.port },
+      { host: config.host, port: config.port, clusterEnabled: !!clusterManager },
       'Message queue server started'
     );
   });
@@ -28,21 +46,27 @@ async function main() {
   // Initialize WebSocket service
   const wsService = new WebSocketService(server, queueService);
 
-  process.on('SIGTERM', () => {
+  process.on('SIGTERM', async () => {
     logger.info('SIGTERM received, shutting down gracefully');
     retentionSweeper.stop();
     wsService.close();
-    server.close(() => {
+    server.close(async () => {
+      if (clusterManager) {
+        await clusterManager.stop();
+      }
       logger.info('Server closed');
       process.exit(0);
     });
   });
 
-  process.on('SIGINT', () => {
+  process.on('SIGINT', async () => {
     logger.info('SIGINT received, shutting down gracefully');
     retentionSweeper.stop();
     wsService.close();
-    server.close(() => {
+    server.close(async () => {
+      if (clusterManager) {
+        await clusterManager.stop();
+      }
       logger.info('Server closed');
       process.exit(0);
     });
