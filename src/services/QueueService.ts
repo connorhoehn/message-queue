@@ -39,6 +39,8 @@ export class QueueService {
   private cluster: Cluster | null = null;
   private rebalanceManager: RebalanceManager | null = null;
   private replicationService: CrossDCReplicationService | null = null;
+  // Cluster-wide queue metadata registry (all queue names across all nodes)
+  private clusterQueueRegistry: Set<string> = new Set();
   private rebalanceStatus: {
     inProgress: boolean;
     lastCompletedAt: number | null;
@@ -86,10 +88,19 @@ export class QueueService {
 
     this.queues.set(queue_name, queueInstance);
 
+    // Add to local cluster registry
+    this.clusterQueueRegistry.add(queue_name);
+
     // Claim ownership in cluster router if clustering enabled
     if (this.cluster?.router) {
       await this.cluster.router.claim(queue_name);
       logger.debug({ queue_name }, 'Queue ownership claimed in cluster router');
+    }
+
+    // Broadcast queue creation to all cluster nodes via PubSub
+    if (this.cluster?.pubsub) {
+      await this.cluster.pubsub.publish('queue:created', { queue_name });
+      logger.debug({ queue_name }, 'Broadcasted queue creation to cluster');
     }
 
     logger.info({ queue_name }, 'Queue created');
@@ -109,6 +120,15 @@ export class QueueService {
     }
 
     this.queues.delete(queue_name);
+
+    // Remove from local cluster registry
+    this.clusterQueueRegistry.delete(queue_name);
+
+    // Broadcast queue deletion to all cluster nodes via PubSub
+    if (this.cluster?.pubsub) {
+      await this.cluster.pubsub.publish('queue:deleted', { queue_name });
+      logger.debug({ queue_name }, 'Broadcasted queue deletion to cluster');
+    }
 
     logger.info({ queue_name }, 'Queue deleted');
 
@@ -234,7 +254,12 @@ export class QueueService {
   }
 
   listQueues(prefix?: string): string[] {
-    const queueNames = Array.from(this.queues.keys());
+    // Return all queues from cluster registry (cluster-wide view)
+    // Falls back to local queues if no cluster configured
+    const queueNames = this.cluster
+      ? Array.from(this.clusterQueueRegistry)
+      : Array.from(this.queues.keys());
+
     if (prefix) {
       return queueNames.filter((name) => name.startsWith(prefix));
     }
@@ -417,6 +442,20 @@ export class QueueService {
     cluster.clusterManager.on('member:left', ({ nodeId }: { nodeId: string }) => {
       logger.info({ nodeId }, 'Node left, triggering rebalance');
       this.rebalanceManager?.rebalanceNow('member-left');
+    });
+
+    // Subscribe to queue creation events from other nodes
+    cluster.pubsub.subscribe('queue:created', (topic, payload) => {
+      const { queue_name } = payload as { queue_name: string };
+      this.clusterQueueRegistry.add(queue_name);
+      logger.debug({ queue_name }, 'Received queue creation event from cluster');
+    });
+
+    // Subscribe to queue deletion events from other nodes
+    cluster.pubsub.subscribe('queue:deleted', (topic, payload) => {
+      const { queue_name } = payload as { queue_name: string };
+      this.clusterQueueRegistry.delete(queue_name);
+      logger.debug({ queue_name }, 'Received queue deletion event from cluster');
     });
 
     cluster.clusterManager.on('member:failed', ({ nodeId }: { nodeId: string }) => {
