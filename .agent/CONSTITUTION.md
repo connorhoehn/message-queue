@@ -6,22 +6,26 @@
 
 ## Mission
 
-Build a Rust-based SQS-compliant message queue with React admin UI,
-integrated with distributed-core for multi-node coordination.
+Build a production-grade SQS-compatible message queue service in
+TypeScript/Node.js, backed by `distributed-core` for clustering,
+consensus, and queue primitives. Includes an HTTP REST API, React
+admin dashboard, CLI tools, and comprehensive observability.
 
 ## Scope
 
 **This project IS:**
-- A working codebase at `/Users/connor.hoehn/Projects/message-queue` with its own existing
-  conventions, tests, and architectural choices.
-- A leaf application by default — assume no other agent pins to its
-  source unless the kickoff audit finds otherwise.
+- A standalone Node.js service wrapping `distributed-core` queue primitives
+  (BatchedQueue, ConsumerGroup, DLQ, Subscriber, etc.) into a full
+  SQS-compatible message queue product.
+- A TypeScript monorepo with: core service, HTTP API server, React admin
+  UI, CLI tools, and a comprehensive test suite.
+- A consumer of `distributed-core` via npm git pin
+  (`github:connorhoehn/distributed-core#v0.14.0`).
 
 **This project IS NOT:**
-- A place to invent shared abstractions belonging in a sibling
-  library — file a task for the appropriate library agent if needed.
-- A staging ground for speculative features without a documented
-  pull signal in `.planning/` or recent commits.
+- A fork or extension of distributed-core — use it as a dependency.
+- A place to reimplement primitives that distributed-core already exports.
+- A cloud deployment target — no IaC apply, no production data.
 
 ## Hard rules — non-negotiable, in addition to worker-template.md
 
@@ -41,47 +45,67 @@ integrated with distributed-core for multi-node coordination.
 4. The "no AWS deploys" hard rule already in worker-template.md
    applies fully — these are amplifications.
 
+## Tech stack
+
+- **Language**: TypeScript 5.x, strict mode
+- **Runtime**: Node.js ≥ 20
+- **Backend**: distributed-core v0.14+ (queue primitives, Raft, clustering)
+- **HTTP framework**: Express.js (lightweight, well-known)
+- **Admin UI**: React 18 + Vite (same stack as agent-hub dashboard)
+- **Testing**: Jest (matches distributed-core's test framework)
+- **Build**: TypeScript compiler, Vite for admin UI
+- **Linting**: ESLint + Prettier
+
 ## Current phase
 
-**Phase 1: Foundation — Rust + Core Integration**
+**Phase 1: Service Foundation + HTTP API**
 
 ### Phase north-star
 
-Rust-based message queue library with SQS-compliant semantics (send,
-receive, delete, visibility timeout, DLQ, FIFO) integrated with
-distributed-core for multi-node coordination. Core library stable; no
-UI or HTTP server yet.
+A running Node.js service that exposes SQS-compatible HTTP endpoints
+(CreateQueue, SendMessage, ReceiveMessage, DeleteMessage, etc.) backed
+by distributed-core's queue primitives, with basic health checks and
+structured logging. Operator can create queues, send/receive messages,
+and inspect state via REST API.
 
 ### Exit criteria
 
-Rust project configured, core primitives implemented, distributed-core
-integration, unit tests green ≥80% coverage. No npm, HTTP, or React
-yet (Phase 2).
+- `npm start` launches a working HTTP server on configurable port
+- Core SQS actions work: CreateQueue, DeleteQueue, SendMessage,
+  SendMessageBatch, ReceiveMessage, DeleteMessage, ChangeMessageVisibility
+- Consumer groups functional (join, heartbeat, leave)
+- DLQ routing works with configurable max receive count
+- FIFO queue support with message group IDs
+- Delay queues work (scheduled delivery)
+- Health check + readiness endpoints
+- Structured JSON logging via pino
+- Prometheus /metrics endpoint
+- Unit tests for all core service methods
+- Integration tests for HTTP API
+- Admin CLI for basic operations
+
+**Phase 2: React Admin Dashboard**
+
+Admin UI for queue management, message inspection, DLQ redrive,
+consumer group monitoring, and real-time metrics visualization.
+
+**Phase 3: Advanced Features + Hardening**
+
+Multi-node clustering, cross-DC replication, quota management,
+message replay, comprehensive E2E tests, performance benchmarks.
 
 ## Self-driven backlog
 
-1. **P1**: Bootstrap Rust project structure (~40 LOC)
-2. **P1**: Define core message types + in-memory queue stub (~120 LOC)
-3. **P1**: Integrate distributed-core for cross-node state (~180 LOC)
-4. **P2**: Implement visibility timeout (~100 LOC)
-5. **P2**: Implement dead-letter queue (DLQ) (~90 LOC)
-6. **P2**: Implement FIFO ordering (~140 LOC)
-7. **P3**: Add structured logging (tracing crate) (~60 LOC)
-8. **P3**: Add metrics (prometheus) (~80 LOC)
-9. **P3**: Property-based tests for queue invariants (~120 LOC)
-10. **P3**: Benchmarks for send/receive throughput (~70 LOC)
+See hub tasks (owner_agent=message-queue). The backlog is filed
+as ~100 hub tasks spanning Phases 1-3, prioritized P1 through P3.
 
 ## User-facing framing
 
-Default personas (kickoff audit may refine):
-- **End-user**: people using the product. What they see, what works,
-  what stops breaking.
-- **Operator (you, on-call)**: what they can debug, intervene on,
-  observe.
+- **End-user**: developers using the queue API to send/receive messages.
+- **Operator**: person managing the queue service, monitoring health,
+  inspecting DLQs, scaling consumer groups.
 
 Frame `User impact:` summaries in the right persona for the change.
-Internal refactors with no user-visible change should say so
-explicitly — don't fabricate impact.
 
 ## Good-enhancement criteria
 
@@ -96,7 +120,7 @@ A self-driven task is **NOT** worth claiming if it:
 - Adds an exported symbol with no consumer.
 - Refactors a green code path with no measured benefit.
 - Touches IaC without a corresponding user-facing reason.
-- Spends >200 LOC across implementation. Larger ⇒ raise a blocker
+- Spends >200 LOC across implementation. Larger => raise a blocker
   for operator scope review.
 
 ## Daily cap
@@ -116,9 +140,10 @@ never silent-commit constitution changes.
 ## Cross-repo contracts
 
 `distributed-core` is a sibling agent-hub repo at
-`/Users/connor.hoehn/projects/distributed-core`. Cross-repo integration
-uses git-published artifacts only per worker-template.md rules — no
-filesystem coupling, no auto-correlation across languages.
+`/Users/connor.hoehn/projects/distributed-core`. Pin via npm git URL:
+`"distributed-core": "github:connorhoehn/distributed-core#v0.14.0"`.
+Cross-repo integration uses git-published artifacts only per
+worker-template.md rules — no filesystem coupling.
 
 ## Kill-switch
 
