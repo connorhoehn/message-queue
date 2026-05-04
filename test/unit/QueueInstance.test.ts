@@ -113,4 +113,263 @@ describe('QueueInstance Edge Cases', () => {
       ).rejects.toThrow('Queue is shutting down');
     });
   });
+
+  describe('changeMessageVisibility edge cases', () => {
+    it('should reject changeMessageVisibility with expired receipt handle', async () => {
+      // Send and receive a message
+      await queueInstance.sendMessage({
+        queue_name: 'test-queue',
+        message_body: 'test message',
+      });
+
+      const receiveResponse = await queueInstance.receiveMessage({
+        queue_name: 'test-queue',
+        max_number_of_messages: 1,
+      });
+
+      const receiptHandle = receiveResponse.messages[0].receipt_handle!;
+
+      // Delete the message (invalidates the receipt handle)
+      await queueInstance.deleteMessage({ receipt_handle: receiptHandle });
+
+      // Attempt to change visibility with the now-invalid handle
+      await expect(
+        queueInstance.changeMessageVisibility({
+          receipt_handle: receiptHandle,
+          visibility_timeout: 60,
+        })
+      ).rejects.toThrow('Invalid receipt handle');
+    });
+
+    it('should handle concurrent visibility timeout changes', async () => {
+      // Send a message
+      await queueInstance.sendMessage({
+        queue_name: 'test-queue',
+        message_body: 'test message',
+      });
+
+      // Receive it
+      const receiveResponse = await queueInstance.receiveMessage({
+        queue_name: 'test-queue',
+        max_number_of_messages: 1,
+      });
+
+      const receiptHandle = receiveResponse.messages[0].receipt_handle!;
+
+      // First visibility change should succeed
+      const firstChange = await queueInstance.changeMessageVisibility({
+        receipt_handle: receiptHandle,
+        visibility_timeout: 60,
+      });
+      expect(firstChange.success).toBe(true);
+
+      // Second change with same handle should fail (handle was invalidated)
+      await expect(
+        queueInstance.changeMessageVisibility({
+          receipt_handle: receiptHandle,
+          visibility_timeout: 120,
+        })
+      ).rejects.toThrow('Invalid receipt handle');
+
+      // Clean up: purge to avoid shutdown timeout
+      await queueInstance.purgeQueue({});
+    });
+
+    it('should allow message re-receive after visibility timeout change', async () => {
+      // Send a message
+      await queueInstance.sendMessage({
+        queue_name: 'test-queue',
+        message_body: 'test message',
+      });
+
+      // Receive it with short visibility timeout
+      const receiveResponse = await queueInstance.receiveMessage({
+        queue_name: 'test-queue',
+        max_number_of_messages: 1,
+        visibility_timeout: 1, // 1 second
+      });
+
+      expect(receiveResponse.messages.length).toBe(1);
+      const receiptHandle = receiveResponse.messages[0].receipt_handle!;
+
+      // Change visibility timeout to 0 (make immediately visible)
+      await queueInstance.changeMessageVisibility({
+        receipt_handle: receiptHandle,
+        visibility_timeout: 0,
+      });
+
+      // Should be able to receive the message again immediately
+      const secondReceive = await queueInstance.receiveMessage({
+        queue_name: 'test-queue',
+        max_number_of_messages: 1,
+      });
+
+      expect(secondReceive.messages.length).toBe(1);
+      expect(secondReceive.messages[0].body).toBe('test message');
+
+      // Clean up: delete the message
+      await queueInstance.deleteMessage({
+        receipt_handle: secondReceive.messages[0].receipt_handle!,
+      });
+    });
+  });
+
+  describe('receipt handle lifecycle', () => {
+    it('should reject double-delete with same receipt handle', async () => {
+      // Send and receive a message
+      await queueInstance.sendMessage({
+        queue_name: 'test-queue',
+        message_body: 'test message',
+      });
+
+      const receiveResponse = await queueInstance.receiveMessage({
+        queue_name: 'test-queue',
+        max_number_of_messages: 1,
+      });
+
+      const receiptHandle = receiveResponse.messages[0].receipt_handle!;
+
+      // First delete should succeed
+      const firstDelete = await queueInstance.deleteMessage({ receipt_handle: receiptHandle });
+      expect(firstDelete.success).toBe(true);
+
+      // Second delete with same handle should fail
+      await expect(
+        queueInstance.deleteMessage({ receipt_handle: receiptHandle })
+      ).rejects.toThrow('Invalid receipt handle');
+    });
+
+    it('should maintain separate receipt handles for different messages', async () => {
+      // Send multiple messages
+      await queueInstance.sendMessage({
+        queue_name: 'test-queue',
+        message_body: 'message 1',
+      });
+      await queueInstance.sendMessage({
+        queue_name: 'test-queue',
+        message_body: 'message 2',
+      });
+
+      // Receive both messages
+      const receiveResponse = await queueInstance.receiveMessage({
+        queue_name: 'test-queue',
+        max_number_of_messages: 10,
+      });
+
+      expect(receiveResponse.messages.length).toBe(2);
+      const handle1 = receiveResponse.messages[0].receipt_handle!;
+      const handle2 = receiveResponse.messages[1].receipt_handle!;
+
+      // Handles should be different
+      expect(handle1).not.toBe(handle2);
+
+      // Deleting one shouldn't affect the other
+      await queueInstance.deleteMessage({ receipt_handle: handle1 });
+
+      // Second message should still be deletable
+      const secondDelete = await queueInstance.deleteMessage({ receipt_handle: handle2 });
+      expect(secondDelete.success).toBe(true);
+    });
+
+    it('should clear all receipt handles on purge', async () => {
+      // Send messages
+      await queueInstance.sendMessage({
+        queue_name: 'test-queue',
+        message_body: 'message 1',
+      });
+      await queueInstance.sendMessage({
+        queue_name: 'test-queue',
+        message_body: 'message 2',
+      });
+
+      const receiveResponse = await queueInstance.receiveMessage({
+        queue_name: 'test-queue',
+        max_number_of_messages: 2,
+      });
+
+      const handle1 = receiveResponse.messages[0].receipt_handle!;
+
+      // Purge the queue (this also clears receipt handles)
+      await queueInstance.purgeQueue({});
+
+      // Receipt handle should be invalid after purge
+      await expect(
+        queueInstance.deleteMessage({ receipt_handle: handle1 })
+      ).rejects.toThrow('Invalid receipt handle');
+    });
+  });
+
+  describe('concurrent operations', () => {
+    it('should handle multiple concurrent sendMessage calls', async () => {
+      // Send multiple messages concurrently
+      const sends = Array.from({ length: 10 }, (_, i) =>
+        queueInstance.sendMessage({
+          queue_name: 'test-queue',
+          message_body: `message ${i}`,
+        })
+      );
+
+      const responses = await Promise.all(sends);
+
+      // All should succeed
+      expect(responses.length).toBe(10);
+      responses.forEach((response) => {
+        expect(response.message_id).toBeDefined();
+      });
+
+      // All messages should be in the queue
+      const receiveResponse = await queueInstance.receiveMessage({
+        queue_name: 'test-queue',
+        max_number_of_messages: 10,
+      });
+
+      expect(receiveResponse.messages.length).toBe(10);
+
+      // Clean up: delete all messages
+      await Promise.all(
+        receiveResponse.messages.map((msg) =>
+          queueInstance.deleteMessage({ receipt_handle: msg.receipt_handle! })
+        )
+      );
+    });
+
+    it('should handle concurrent receiveMessage calls without duplication', async () => {
+      // Send messages
+      await Promise.all(
+        Array.from({ length: 5 }, (_, i) =>
+          queueInstance.sendMessage({
+            queue_name: 'test-queue',
+            message_body: `message ${i}`,
+          })
+        )
+      );
+
+      // Concurrent receives
+      const receives = Array.from({ length: 5 }, () =>
+        queueInstance.receiveMessage({
+          queue_name: 'test-queue',
+          max_number_of_messages: 1,
+        })
+      );
+
+      const responses = await Promise.all(receives);
+
+      // Count total messages received
+      const totalReceived = responses.reduce((sum, r) => sum + r.messages.length, 0);
+      expect(totalReceived).toBe(5);
+
+      // Check for duplicates - collect all message IDs
+      const messageIds = responses.flatMap((r) => r.messages.map((m) => m.message_id));
+      const uniqueIds = new Set(messageIds);
+      expect(uniqueIds.size).toBe(messageIds.length); // No duplicates
+
+      // Clean up: delete all received messages
+      const allMessages = responses.flatMap((r) => r.messages);
+      await Promise.all(
+        allMessages.map((msg) =>
+          queueInstance.deleteMessage({ receipt_handle: msg.receipt_handle! })
+        )
+      );
+    });
+  });
 });
