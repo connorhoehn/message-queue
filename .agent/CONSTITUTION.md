@@ -6,18 +6,18 @@
 
 ## Mission
 
-Build a production-grade SQS-compatible message queue library in Rust,
-integrated with `distributed-core` for multi-node coordination. Phase 1
-focuses on core library with queue semantics (send, receive, delete,
-visibility timeout, DLQ, FIFO). HTTP server and React admin UI in Phase 2.
+Build a production-grade SQS-compatible message queue service in TypeScript,
+integrated with `distributed-core` for multi-node coordination. Current focus:
+stabilize single-node HTTP API and prepare for multi-node clustering (Phase 2).
 
 ## Scope
 
 **This project IS:**
-- A Rust library implementing SQS-compatible message queue semantics.
+- A TypeScript/Node.js service implementing SQS-compatible message queue semantics.
+- An HTTP REST API with CLI and React admin UI for queue management.
 - Integrated with `distributed-core` for distributed state coordination
-  across multiple nodes.
-- Focused on correctness, performance, and distributed guarantees.
+  across multiple nodes (Phase 2).
+- Focused on correctness, test coverage, and operator visibility.
 
 **This project IS NOT:**
 - A fork or extension of distributed-core — use it as a dependency.
@@ -44,76 +44,87 @@ visibility timeout, DLQ, FIFO). HTTP server and React admin UI in Phase 2.
 
 ## Tech stack
 
-- **Language**: Rust (edition 2021)
+- **Language**: TypeScript (Node.js)
 - **Distributed state**: distributed-core for multi-node coordination
-- **Testing**: cargo test, property-based tests with proptest
-- **Build**: Cargo
-- **Linting**: clippy, rustfmt
+- **HTTP Server**: Express
+- **Admin UI**: React + Vite
+- **Testing**: Jest (unit + integration tests)
+- **Build**: TypeScript compiler
+- **Linting**: ESLint, Prettier
 
 ## Current phase
 
-**Phase 1: Foundation — Rust + Core Integration**
+**Phase 1: HTTP API + Service Foundation (COMPLETE)**
 
-### Phase north-star
+Core TypeScript message queue service with HTTP API, SQS-compliant
+semantics (send, receive, delete, visibility timeout, DLQ, FIFO),
+consumer groups, CLI, and React admin UI. Integrated with distributed-core
+for queue primitives. 80%+ test coverage.
 
-Rust-based message queue library with SQS-compliant semantics (send,
-receive, delete, visibility timeout, DLQ, FIFO) integrated with
-distributed-core for multi-node coordination. Core library stable; no
-UI or HTTP server yet.
+**Phase 2: Clustering + Multi-Node Coordination (PREPARING)**
 
-### Exit criteria
+Extend single-node service to multi-node cluster with Raft consensus,
+distributed queue ownership, partition migration, health/readiness probes,
+graceful shutdown. Prep work: stabilize existing features, add missing
+tests, improve observability.
 
-- Rust project configured (Cargo.toml, linting, test framework)
-- Core primitives: Queue, Message, VisibilityTimeout implemented
-- Integration with distributed-core for distributed state
-- Unit tests green (≥80% coverage on core paths)
-- No npm packaging, HTTP server, or React admin yet — Phase 2
+**Phase 3: Production Hardening**
 
-Duration estimate: 15-25 self-driven tasks (~3-4k LOC for core library)
-
-**Phase 2: HTTP Server + React Admin UI**
-
-HTTP REST API wrapping core library, React dashboard for queue
-management, message inspection, DLQ redrive, consumer group monitoring.
-
-**Phase 3: SQS Protocol Layer**
-
-Full AWS SQS API compatibility, boto3 client support, advanced
-features (message replay, quota management, cross-DC replication).
+Cross-DC replication, WAL persistence, K8s deployment manifests,
+performance benchmarks, chaos testing, SLA monitoring.
 
 ## Self-driven backlog (Ranked)
 
-### P1 — Critical path
+### P1 — Test coverage gaps
 
-1. **Bootstrap Rust project structure** (~40 LOC)
-   Pick this if: No Cargo.toml exists.
-   Deliverable: Cargo.toml, clippy, cargo test, Rust .gitignore.
+1. **Add missing unit tests for QueueInstance edge cases** (~80 LOC)
+   Pick this if: QueueInstance.ts has branches without test coverage.
+   Deliverable: Tests for purge rate limiting, concurrent visibility timeout changes, receipt handle edge cases.
 
-2. **Define core message types + in-memory queue stub** (~120 LOC)
-   Pick this if: No src/queue.rs or src/message.rs exists.
-   Deliverable: Queue, Message, MessageId types; in-memory send/receive/delete; unit tests.
+2. **Add property-based tests for FIFO ordering invariants** (~120 LOC)
+   Pick this if: No property tests exist for FIFO guarantees.
+   Deliverable: fast-check tests verifying ordering within message groups, dedup window behavior.
 
-3. **Integrate distributed-core for cross-node state** (~180 LOC, split if needed)
-   Pick this if: Queue is in-memory only; no distributed-core dep.
-   Deliverable: Depend on distributed-core; use state-sync for queue metadata; multi-node tests.
+3. **Add integration tests for DLQ redrive with rate limits** (~60 LOC)
+   Pick this if: Redrive rate limiting not covered by integration tests.
+   Deliverable: Tests for max_messages enforcement, source queue validation.
 
-### P2 — Core semantics
+### P2 — Observability + operator tooling
 
-4. **Implement visibility timeout** (~100 LOC)
-5. **Implement dead-letter queue (DLQ)** (~90 LOC)
-6. **Implement FIFO ordering** (~140 LOC)
+4. **Add structured error context to all logger calls** (~100 LOC)
+   Pick this if: Many logger.error() calls lack context fields (queueName, messageId, etc.).
+   Deliverable: All error logs include structured context for filtering/alerting.
 
-### P3 — Operator visibility
+5. **Add CLI command for queue statistics and health checks** (~90 LOC)
+   Pick this if: No CLI command exists for "admin stats".
+   Deliverable: `npx tsx src/cli/index.ts admin stats` shows queue counts, message counts, DLQ stats.
 
-7. **Add structured logging (tracing crate)** (~60 LOC)
-8. **Add metrics (prometheus)** (~80 LOC)
-9. **Property-based tests for queue invariants** (~120 LOC)
-10. **Benchmarks for send/receive throughput** (~70 LOC)
+6. **Add metrics for DLQ routing and consumer group rebalances** (~70 LOC)
+   Pick this if: No Prometheus metrics track DLQ moves or rebalance events.
+   Deliverable: Counters for messages_sent_to_dlq, consumer_group_rebalances.
+
+### P3 — Phase 2 prep (clustering foundation)
+
+7. **Document distributed-core Raft primitives usage** (~80 LOC docs)
+   Pick this if: No doc explains how to wire RaftEntityRegistry for distributed queues.
+   Deliverable: docs/clustering.md with Raft integration plan, ownership model.
+
+8. **Add integration test for multi-queue concurrent operations** (~100 LOC)
+   Pick this if: No test covers concurrent send/receive across multiple queues.
+   Deliverable: Stress test with 10 queues, 100 messages each, verifying no cross-queue interference.
+
+9. **Benchmark throughput for BatchedQueue operations** (~90 LOC)
+   Pick this if: No benchmark exists for enqueueBatch/leaseBatch performance.
+   Deliverable: test/benchmarks/batched-queue.test.ts with ops/sec metrics.
+
+10. **Add E2E test for admin UI queue lifecycle** (~120 LOC)
+    Pick this if: No Playwright test covers create queue → send → receive → delete in UI.
+    Deliverable: src/admin/e2e/queue-lifecycle.spec.ts with full UI flow.
 
 ## User-facing framing
 
-- **End-user**: developers integrating the Rust queue library.
-- **Operator**: person managing deployed queue services (Phase 2+).
+- **Developer**: engineer integrating the TypeScript queue service via HTTP API or CLI.
+- **Operator**: person managing deployed queue services, monitoring metrics, troubleshooting incidents.
 
 Frame `User impact:` summaries in the right persona for the change.
 
