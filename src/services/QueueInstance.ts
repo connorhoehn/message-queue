@@ -1,6 +1,6 @@
-// QueueInstance — per-queue state wrapper around BatchedQueue
+// QueueInstance — per-queue state wrapper around InMemoryBatchedQueue
 
-import { BatchedQueue } from 'distributed-core';
+import { InMemoryBatchedQueue } from 'distributed-core';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import logger from '../logger.js';
@@ -44,7 +44,7 @@ interface InternalMessage {
 
 export class QueueInstance {
   private config: QueueConfiguration;
-  private batchedQueue: BatchedQueue;
+  private batchedQueue: InMemoryBatchedQueue;
   private messages: Map<string, InternalMessage> = new Map();
   private receiptHandles: Map<string, string> = new Map(); // receipt_handle -> message_id
   private sequenceCounter = 0;
@@ -52,7 +52,7 @@ export class QueueInstance {
   private deduplicationCache: Map<string, number> = new Map(); // dedup_id -> timestamp
   private fifoGroupLocks: Map<string, boolean> = new Map(); // group_id -> locked
 
-  constructor(config: QueueConfiguration, batchedQueue: BatchedQueue) {
+  constructor(config: QueueConfiguration, batchedQueue: InMemoryBatchedQueue) {
     this.config = config;
     this.batchedQueue = batchedQueue;
   }
