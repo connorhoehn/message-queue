@@ -7,6 +7,7 @@ import { QueueService } from '../services/QueueService.js';
 import { RetentionSweeper } from '../services/RetentionSweeper.js';
 import { WebSocketService } from '../services/WebSocketService.js';
 import { initClusterManager } from '../services/ClusterManager.js';
+import { consumerGroupManager } from '../services/ConsumerGroupManager.js';
 import { createApp } from './app.js';
 
 async function main() {
@@ -30,12 +31,13 @@ async function main() {
 
   const queueService = new QueueService();
 
-  // Wire cluster to QueueService for partition rebalancing
+  // Wire cluster to QueueService and ConsumerGroupManager
   if (clusterManager) {
     const cluster = clusterManager.getCluster();
     if (cluster) {
       queueService.setCluster(cluster);
-      logger.info('Cluster wired to QueueService for partition rebalancing');
+      consumerGroupManager.setCluster(cluster);
+      logger.info('Cluster wired to QueueService and ConsumerGroupManager');
     }
   }
 
