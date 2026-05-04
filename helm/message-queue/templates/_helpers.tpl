@@ -1,0 +1,35 @@
+{{- define "message-queue.name" -}}
+{{- .Chart.Name | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{- define "message-queue.fullname" -}}
+{{- printf "%s-%s" .Release.Name .Chart.Name | trunc 63 | trimSuffix "-" }}
+{{- end }}
+
+{{- define "message-queue.labels" -}}
+app.kubernetes.io/name: {{ include "message-queue.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
+{{- end }}
+
+{{- define "message-queue.selectorLabels" -}}
+app.kubernetes.io/name: {{ include "message-queue.name" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end }}
+
+{{/*
+Generate seed nodes list from StatefulSet pod DNS names.
+Pod 0 is always the initial seed; others connect to it.
+*/}}
+{{- define "message-queue.seedNodes" -}}
+{{- $fullname := include "message-queue.fullname" . -}}
+{{- $clusterPort := .Values.service.clusterPort -}}
+{{- $replicas := int .Values.replicaCount -}}
+{{- $seeds := list -}}
+{{- range $i := until $replicas -}}
+{{- $seeds = append $seeds (printf "%s-%d.%s-headless:%d" $fullname $i $fullname (int $clusterPort)) -}}
+{{- end -}}
+{{- join "," $seeds -}}
+{{- end }}

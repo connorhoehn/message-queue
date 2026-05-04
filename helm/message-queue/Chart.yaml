@@ -1,0 +1,6 @@
+apiVersion: v2
+name: message-queue
+description: SQS-compatible message queue backed by distributed-core
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

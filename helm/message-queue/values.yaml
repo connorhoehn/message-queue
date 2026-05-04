@@ -1,0 +1,62 @@
+replicaCount: 3
+
+image:
+  repository: message-queue
+  tag: latest
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  httpPort: 3000
+  clusterPort: 9090
+  adminPort: 5179
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+config:
+  logLevel: info
+  corsOrigins: "*"
+  maxMessageSize: 262144
+  defaultVisibilityTimeout: 30
+  defaultRetentionPeriod: 345600
+  metricsEnabled: "true"
+  consumerGroupPartitions: 10
+  # Cluster config
+  clusterTransport: tcp
+  clusterBasePort: 9090
+  raftDataDir: /data/raft
+  raftSnapshotThreshold: 10000
+  replicationFactor: 3
+
+persistence:
+  enabled: true
+  storageClass: ""
+  size: 1Gi
+  mountPath: /data
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 2
+
+probes:
+  liveness:
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+  readiness:
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+  startup:
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 12

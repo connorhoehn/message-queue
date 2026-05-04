@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "message-queue.fullname" . }}-config
+  labels:
+    {{- include "message-queue.labels" . | nindent 4 }}
+data:
+  PORT: {{ .Values.service.httpPort | quote }}
+  HOST: "0.0.0.0"
+  LOG_LEVEL: {{ .Values.config.logLevel | quote }}
+  CORS_ORIGINS: {{ .Values.config.corsOrigins | quote }}
+  MAX_MESSAGE_SIZE: {{ .Values.config.maxMessageSize | quote }}
+  DEFAULT_VISIBILITY_TIMEOUT: {{ .Values.config.defaultVisibilityTimeout | quote }}
+  DEFAULT_RETENTION_PERIOD: {{ .Values.config.defaultRetentionPeriod | quote }}
+  METRICS_ENABLED: {{ .Values.config.metricsEnabled | quote }}
+  CONSUMER_GROUP_PARTITIONS: {{ .Values.config.consumerGroupPartitions | quote }}
+  CLUSTER_TRANSPORT: {{ .Values.config.clusterTransport | quote }}
+  CLUSTER_BASE_PORT: {{ .Values.config.clusterBasePort | quote }}
+  RAFT_DATA_DIR: {{ .Values.config.raftDataDir | quote }}
+  RAFT_SNAPSHOT_THRESHOLD: {{ .Values.config.raftSnapshotThreshold | quote }}
+  REPLICATION_FACTOR: {{ .Values.config.replicationFactor | quote }}

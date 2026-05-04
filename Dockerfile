@@ -34,8 +34,8 @@ COPY --from=builder /app/dist ./dist
 RUN addgroup -g 1001 -S nodejs && adduser -S nodejs -u 1001
 USER nodejs
 
-# Expose port
-EXPOSE 3000
+# Expose ports: HTTP API, cluster gossip/raft, admin UI
+EXPOSE 3000 9090 5179
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
