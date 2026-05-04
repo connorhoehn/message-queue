@@ -56,10 +56,15 @@ export interface InternalMessage {
   sequence_number?: string;
 }
 
+interface ReceiptHandleEntry {
+  lease: BatchLease<InternalMessage>;
+  expiresAtMs: number;
+}
+
 export class QueueInstance {
   private config: QueueConfiguration;
   private batchedQueue: BatchedQueue<InternalMessage>;
-  private receiptHandles: Map<string, BatchLease<InternalMessage>> = new Map(); // receipt_handle -> lease
+  private receiptHandles: Map<string, ReceiptHandleEntry> = new Map(); // receipt_handle -> {lease, expiresAtMs}
   private sequenceCounter = 0;
   private lastPurgeTimestamp = 0;
   private dedupStore: DedupStore;
@@ -279,11 +284,18 @@ export class QueueInstance {
         inflight.delete(id);
         lease.envelope.attemptCount = (lease.envelope.attemptCount ?? 0) + 1;
         bq.pending.push(lease.envelope);
-        this.receiptHandles.forEach((storedLease, handle) => {
-          if (storedLease.envelope.id === id) {
+        this.receiptHandles.forEach((entry, handle) => {
+          if (entry.lease.envelope.id === id) {
             this.receiptHandles.delete(handle);
           }
         });
+      }
+    }
+
+    // Clean up expired receipt handles (audit for orphaned handles)
+    for (const [handle, entry] of this.receiptHandles) {
+      if (now > entry.expiresAtMs) {
+        this.receiptHandles.delete(handle);
       }
     }
   }
@@ -403,9 +415,10 @@ export class QueueInstance {
         }
       }
 
-      // Generate receipt handle
+      // Generate receipt handle with expiry tracking
       const receipt_handle = uuidv4();
-      this.receiptHandles.set(receipt_handle, lease);
+      const expiresAtMs = Date.now() + visibilityTimeout * 1000;
+      this.receiptHandles.set(receipt_handle, { lease, expiresAtMs });
 
       messages.push({
         ...internalMessage,
@@ -426,11 +439,18 @@ export class QueueInstance {
   async deleteMessage(request: DeleteMessageRequest): Promise<DeleteMessageResponse> {
     const { receipt_handle } = request;
 
-    const lease = this.receiptHandles.get(receipt_handle);
-    if (!lease) {
+    const entry = this.receiptHandles.get(receipt_handle);
+    if (!entry) {
       throw new Error('Invalid receipt handle');
     }
 
+    // Check if handle has expired
+    if (Date.now() > entry.expiresAtMs) {
+      this.receiptHandles.delete(receipt_handle);
+      throw new Error('Receipt handle expired');
+    }
+
+    const lease = entry.lease;
     const internalMessage = lease.envelope.body;
 
     // Release FIFO group lock
@@ -455,10 +475,18 @@ export class QueueInstance {
   ): Promise<ChangeMessageVisibilityResponse> {
     const { receipt_handle, visibility_timeout } = request;
 
-    const lease = this.receiptHandles.get(receipt_handle);
-    if (!lease) {
+    const entry = this.receiptHandles.get(receipt_handle);
+    if (!entry) {
       throw new Error('Invalid receipt handle');
     }
+
+    // Check if handle has expired
+    if (Date.now() > entry.expiresAtMs) {
+      this.receiptHandles.delete(receipt_handle);
+      throw new Error('Receipt handle expired');
+    }
+
+    const lease = entry.lease;
 
     // BatchedQueue doesn't support changing visibility directly
     // We nack the message and re-lease it with new timeout
@@ -474,7 +502,8 @@ export class QueueInstance {
 
     if (newLeases.length > 0) {
       const newReceiptHandle = uuidv4();
-      this.receiptHandles.set(newReceiptHandle, newLeases[0]);
+      const expiresAtMs = Date.now() + visibility_timeout * 1000;
+      this.receiptHandles.set(newReceiptHandle, { lease: newLeases[0], expiresAtMs });
     }
 
     logger.debug(
