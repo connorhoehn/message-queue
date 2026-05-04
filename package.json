@@ -24,7 +24,8 @@
     "admin:build": "cd src/admin && npm run build",
     "admin:install": "cd src/admin && npm install",
     "test:e2e:ui": "cd src/admin && npx playwright test",
-    "test:e2e:ui:headed": "cd src/admin && npx playwright test --headed"
+    "test:e2e:ui:headed": "cd src/admin && npx playwright test --headed",
+    "test:helm": "helm lint ./helm/message-queue && helm template mq ./helm/message-queue --values helm/message-queue/values.yaml > /dev/null"
   },
   "keywords": [
     "message-queue",
