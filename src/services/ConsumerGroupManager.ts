@@ -64,6 +64,10 @@ export class ConsumerGroupManager {
     // Increment rebalance metric (join triggers rebalance in distributed-core)
     metricsCollector.incrementConsumerGroupRebalance();
 
+    // Update member count metric
+    const membership = group.current();
+    metricsCollector.setConsumerGroupMemberCount(groupId, membership.members.length);
+
     logger.info(
       { group_id: groupId, consumer_id: consumerId, partitions: result.partitions },
       'Consumer joined group'
@@ -186,7 +190,10 @@ export class ConsumerGroupManager {
 
     // Check if group is now empty and clean up
     const membership = group.current();
-    if (membership.members.length === 0) {
+    const memberCount = membership.members.length;
+    metricsCollector.setConsumerGroupMemberCount(groupId, memberCount);
+
+    if (memberCount === 0) {
       await group.drop();
       this.groups.delete(groupId);
       this.revokeCallbacks.delete(groupId);

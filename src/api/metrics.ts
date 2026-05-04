@@ -19,6 +19,12 @@ export interface Metrics {
   raftIsLeader: number; // 0 or 1
   replicationLagSeconds: number;
   clusterPartitionCount: number;
+  // Labeled metrics (queue_name:reason -> count)
+  messagesSentToDlqByQueue: Map<string, number>;
+  dlqDepthByQueue: Map<string, number>;
+  dlqRedriveByQueue: Map<string, number>;
+  // Consumer group metrics (group_id -> count)
+  consumerGroupMemberCount: Map<string, number>;
 }
 
 export class MetricsCollector {
@@ -41,6 +47,10 @@ export class MetricsCollector {
     raftIsLeader: 0,
     replicationLagSeconds: 0,
     clusterPartitionCount: 0,
+    messagesSentToDlqByQueue: new Map(),
+    dlqDepthByQueue: new Map(),
+    dlqRedriveByQueue: new Map(),
+    consumerGroupMemberCount: new Map(),
   };
 
   incrementMessagesSent(count = 1): void {
@@ -118,6 +128,29 @@ export class MetricsCollector {
 
   setClusterPartitionCount(count: number): void {
     this.metrics.clusterPartitionCount = count;
+  }
+
+  incrementMessagesSentToDlqByQueue(queueName: string, reason: string, count = 1): void {
+    const key = `${queueName}:${reason}`;
+    this.metrics.messagesSentToDlqByQueue.set(
+      key,
+      (this.metrics.messagesSentToDlqByQueue.get(key) ?? 0) + count
+    );
+  }
+
+  setDlqDepth(queueName: string, depth: number): void {
+    this.metrics.dlqDepthByQueue.set(queueName, depth);
+  }
+
+  incrementDlqRedrive(queueName: string, count = 1): void {
+    this.metrics.dlqRedriveByQueue.set(
+      queueName,
+      (this.metrics.dlqRedriveByQueue.get(queueName) ?? 0) + count
+    );
+  }
+
+  setConsumerGroupMemberCount(groupId: string, count: number): void {
+    this.metrics.consumerGroupMemberCount.set(groupId, count);
   }
 
   getMetrics(): Metrics {
@@ -219,6 +252,35 @@ export class MetricsCollector {
     lines.push('# HELP mq_cluster_partition_count Number of queue partitions assigned to this node');
     lines.push('# TYPE mq_cluster_partition_count gauge');
     lines.push(`mq_cluster_partition_count ${this.metrics.clusterPartitionCount}`);
+    lines.push('');
+
+    lines.push('# HELP messages_sent_to_dlq_by_queue_total Messages sent to DLQ by queue and reason');
+    lines.push('# TYPE messages_sent_to_dlq_by_queue_total counter');
+    for (const [key, count] of this.metrics.messagesSentToDlqByQueue.entries()) {
+      const [queueName, reason] = key.split(':');
+      lines.push(`messages_sent_to_dlq_by_queue_total{queue="${queueName}",reason="${reason}"} ${count}`);
+    }
+    lines.push('');
+
+    lines.push('# HELP dlq_depth_current Current number of messages in DLQ by queue');
+    lines.push('# TYPE dlq_depth_current gauge');
+    for (const [queueName, depth] of this.metrics.dlqDepthByQueue.entries()) {
+      lines.push(`dlq_depth_current{queue="${queueName}"} ${depth}`);
+    }
+    lines.push('');
+
+    lines.push('# HELP dlq_redrive_total Total number of messages redriven from DLQ by queue');
+    lines.push('# TYPE dlq_redrive_total counter');
+    for (const [queueName, count] of this.metrics.dlqRedriveByQueue.entries()) {
+      lines.push(`dlq_redrive_total{queue="${queueName}"} ${count}`);
+    }
+    lines.push('');
+
+    lines.push('# HELP consumer_group_members_current Current number of members in consumer group');
+    lines.push('# TYPE consumer_group_members_current gauge');
+    for (const [groupId, count] of this.metrics.consumerGroupMemberCount.entries()) {
+      lines.push(`consumer_group_members_current{group="${groupId}"} ${count}`);
+    }
     lines.push('');
 
     return lines.join('\n');

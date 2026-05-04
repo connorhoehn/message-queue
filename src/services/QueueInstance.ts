@@ -552,6 +552,9 @@ export class QueueInstance {
             'After DLQ put'
           );
 
+          // Update DLQ depth metric
+          metricsCollector.setDlqDepth(this.config.queue_name, dlqDepth);
+
           // Trigger webhook for DLQ threshold
           await webhookManager.triggerEvent(this.config.queue_name, 'dlq_threshold_exceeded', {
             dlq_depth: dlqDepth,
@@ -559,6 +562,10 @@ export class QueueInstance {
           });
         }
         metricsCollector.incrementMessagesSentToDlq();
+        metricsCollector.incrementMessagesSentToDlqByQueue(
+          this.config.queue_name,
+          'max_receive_count_exceeded'
+        );
 
         // Complete (remove from main queue)
         await this.batchedQueue.completeBatch([lease]);
@@ -876,6 +883,7 @@ export class QueueInstance {
     // Redrive single message
     await this.deadLetterQueue.redrive([entry.envelope]);
 
+    metricsCollector.incrementDlqRedrive(this.config.queue_name);
     logger.info({ messageId, queue: this.config.queue_name }, 'Message redriven from DLQ');
     return true;
   }
