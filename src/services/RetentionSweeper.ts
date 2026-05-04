@@ -16,7 +16,7 @@ export class RetentionSweeper {
 
   start(): void {
     if (this.intervalId) {
-      logger.warn('Retention sweeper already running');
+      logger.warn({ intervalSeconds: this.sweepIntervalMs / 1000 }, 'Retention sweeper already running');
       return;
     }
 
