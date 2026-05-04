@@ -32,7 +32,7 @@ describe('QueueInstance', () => {
       leaseBatch: async (_workerId: string, options: any) => {
         const batch = leasableItems.splice(0, options.maxMessages);
         return batch.map((item: any) => ({
-          envelope: { body: item.body },
+          envelope: { body: item },
           attemptCount: item.attemptCount ?? 0,
           leaseId: `lease-${Math.random().toString(36).slice(2)}`,
         }));
@@ -40,6 +40,8 @@ describe('QueueInstance', () => {
       ackBatch: async () => {},
       nackBatch: async () => {},
       completeBatch: async () => {},
+      pendingCount: () => 0,
+      inflightCount: () => 0,
     };
 
     queueInstance = new QueueInstance(defaultConfig, mockBatchedQueue);
@@ -98,16 +100,13 @@ describe('QueueInstance', () => {
   describe('receiveMessage', () => {
     it('should receive message with visibility timeout', async () => {
       leasableItems.push({
-        body: {
-          message_id: 'msg-1',
-          body: 'test body',
-          attributes: {},
-          system_attributes: {},
-          md5_of_body: 'd41d8cd98f00b204e9800998ecf8427e',
-          sent_timestamp: new Date().toISOString(),
-          approximate_receive_count: 0,
-        },
-        attemptCount: 0,
+        message_id: 'msg-1',
+        body: 'test body',
+        attributes: {},
+        system_attributes: {},
+        md5_of_body: 'd41d8cd98f00b204e9800998ecf8427e',
+        sent_timestamp: new Date().toISOString(),
+        approximate_receive_count: 0,
       });
 
       const result = await queueInstance.receiveMessage({
@@ -131,16 +130,13 @@ describe('QueueInstance', () => {
     it('should respect max_number_of_messages', async () => {
       for (let i = 0; i < 5; i++) {
         leasableItems.push({
-          body: {
-            message_id: `msg-${i}`,
-            body: `body-${i}`,
-            attributes: {},
-            system_attributes: {},
-            md5_of_body: 'd41d8cd98f00b204e9800998ecf8427e',
-            sent_timestamp: new Date().toISOString(),
-            approximate_receive_count: 0,
-          },
-          attemptCount: 0,
+          message_id: `msg-${i}`,
+          body: `body-${i}`,
+          attributes: {},
+          system_attributes: {},
+          md5_of_body: 'd41d8cd98f00b204e9800998ecf8427e',
+          sent_timestamp: new Date().toISOString(),
+          approximate_receive_count: 0,
         });
       }
 
@@ -155,16 +151,13 @@ describe('QueueInstance', () => {
   describe('deleteMessage', () => {
     it('should delete message by receipt handle', async () => {
       leasableItems.push({
-        body: {
-          message_id: 'msg-1',
-          body: 'test',
-          attributes: {},
-          system_attributes: {},
-          md5_of_body: 'd41d8cd98f00b204e9800998ecf8427e',
-          sent_timestamp: new Date().toISOString(),
-          approximate_receive_count: 0,
-        },
-        attemptCount: 0,
+        message_id: 'msg-1',
+        body: 'test',
+        attributes: {},
+        system_attributes: {},
+        md5_of_body: 'd41d8cd98f00b204e9800998ecf8427e',
+        sent_timestamp: new Date().toISOString(),
+        approximate_receive_count: 0,
       });
 
       const receiveResult = await queueInstance.receiveMessage({
