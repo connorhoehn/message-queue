@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react';
 import QueueList from './components/QueueList';
 import QueueDetail from './components/QueueDetail';
 import QueueSettings from './components/QueueSettings';
+import SendMessageForm from './components/SendMessageForm';
 import DLQManager from './components/DLQManager';
 import ConsumerGroupMonitor from './components/ConsumerGroupMonitor';
 import MetricsDashboard from './components/MetricsDashboard';
@@ -142,6 +143,10 @@ function Breadcrumbs() {
       return [{ label: 'Dashboard', path: '/' }, { label: 'Messages' }];
     }
 
+    if (path === '/send-message') {
+      return [{ label: 'Dashboard', path: '/' }, { label: 'Send Message' }];
+    }
+
     if (path === '/settings') {
       return [{ label: 'Dashboard', path: '/' }, { label: 'Settings' }];
     }
@@ -184,6 +189,7 @@ function AppContent() {
         <ul>
           <li><Link to="/">Dashboard</Link></li>
           <li><Link to="/queues">Queues</Link></li>
+          <li><Link to="/send-message">Send Message</Link></li>
           <li><Link to="/dlq">DLQ</Link></li>
           <li><Link to="/consumers">Consumers</Link></li>
           <li><Link to="/metrics">Metrics</Link></li>
@@ -200,6 +206,7 @@ function AppContent() {
             <Route path="/queues/create" element={<CreateQueueForm />} />
             <Route path="/queues/:queueName" element={<QueueDetail />} />
             <Route path="/queues/:queueName/settings" element={<QueueSettings />} />
+            <Route path="/send-message" element={<SendMessageForm />} />
             <Route path="/dlq" element={<DLQManager />} />
             <Route path="/consumers" element={<ConsumerGroupMonitor />} />
             <Route path="/metrics" element={<MetricsDashboard />} />
