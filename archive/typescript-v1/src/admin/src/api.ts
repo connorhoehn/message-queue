@@ -101,3 +101,19 @@ export async function createQueue(config: {
   }
   return res.json() as Promise<{ queue_url: string; queue_arn: string }>;
 }
+
+export async function setQueueAttributes(
+  queueName: string,
+  attributes: Partial<QueueAttributes>
+): Promise<{ success: boolean }> {
+  const res = await fetch(`${API_BASE}/queues/${queueName}/attributes`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(attributes),
+  });
+  if (!res.ok) {
+    const error = await res.text();
+    throw new Error(`Failed to set queue attributes: ${error}`);
+  }
+  return res.json();
+}

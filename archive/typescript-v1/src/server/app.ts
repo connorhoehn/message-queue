@@ -3,14 +3,16 @@
 import express from 'express';
 import cors from 'cors';
 import pinoHttp from 'pino-http';
-import path from 'path';
-import { fileURLToPath } from 'url';
+import swaggerUi from 'swagger-ui-express';
 import logger from '../logger.js';
 import { loadConfig } from '../config.js';
 import { QueueService } from '../services/QueueService.js';
 import { createQueueRoutes } from '../api/routes.js';
 import { errorHandler } from '../api/errorHandler.js';
 import { metricsCollector } from '../api/metrics.js';
+import { QuotaEnforcer } from '../api/quotaMiddleware.js';
+import { AuthManager } from '../api/authMiddleware.js';
+import { swaggerSpec } from '../api/swagger.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,6 +20,24 @@ const __dirname = path.dirname(__filename);
 export function createApp(queueService: QueueService) {
   const app = express();
   const config = loadConfig();
+
+  // Initialize quota enforcer
+  const quotaEnforcer = new QuotaEnforcer({
+    enabled: config.quotaEnabled,
+    defaultLimits: {
+      produceMsgsPerSec: config.defaultSendRateLimit,
+      consumeMsgsPerSec: config.defaultReceiveRateLimit,
+    },
+  });
+
+  // Initialize auth manager
+  const authManager = new AuthManager({
+    enabled: config.authEnabled,
+  });
+
+  // Expose quota enforcer and auth manager for admin routes
+  app.locals.quotaEnforcer = quotaEnforcer;
+  app.locals.authManager = authManager;
 
   // Middleware
   app.use(
@@ -61,8 +81,16 @@ export function createApp(queueService: QueueService) {
     res.send(metricsCollector.toPrometheus());
   });
 
+  // Swagger documentation
+  app.use('/docs', swaggerUi.serve, swaggerUi.setup(swaggerSpec));
+
+  // OpenAPI spec JSON endpoint
+  app.get('/openapi.json', (_req, res) => {
+    res.json(swaggerSpec);
+  });
+
   // API routes
-  app.use('/api/v1', createQueueRoutes(queueService));
+  app.use('/api/v1', createQueueRoutes(queueService, quotaEnforcer, authManager));
 
   // Admin UI static files
   const adminDistPath = path.resolve(__dirname, '../../dist/admin');

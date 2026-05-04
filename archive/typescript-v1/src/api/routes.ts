@@ -2,6 +2,8 @@
 
 import { Router } from 'express';
 import type { QueueService } from '../services/QueueService.js';
+import type { QuotaEnforcer } from './quotaMiddleware.js';
+import type { AuthManager } from './authMiddleware.js';
 import {
   validateQueueName,
   validateMessageBody,
@@ -10,8 +12,9 @@ import {
   validateDelaySeconds,
   validateMaxMessages,
 } from './validation.js';
+import { metricsCollector } from './metrics.js';
 
-export function createQueueRoutes(queueService: QueueService) {
+export function createQueueRoutes(queueService: QueueService, quotaEnforcer: QuotaEnforcer, authManager: AuthManager) {
   const router = Router();
 
   // Create queue
@@ -33,7 +36,7 @@ export function createQueueRoutes(queueService: QueueService) {
   });
 
   // Delete queue
-  router.delete('/queues/:queueName', async (req, res, next) => {
+  router.delete('/queues/:queueName', authManager.requireAdminPermission(), async (req, res, next) => {
     try {
       const response = await queueService.deleteQueue({
         queue_name: req.params.queueName,
@@ -58,7 +61,7 @@ export function createQueueRoutes(queueService: QueueService) {
   });
 
   // Set queue attributes
-  router.patch('/queues/:queueName/attributes', async (req, res, next) => {
+  router.patch('/queues/:queueName/attributes', authManager.requireAdminPermission(), async (req, res, next) => {
     try {
       await queueService.setQueueAttributes(req.params.queueName, req.body);
       res.json({ success: true });
@@ -68,7 +71,7 @@ export function createQueueRoutes(queueService: QueueService) {
   });
 
   // Send message
-  router.post('/queues/:queueName/messages', async (req, res, next) => {
+  router.post('/queues/:queueName/messages', authManager.requireSendPermission(), quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
       validateMessageBody(req.body.message_body);
@@ -79,6 +82,7 @@ export function createQueueRoutes(queueService: QueueService) {
         queue_name: req.params.queueName,
         ...req.body,
       });
+      metricsCollector.incrementMessagesSent();
       res.status(201).json(response);
     } catch (err) {
       next(err);
@@ -86,7 +90,7 @@ export function createQueueRoutes(queueService: QueueService) {
   });
 
   // Send message batch
-  router.post('/queues/:queueName/messages/batch', async (req, res, next) => {
+  router.post('/queues/:queueName/messages/batch', authManager.requireSendPermission(), quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
       validateBatchSize(req.body.entries);
@@ -107,7 +111,7 @@ export function createQueueRoutes(queueService: QueueService) {
   });
 
   // Receive message
-  router.get('/queues/:queueName/messages', async (req, res, next) => {
+  router.get('/queues/:queueName/messages', authManager.requireReceivePermission(), quotaEnforcer.receiveQuotaCheck(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
 
@@ -170,7 +174,7 @@ export function createQueueRoutes(queueService: QueueService) {
   });
 
   // Purge queue
-  router.post('/queues/:queueName/purge', async (req, res, next) => {
+  router.post('/queues/:queueName/purge', authManager.requireAdminPermission(), async (req, res, next) => {
     try {
       const response = await queueService.purgeQueue({
         queue_name: req.params.queueName,
@@ -198,12 +202,14 @@ export function createQueueRoutes(queueService: QueueService) {
   // Consumer group: join
   router.post('/consumer-groups/:groupId/join', async (req, res, next) => {
     try {
-      const assignments = queueService.joinConsumerGroup(
+      await queueService.joinConsumerGroup(
         req.params.groupId,
         req.body.consumer_id,
         req.body.strategy
       );
-      res.json({ assignments });
+      // Return all assignments after join (triggers rebalance)
+      const groupInfo = queueService.getConsumerGroupInfo(req.params.groupId);
+      res.json({ assignments: groupInfo.assignments });
     } catch (err) {
       next(err);
     }
@@ -212,7 +218,7 @@ export function createQueueRoutes(queueService: QueueService) {
   // Consumer group: leave
   router.post('/consumer-groups/:groupId/leave', async (req, res, next) => {
     try {
-      queueService.leaveConsumerGroup(req.params.groupId, req.body.consumer_id);
+      await queueService.leaveConsumerGroup(req.params.groupId, req.body.consumer_id);
       res.json({ success: true });
     } catch (err) {
       next(err);
@@ -222,7 +228,7 @@ export function createQueueRoutes(queueService: QueueService) {
   // Consumer group: heartbeat
   router.post('/consumer-groups/:groupId/heartbeat', async (req, res, next) => {
     try {
-      const alive = queueService.heartbeatConsumerGroup(
+      const alive = await queueService.heartbeatConsumerGroup(
         req.params.groupId,
         req.body.consumer_id
       );
@@ -235,7 +241,7 @@ export function createQueueRoutes(queueService: QueueService) {
   // Consumer group: commit offset
   router.post('/consumer-groups/:groupId/offsets', async (req, res, next) => {
     try {
-      queueService.commitConsumerGroupOffset(
+      await queueService.commitConsumerGroupOffset(
         req.params.groupId,
         req.body.partition,
         req.body.offset
@@ -249,7 +255,7 @@ export function createQueueRoutes(queueService: QueueService) {
   // Consumer group: fetch offsets
   router.get('/consumer-groups/:groupId/offsets', async (req, res, next) => {
     try {
-      const offsets = queueService.fetchConsumerGroupOffsets(req.params.groupId);
+      const offsets = await queueService.fetchConsumerGroupOffsets(req.params.groupId);
       const offsetsObj = Object.fromEntries(offsets.entries());
       res.json({ offsets: offsetsObj });
     } catch (err) {
@@ -267,31 +273,75 @@ export function createQueueRoutes(queueService: QueueService) {
     }
   });
 
-  // Inspect queue
-  router.get('/queues/:queueName/inspect', async (req, res, next) => {
+  // Admin: Set client quota
+  router.put('/admin/quotas/:clientId', async (req, res, next) => {
     try {
-      const inspection = queueService.inspectQueue(req.params.queueName);
-      res.json(inspection);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Pause queue
-  router.post('/queues/:queueName/pause', async (req, res, next) => {
-    try {
-      queueService.pauseQueue(req.params.queueName);
+      await quotaEnforcer.setClientQuota(req.params.clientId, req.body);
       res.json({ success: true });
     } catch (err) {
       next(err);
     }
   });
 
-  // Resume queue
-  router.post('/queues/:queueName/resume', async (req, res, next) => {
+  // Admin: Clear client quota
+  router.delete('/admin/quotas/:clientId', async (req, res, next) => {
     try {
-      queueService.resumeQueue(req.params.queueName);
+      await quotaEnforcer.clearClientQuota(req.params.clientId);
       res.json({ success: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin: List all quotas
+  router.get('/admin/quotas', async (_req, res, next) => {
+    try {
+      const quotas = await quotaEnforcer.listQuotas();
+      res.json({ quotas });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin: Set queue ACL
+  router.put('/admin/acls/:queueName', async (req, res, next) => {
+    try {
+      authManager.setQueueACL(req.params.queueName, req.body);
+      res.json({ success: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin: Get queue ACL
+  router.get('/admin/acls/:queueName', async (req, res, next) => {
+    try {
+      const acl = authManager.getQueueACL(req.params.queueName);
+      if (!acl) {
+        res.status(404).json({ error: 'ACL not found' });
+        return;
+      }
+      res.json({ acl });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin: Clear queue ACL
+  router.delete('/admin/acls/:queueName', async (req, res, next) => {
+    try {
+      authManager.clearQueueACL(req.params.queueName);
+      res.json({ success: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin: List all ACLs
+  router.get('/admin/acls', async (_req, res, next) => {
+    try {
+      const acls = authManager.listACLs();
+      res.json({ acls });
     } catch (err) {
       next(err);
     }

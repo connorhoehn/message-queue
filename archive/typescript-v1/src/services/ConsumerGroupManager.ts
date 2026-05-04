@@ -1,13 +1,16 @@
 // Consumer group coordination
 
+import type {
+  ConsumerGroup,
+  JoinResult,
+  HeartbeatResult,
+} from 'distributed-core/dist/messaging/queue/ConsumerGroup.js';
+import { InMemoryConsumerGroup } from 'distributed-core/dist/messaging/queue/ConsumerGroup.js';
+import type { Assignor } from 'distributed-core/dist/messaging/queue/Assignor.js';
+import { RangeAssignor, RoundRobinAssignor } from 'distributed-core/dist/messaging/queue/Assignor.js';
+import { InMemoryOffsetStore } from 'distributed-core/dist/messaging/queue/OffsetStore.js';
+import { loadConfig } from '../config.js';
 import logger from '../logger.js';
-
-export interface Consumer {
-  consumer_id: string;
-  group_id: string;
-  joined_at: number;
-  last_heartbeat: number;
-}
 
 export interface PartitionAssignment {
   consumer_id: string;
@@ -17,180 +20,135 @@ export interface PartitionAssignment {
 export type AssignmentStrategy = 'range' | 'round-robin';
 
 export class ConsumerGroupManager {
-  private groups: Map<string, Map<string, Consumer>> = new Map(); // group_id -> consumer_id -> Consumer
-  private assignments: Map<string, PartitionAssignment[]> = new Map(); // group_id -> assignments
-  private offsets: Map<string, Map<number, number>> = new Map(); // group_id -> partition -> offset
+  // distributed-core ConsumerGroup instances keyed by groupId
+  private groups: Map<string, ConsumerGroup> = new Map();
+  // Shared offset store across all groups
+  private readonly offsetStore = new InMemoryOffsetStore();
   private readonly sessionTimeoutMs = 30000; // 30 seconds
-  private readonly heartbeatIntervalMs = 10000; // 10 seconds
 
-  joinGroup(
+  async joinGroup(
     groupId: string,
     consumerId: string,
     strategy: AssignmentStrategy = 'range'
-  ): PartitionAssignment[] {
+  ): Promise<PartitionAssignment[]> {
     let group = this.groups.get(groupId);
     if (!group) {
-      group = new Map();
+      group = this.createGroup(groupId, strategy);
       this.groups.set(groupId, group);
     }
 
-    const now = Date.now();
-    group.set(consumerId, {
-      consumer_id: consumerId,
-      group_id: groupId,
-      joined_at: now,
-      last_heartbeat: now,
-    });
+    const result: JoinResult = await group.join({ memberId: consumerId });
 
-    logger.info({ group_id: groupId, consumer_id: consumerId }, 'Consumer joined group');
+    logger.info(
+      { group_id: groupId, consumer_id: consumerId, partitions: result.partitions },
+      'Consumer joined group'
+    );
 
-    // Trigger rebalance
-    return this.rebalance(groupId, strategy);
+    // Convert distributed-core format to our API format
+    return [
+      {
+        consumer_id: consumerId,
+        partitions: result.partitions.map((p: string) => parseInt(p, 10)),
+      },
+    ];
   }
 
-  leaveGroup(groupId: string, consumerId: string): void {
+  private createGroup(groupId: string, strategy: AssignmentStrategy): ConsumerGroup {
+    const assignor: Assignor =
+      strategy === 'round-robin' ? new RoundRobinAssignor() : new RangeAssignor();
+
+    const config = loadConfig();
+    const partitions = Array.from({ length: config.consumerGroupPartitions }, (_, i) => String(i));
+
+    return new InMemoryConsumerGroup({
+      groupId,
+      assignor,
+      partitions,
+      sessionTimeoutMs: this.sessionTimeoutMs,
+      offsetStore: this.offsetStore,
+    });
+  }
+
+  async leaveGroup(groupId: string, consumerId: string): Promise<void> {
     const group = this.groups.get(groupId);
     if (!group) return;
 
-    group.delete(consumerId);
+    await group.leave(consumerId);
     logger.info({ group_id: groupId, consumer_id: consumerId }, 'Consumer left group');
 
-    if (group.size === 0) {
+    // Check if group is now empty and clean up
+    const membership = group.current();
+    if (membership.members.length === 0) {
+      await group.drop();
       this.groups.delete(groupId);
-      this.assignments.delete(groupId);
-    } else {
-      // Trigger rebalance
-      this.rebalance(groupId, 'range');
     }
   }
 
-  heartbeat(groupId: string, consumerId: string): boolean {
+  async heartbeat(groupId: string, consumerId: string): Promise<boolean> {
     const group = this.groups.get(groupId);
     if (!group) return false;
 
-    const consumer = group.get(consumerId);
-    if (!consumer) return false;
-
-    consumer.last_heartbeat = Date.now();
-    return true;
+    const result: HeartbeatResult = await group.heartbeat(consumerId);
+    return result.ok;
   }
 
-  private rebalance(groupId: string, strategy: AssignmentStrategy): PartitionAssignment[] {
-    const group = this.groups.get(groupId);
-    if (!group || group.size === 0) {
-      this.assignments.set(groupId, []);
-      return [];
-    }
-
-    const consumers = Array.from(group.keys()).sort();
-    const partitionCount = 10; // Fixed partition count for now
-    const assignments: PartitionAssignment[] = [];
-
-    if (strategy === 'range') {
-      const partitionsPerConsumer = Math.floor(partitionCount / consumers.length);
-      const remainder = partitionCount % consumers.length;
-
-      let partitionIndex = 0;
-      for (let i = 0; i < consumers.length; i++) {
-        const count = partitionsPerConsumer + (i < remainder ? 1 : 0);
-        const partitions: number[] = [];
-        for (let j = 0; j < count; j++) {
-          partitions.push(partitionIndex++);
-        }
-        assignments.push({
-          consumer_id: consumers[i],
-          partitions,
-        });
-      }
-    } else {
-      // Round-robin
-      const consumerPartitions: Map<string, number[]> = new Map();
-      for (const consumerId of consumers) {
-        consumerPartitions.set(consumerId, []);
-      }
-
-      for (let partition = 0; partition < partitionCount; partition++) {
-        const consumerIndex = partition % consumers.length;
-        const consumerId = consumers[consumerIndex];
-        consumerPartitions.get(consumerId)!.push(partition);
-      }
-
-      for (const [consumer_id, partitions] of consumerPartitions.entries()) {
-        assignments.push({ consumer_id, partitions });
-      }
-    }
-
-    this.assignments.set(groupId, assignments);
-
-    logger.info(
-      { group_id: groupId, strategy, assignments: assignments.length },
-      'Rebalance completed'
-    );
-
-    return assignments;
-  }
 
   getAssignment(groupId: string, consumerId: string): number[] {
-    const assignments = this.assignments.get(groupId);
-    if (!assignments) return [];
+    const group = this.groups.get(groupId);
+    if (!group) return [];
 
-    const assignment = assignments.find((a) => a.consumer_id === consumerId);
-    return assignment?.partitions ?? [];
+    const partitions = group.getAssignment(consumerId);
+    if (!partitions) return [];
+
+    return partitions.map((p: string) => parseInt(p, 10));
   }
 
-  commitOffset(groupId: string, partition: number, offset: number): void {
-    let groupOffsets = this.offsets.get(groupId);
-    if (!groupOffsets) {
-      groupOffsets = new Map();
-      this.offsets.set(groupId, groupOffsets);
-    }
-
-    groupOffsets.set(partition, offset);
-
+  async commitOffset(groupId: string, partition: number, offset: number): Promise<void> {
+    await this.offsetStore.commit(groupId, String(partition), offset);
     logger.debug({ group_id: groupId, partition, offset }, 'Offset committed');
   }
 
-  fetchOffset(groupId: string, partition: number): number {
-    const groupOffsets = this.offsets.get(groupId);
-    return groupOffsets?.get(partition) ?? 0;
+  async fetchOffset(groupId: string, partition: number): Promise<number> {
+    const committed = await this.offsetStore.fetch(groupId, String(partition));
+    return committed?.offset ?? 0;
   }
 
-  fetchOffsets(groupId: string): Map<number, number> {
-    return this.offsets.get(groupId) ?? new Map();
-  }
+  async fetchOffsets(groupId: string): Promise<Map<number, number>> {
+    const partitionIds = await this.offsetStore.listPartitionsForGroup(groupId);
+    const result = new Map<number, number>();
 
-  pruneExpiredConsumers(): void {
-    const now = Date.now();
-    for (const [groupId, group] of this.groups.entries()) {
-      const expiredConsumers: string[] = [];
-
-      for (const [consumerId, consumer] of group.entries()) {
-        if (now - consumer.last_heartbeat > this.sessionTimeoutMs) {
-          expiredConsumers.push(consumerId);
-        }
-      }
-
-      for (const consumerId of expiredConsumers) {
-        logger.warn({ group_id: groupId, consumer_id: consumerId }, 'Consumer expired');
-        this.leaveGroup(groupId, consumerId);
+    for (const partitionId of partitionIds) {
+      const committed = await this.offsetStore.fetch(groupId, partitionId);
+      if (committed) {
+        result.set(parseInt(partitionId, 10), committed.offset);
       }
     }
+
+    return result;
   }
+
+  // Expiration handled internally by InMemoryConsumerGroup's sessionTimeoutMs
+  // No manual pruning needed
 
   getGroupInfo(groupId: string): { consumers: string[]; assignments: PartitionAssignment[] } {
     const group = this.groups.get(groupId);
-    const assignments = this.assignments.get(groupId) ?? [];
+    if (!group) {
+      return { consumers: [], assignments: [] };
+    }
+
+    const membership = group.current();
+    const assignments: PartitionAssignment[] = membership.assignment.map(
+      ([memberId, partitions]: readonly [string, readonly string[]]) => ({
+        consumer_id: memberId,
+        partitions: partitions.map((p: string) => parseInt(p, 10)),
+      })
+    );
 
     return {
-      consumers: group ? Array.from(group.keys()) : [],
+      consumers: Array.from(membership.members),
       assignments,
     };
   }
 }
 
 export const consumerGroupManager = new ConsumerGroupManager();
-
-// Prune expired consumers every 10 seconds
-setInterval(() => {
-  consumerGroupManager.pruneExpiredConsumers();
-}, 10000);
