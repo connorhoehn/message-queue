@@ -6,21 +6,18 @@
 
 ## Mission
 
-Build a production-grade SQS-compatible message queue service in
-TypeScript/Node.js, backed by `distributed-core` for clustering,
-consensus, and queue primitives. Includes an HTTP REST API, React
-admin dashboard, CLI tools, and comprehensive observability.
+Build a production-grade SQS-compatible message queue library in Rust,
+integrated with `distributed-core` for multi-node coordination. Phase 1
+focuses on core library with queue semantics (send, receive, delete,
+visibility timeout, DLQ, FIFO). HTTP server and React admin UI in Phase 2.
 
 ## Scope
 
 **This project IS:**
-- A standalone Node.js service wrapping `distributed-core` queue primitives
-  (BatchedQueue, ConsumerGroup, DLQ, Subscriber, etc.) into a full
-  SQS-compatible message queue product.
-- A TypeScript monorepo with: core service, HTTP API server, React admin
-  UI, CLI tools, and a comprehensive test suite.
-- A consumer of `distributed-core` via npm git pin
-  (`github:connorhoehn/distributed-core#v0.14.0`).
+- A Rust library implementing SQS-compatible message queue semantics.
+- Integrated with `distributed-core` for distributed state coordination
+  across multiple nodes.
+- Focused on correctness, performance, and distributed guarantees.
 
 **This project IS NOT:**
 - A fork or extension of distributed-core — use it as a dependency.
@@ -47,63 +44,76 @@ admin dashboard, CLI tools, and comprehensive observability.
 
 ## Tech stack
 
-- **Language**: TypeScript 5.x, strict mode
-- **Runtime**: Node.js ≥ 20
-- **Backend**: distributed-core v0.14+ (queue primitives, Raft, clustering)
-- **HTTP framework**: Express.js (lightweight, well-known)
-- **Admin UI**: React 18 + Vite (same stack as agent-hub dashboard)
-- **Testing**: Jest (matches distributed-core's test framework)
-- **Build**: TypeScript compiler, Vite for admin UI
-- **Linting**: ESLint + Prettier
+- **Language**: Rust (edition 2021)
+- **Distributed state**: distributed-core for multi-node coordination
+- **Testing**: cargo test, property-based tests with proptest
+- **Build**: Cargo
+- **Linting**: clippy, rustfmt
 
 ## Current phase
 
-**Phase 1: Service Foundation + HTTP API**
+**Phase 1: Foundation — Rust + Core Integration**
 
 ### Phase north-star
 
-A running Node.js service that exposes SQS-compatible HTTP endpoints
-(CreateQueue, SendMessage, ReceiveMessage, DeleteMessage, etc.) backed
-by distributed-core's queue primitives, with basic health checks and
-structured logging. Operator can create queues, send/receive messages,
-and inspect state via REST API.
+Rust-based message queue library with SQS-compliant semantics (send,
+receive, delete, visibility timeout, DLQ, FIFO) integrated with
+distributed-core for multi-node coordination. Core library stable; no
+UI or HTTP server yet.
 
 ### Exit criteria
 
-- `npm start` launches a working HTTP server on configurable port
-- Core SQS actions work: CreateQueue, DeleteQueue, SendMessage,
-  SendMessageBatch, ReceiveMessage, DeleteMessage, ChangeMessageVisibility
-- Consumer groups functional (join, heartbeat, leave)
-- DLQ routing works with configurable max receive count
-- FIFO queue support with message group IDs
-- Delay queues work (scheduled delivery)
-- Health check + readiness endpoints
-- Structured JSON logging via pino
-- Prometheus /metrics endpoint
-- Unit tests for all core service methods
-- Integration tests for HTTP API
-- Admin CLI for basic operations
+- Rust project configured (Cargo.toml, linting, test framework)
+- Core primitives: Queue, Message, VisibilityTimeout implemented
+- Integration with distributed-core for distributed state
+- Unit tests green (≥80% coverage on core paths)
+- No npm packaging, HTTP server, or React admin yet — Phase 2
 
-**Phase 2: React Admin Dashboard**
+Duration estimate: 15-25 self-driven tasks (~3-4k LOC for core library)
 
-Admin UI for queue management, message inspection, DLQ redrive,
-consumer group monitoring, and real-time metrics visualization.
+**Phase 2: HTTP Server + React Admin UI**
 
-**Phase 3: Advanced Features + Hardening**
+HTTP REST API wrapping core library, React dashboard for queue
+management, message inspection, DLQ redrive, consumer group monitoring.
 
-Multi-node clustering, cross-DC replication, quota management,
-message replay, comprehensive E2E tests, performance benchmarks.
+**Phase 3: SQS Protocol Layer**
 
-## Self-driven backlog
+Full AWS SQS API compatibility, boto3 client support, advanced
+features (message replay, quota management, cross-DC replication).
 
-See hub tasks (owner_agent=message-queue). The backlog is filed
-as ~100 hub tasks spanning Phases 1-3, prioritized P1 through P3.
+## Self-driven backlog (Ranked)
+
+### P1 — Critical path
+
+1. **Bootstrap Rust project structure** (~40 LOC)
+   Pick this if: No Cargo.toml exists.
+   Deliverable: Cargo.toml, clippy, cargo test, Rust .gitignore.
+
+2. **Define core message types + in-memory queue stub** (~120 LOC)
+   Pick this if: No src/queue.rs or src/message.rs exists.
+   Deliverable: Queue, Message, MessageId types; in-memory send/receive/delete; unit tests.
+
+3. **Integrate distributed-core for cross-node state** (~180 LOC, split if needed)
+   Pick this if: Queue is in-memory only; no distributed-core dep.
+   Deliverable: Depend on distributed-core; use state-sync for queue metadata; multi-node tests.
+
+### P2 — Core semantics
+
+4. **Implement visibility timeout** (~100 LOC)
+5. **Implement dead-letter queue (DLQ)** (~90 LOC)
+6. **Implement FIFO ordering** (~140 LOC)
+
+### P3 — Operator visibility
+
+7. **Add structured logging (tracing crate)** (~60 LOC)
+8. **Add metrics (prometheus)** (~80 LOC)
+9. **Property-based tests for queue invariants** (~120 LOC)
+10. **Benchmarks for send/receive throughput** (~70 LOC)
 
 ## User-facing framing
 
-- **End-user**: developers using the queue API to send/receive messages.
-- **Operator**: person managing the queue service, monitoring health,
-  inspecting DLQs, scaling consumer groups.
+- **End-user**: developers integrating the Rust queue library.
+- **Operator**: person managing deployed queue services (Phase 2+).
 
 Frame `User impact:` summaries in the right persona for the change.
 
