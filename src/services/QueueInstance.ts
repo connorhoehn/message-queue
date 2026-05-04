@@ -663,7 +663,7 @@ export class QueueInstance {
     const inflightCount = batchedQueue.inflightCount?.() ?? 0;
     const delayedCount = this.getDelayedQueueDepth();
     const dlqDepth = this.getDLQDepth();
-    const maxInflight = this.config.max_inflight_messages;
+    const maxInflight = this.config.max_inflight_messages ?? 0;
     const inflightSaturation =
       maxInflight > 0 ? ((inflightCount / maxInflight) * 100).toFixed(2) : '0';
 
