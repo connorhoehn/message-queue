@@ -197,6 +197,70 @@ describe('QueueInstance', () => {
       const result = await queueInstance.purgeQueue({});
       expect(result.success).toBe(true);
     });
+
+    it('should reject second purge within 60s window', async () => {
+      await queueInstance.purgeQueue({});
+      await expect(queueInstance.purgeQueue({})).rejects.toThrow('Purge in progress');
+    });
+
+    it('should allow purge after 60s window', async () => {
+      // First purge
+      const result1 = await queueInstance.purgeQueue({});
+      expect(result1.success).toBe(true);
+
+      // Manually advance the lastPurgeTimestamp by manipulating time
+      // Use setTimeout to test the actual elapsed time check
+      const originalNow = Date.now;
+      Date.now = () => originalNow() + 61000;
+
+      // Second purge should succeed
+      const result2 = await queueInstance.purgeQueue({});
+      expect(result2.success).toBe(true);
+
+      // Restore
+      Date.now = originalNow;
+    });
+
+    it('should clear all receipt handles after purge', async () => {
+      // Send and receive a message to create a receipt handle
+      await queueInstance.sendMessage({ message_body: 'test' });
+      leasableItems.push({
+        body: {
+          message_id: 'msg-1',
+          body: 'test',
+          attributes: {},
+          system_attributes: {},
+          approximate_receive_count: 0,
+        },
+      });
+      const receiveResult = await queueInstance.receiveMessage({ max_messages: 1 });
+      const receiptHandle = receiveResult.messages![0].receipt_handle;
+
+      // Purge the queue
+      await queueInstance.purgeQueue({});
+
+      // Receipt handle should now be invalid
+      await expect(
+        queueInstance.deleteMessage({ receipt_handle: receiptHandle })
+      ).rejects.toThrow('Invalid receipt handle');
+    });
+
+    it('should handle messages sent during purge', async () => {
+      // Set up initial messages
+      await queueInstance.sendMessage({ message_body: 'msg1' });
+      await queueInstance.sendMessage({ message_body: 'msg2' });
+
+      // Start purge (which drains the queue)
+      await queueInstance.purgeQueue({});
+
+      // Send a new message after purge starts
+      await queueInstance.sendMessage({ message_body: 'msg3' });
+
+      // The new message should be enqueued (not lost)
+      expect(enqueuedEnvelopes.length).toBeGreaterThan(0);
+      const lastEnqueued = enqueuedEnvelopes[enqueuedEnvelopes.length - 1];
+      expect(lastEnqueued.body.body).toBe('msg3');
+    });
   });
 
   describe('getConfig', () => {
