@@ -1,0 +1,174 @@
+# Prometheus alerting rules for message-queue
+# Deploy these rules to your Prometheus instance to monitor critical conditions
+
+groups:
+  - name: message-queue-cluster
+    interval: 30s
+    rules:
+      - alert: MQNoLeader
+        expr: mq_raft_is_leader == 0 and sum(mq_raft_is_leader) == 0
+        for: 30s
+        labels:
+          severity: critical
+          component: message-queue
+          category: cluster
+        annotations:
+          summary: "No Raft leader elected in message-queue cluster"
+          description: "The message-queue cluster has no elected Raft leader for more than 30 seconds. Cluster is unable to process writes."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/no-leader.md"
+          impact: "All write operations (send, delete, visibility changes) are failing. Queue is read-only."
+
+      - alert: MQPeerCountLow
+        expr: mq_cluster_peers < 2
+        for: 60s
+        labels:
+          severity: warning
+          component: message-queue
+          category: cluster
+        annotations:
+          summary: "Message-queue peer count below replication factor"
+          description: "Cluster has {{ $value }} peers, below the recommended replication factor of 3. Risk of data loss on node failure."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/peer-count-low.md"
+          impact: "Reduced fault tolerance. Single node failure may cause data loss."
+
+      - alert: MQDLQDepthHigh
+        expr: mq_dlq_depth > 100
+        for: 5m
+        labels:
+          severity: warning
+          component: message-queue
+          category: operations
+        annotations:
+          summary: "Dead Letter Queue depth exceeds threshold"
+          description: "Queue {{ $labels.queue }} has {{ $value }} messages in its DLQ, indicating processing failures."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/dlq-depth-high.md"
+          impact: "Messages are repeatedly failing processing. Investigate consumer errors."
+
+      - alert: MQReplicationLagHigh
+        expr: mq_replication_lag_seconds > 30
+        for: 2m
+        labels:
+          severity: warning
+          component: message-queue
+          category: replication
+        annotations:
+          summary: "Cross-DC replication lag exceeds 30 seconds"
+          description: "Replication from {{ $labels.source_cluster }} to {{ $labels.target_cluster }} is lagging by {{ $value }}s."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/replication-lag.md"
+          impact: "Secondary datacenter may serve stale data. Cross-DC failover may lose recent messages."
+
+  - name: message-queue-api
+    interval: 30s
+    rules:
+      - alert: MQAPIErrorRateHigh
+        expr: rate(mq_api_errors_total[5m]) / rate(mq_api_requests_total[5m]) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+          component: message-queue
+          category: api
+        annotations:
+          summary: "Message-queue API error rate exceeds 5%"
+          description: "API endpoint {{ $labels.endpoint }} has {{ $value | humanizePercentage }} error rate over the last 5 minutes."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/api-error-rate.md"
+          impact: "Clients are experiencing widespread failures. Service degradation or outage in progress."
+
+      - alert: MQAPILatencyHigh
+        expr: histogram_quantile(0.99, rate(mq_api_request_duration_seconds_bucket[5m])) > 1.0
+        for: 5m
+        labels:
+          severity: warning
+          component: message-queue
+          category: performance
+        annotations:
+          summary: "Message-queue API p99 latency exceeds 1 second"
+          description: "Endpoint {{ $labels.endpoint }} p99 latency is {{ $value }}s, above 1s threshold."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/api-latency.md"
+          impact: "Slow API responses affecting client performance. May indicate overload or resource contention."
+
+  - name: message-queue-queues
+    interval: 30s
+    rules:
+      - alert: MQQueueDepthHigh
+        expr: mq_queue_depth > 10000
+        for: 5m
+        labels:
+          severity: warning
+          component: message-queue
+          category: operations
+        annotations:
+          summary: "Queue depth exceeds 10,000 messages"
+          description: "Queue {{ $labels.queue }} has {{ $value }} pending messages, indicating consumer lag or insufficient capacity."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/queue-depth-high.md"
+          impact: "Messages may exceed retention period and be lost. Scale consumers or investigate slow processing."
+
+      - alert: MQOldestMessageAgeHigh
+        expr: mq_queue_oldest_message_age_seconds > 3600
+        for: 10m
+        labels:
+          severity: warning
+          component: message-queue
+          category: operations
+        annotations:
+          summary: "Oldest message age exceeds 1 hour"
+          description: "Queue {{ $labels.queue }} oldest message is {{ $value | humanizeDuration }} old, indicating stuck consumers."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/oldest-message-age.md"
+          impact: "Messages are not being processed. Consumer may be stuck or crashed."
+
+      - alert: MQInflightMessagesHigh
+        expr: mq_messages_in_flight / mq_max_inflight_messages > 0.8
+        for: 5m
+        labels:
+          severity: warning
+          component: message-queue
+          category: capacity
+        annotations:
+          summary: "In-flight messages approaching capacity"
+          description: "Queue {{ $labels.queue }} has {{ $value | humanizePercentage }} of max in-flight messages. Throttling may occur."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/inflight-high.md"
+          impact: "Queue approaching in-flight limit. New receive requests may be rejected."
+
+  - name: message-queue-consumers
+    interval: 30s
+    rules:
+      - alert: MQConsumerGroupRebalancing
+        expr: rate(mq_consumer_group_rebalances_total[5m]) > 1
+        for: 5m
+        labels:
+          severity: warning
+          component: message-queue
+          category: consumers
+        annotations:
+          summary: "Consumer group rebalancing frequently"
+          description: "Consumer group {{ $labels.group }} is rebalancing {{ $value }} times per 5 minutes, indicating unstable consumers."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/consumer-rebalancing.md"
+          impact: "Frequent rebalances reduce throughput and may cause duplicate processing. Investigate consumer health."
+
+  - name: message-queue-persistence
+    interval: 60s
+    rules:
+      - alert: MQWALSizeHigh
+        expr: mq_wal_size_bytes > 10 * 1024 * 1024 * 1024  # 10 GB
+        for: 10m
+        labels:
+          severity: warning
+          component: message-queue
+          category: storage
+        annotations:
+          summary: "Write-ahead log size exceeds 10GB"
+          description: "WAL on {{ $labels.node_id }} is {{ $value | humanize1024 }}B, indicating slow snapshot creation or high write volume."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/wal-size-high.md"
+          impact: "High disk usage. Snapshots may be falling behind. Risk of disk full."
+
+      - alert: MQDiskUsageHigh
+        expr: (node_filesystem_size_bytes{mountpoint="/data"} - node_filesystem_avail_bytes{mountpoint="/data"}) / node_filesystem_size_bytes{mountpoint="/data"} > 0.85
+        for: 10m
+        labels:
+          severity: critical
+          component: message-queue
+          category: storage
+        annotations:
+          summary: "Data disk usage exceeds 85%"
+          description: "Node {{ $labels.instance }} data partition is {{ $value | humanizePercentage }} full."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/disk-usage-high.md"
+          impact: "Risk of disk full. May cause write failures and data loss. Expand volume or purge old data."

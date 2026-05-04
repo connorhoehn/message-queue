@@ -23,6 +23,7 @@ export interface QueueConfiguration {
   max_message_size_bytes: number;
   receive_wait_time_seconds: number;
   delay_seconds: number;
+  max_inflight_messages: number;
   redrive_policy?: RedrivePolicy;
   fifo_queue: boolean;
   content_based_deduplication: boolean;
@@ -91,6 +92,7 @@ export interface ChangeMessageVisibilityRequest {
 
 export interface ChangeMessageVisibilityResponse {
   success: boolean;
+  new_receipt_handle?: string;
 }
 
 export interface CreateQueueRequest {

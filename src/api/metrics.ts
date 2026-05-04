@@ -6,9 +6,12 @@ export interface Metrics {
   messagesDeleted: number;
   messagesInFlight: number;
   messagesSentToDlq: number;
+  messagesExpired: number;
   queuesCreated: number;
   queuesDeleted: number;
   consumerGroupRebalances: number;
+  delayedMessagesPromoted: number;
+  delayedSweeperErrors: number;
   apiRequests: Map<string, number>;
   apiErrors: Map<string, number>;
 }
@@ -20,9 +23,12 @@ export class MetricsCollector {
     messagesDeleted: 0,
     messagesInFlight: 0,
     messagesSentToDlq: 0,
+    messagesExpired: 0,
     queuesCreated: 0,
     queuesDeleted: 0,
     consumerGroupRebalances: 0,
+    delayedMessagesPromoted: 0,
+    delayedSweeperErrors: 0,
     apiRequests: new Map(),
     apiErrors: new Map(),
   };
@@ -47,6 +53,10 @@ export class MetricsCollector {
     this.metrics.messagesSentToDlq += count;
   }
 
+  incrementMessagesExpired(count = 1): void {
+    this.metrics.messagesExpired += count;
+  }
+
   incrementQueuesCreated(): void {
     this.metrics.queuesCreated++;
   }
@@ -57,6 +67,14 @@ export class MetricsCollector {
 
   incrementConsumerGroupRebalance(): void {
     this.metrics.consumerGroupRebalances++;
+  }
+
+  incrementDelayedMessagesPromoted(count = 1): void {
+    this.metrics.delayedMessagesPromoted += count;
+  }
+
+  incrementDelayedSweeperErrors(count = 1): void {
+    this.metrics.delayedSweeperErrors += count;
   }
 
   incrementApiRequest(endpoint: string): void {
@@ -99,6 +117,11 @@ export class MetricsCollector {
     lines.push(`messages_sent_to_dlq_total ${this.metrics.messagesSentToDlq}`);
     lines.push('');
 
+    lines.push('# HELP messages_expired_total Total number of messages expired by retention sweeper');
+    lines.push('# TYPE messages_expired_total counter');
+    lines.push(`messages_expired_total ${this.metrics.messagesExpired}`);
+    lines.push('');
+
     lines.push('# HELP queues_created_total Total number of queues created');
     lines.push('# TYPE queues_created_total counter');
     lines.push(`queues_created_total ${this.metrics.queuesCreated}`);
@@ -112,6 +135,16 @@ export class MetricsCollector {
     lines.push('# HELP consumer_group_rebalances_total Total number of consumer group rebalances');
     lines.push('# TYPE consumer_group_rebalances_total counter');
     lines.push(`consumer_group_rebalances_total ${this.metrics.consumerGroupRebalances}`);
+    lines.push('');
+
+    lines.push('# HELP delayed_messages_promoted_total Total number of delayed messages promoted to main queue');
+    lines.push('# TYPE delayed_messages_promoted_total counter');
+    lines.push(`delayed_messages_promoted_total ${this.metrics.delayedMessagesPromoted}`);
+    lines.push('');
+
+    lines.push('# HELP delayed_sweeper_errors_total Total number of delayed sweeper errors');
+    lines.push('# TYPE delayed_sweeper_errors_total counter');
+    lines.push(`delayed_sweeper_errors_total ${this.metrics.delayedSweeperErrors}`);
     lines.push('');
 
     lines.push('# HELP api_requests_total Total number of API requests by endpoint');

@@ -1,0 +1,92 @@
+Thank you for installing {{ .Chart.Name }} version {{ .Chart.Version }}!
+
+Your message queue cluster has been deployed in the {{ .Release.Namespace }} namespace.
+
+==============================================================================
+ACCESSING THE MESSAGE QUEUE
+==============================================================================
+
+1. Port-forward the HTTP API to your local machine:
+
+   kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "message-queue.fullname" . }} 3000:3000
+
+   The API will be available at: http://localhost:3000
+
+2. Access the Admin UI:
+
+   Open your browser to: http://localhost:3000/admin
+
+3. Verify cluster health:
+
+   curl http://localhost:3000/health
+
+   Expected response:
+   {
+     "status": "healthy",
+     "cluster": {
+       "role": "leader|follower",
+       "peers": 3,
+       "term": 1
+     }
+   }
+
+4. Check Raft cluster status:
+
+   curl http://localhost:3000/api/v1/cluster/status
+
+   This shows node roles, shard assignments, and peer connectivity.
+
+==============================================================================
+SMOKE TEST
+==============================================================================
+
+Run this quick test to verify your installation:
+
+# Create a test queue
+curl -X POST http://localhost:3000/api/v1/queues \
+  -H "Content-Type: application/json" \
+  -d '{"queue_name":"test-queue","configuration":{"fifo_queue":false}}'
+
+# Send a message
+curl -X POST http://localhost:3000/api/v1/queues/test-queue/messages \
+  -H "Content-Type: application/json" \
+  -d '{"message_body":"Hello from message-queue!"}'
+
+# Receive the message
+curl "http://localhost:3000/api/v1/queues/test-queue/messages?max_number_of_messages=1"
+
+# Delete the queue
+curl -X DELETE http://localhost:3000/api/v1/queues/test-queue
+
+==============================================================================
+MONITORING
+==============================================================================
+
+Prometheus metrics are available at:
+  http://localhost:3000/metrics
+
+Key metrics to watch:
+- messages_sent_total: Total messages sent
+- messages_received_total: Total messages received
+- messages_in_flight: Current in-flight count
+- mq_cluster_peers: Number of cluster peers
+- mq_raft_is_leader: Whether this node is the Raft leader
+
+{{- if .Values.monitoring.serviceMonitor.enabled }}
+
+A ServiceMonitor has been created for Prometheus Operator auto-discovery.
+{{- end }}
+
+==============================================================================
+NEXT STEPS
+==============================================================================
+
+- View the admin UI dashboard: http://localhost:3000/admin
+- Check queue metrics: http://localhost:3000/metrics
+- Read the API docs: http://localhost:3000/api-docs
+- Install the CLI: npm install -g @{{ .Values.image.repository }}/cli
+
+For more information, visit:
+  https://github.com/{{ .Values.image.repository }}/message-queue
+
+==============================================================================

@@ -258,6 +258,44 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     }
   });
 
+  // Inspect DLQ messages
+  router.get('/queues/:queueName/dlq/inspect', async (req, res, next) => {
+    try {
+      const maxMessages = parseInt(req.query.max_messages as string) || 10;
+      const messages = await queueService.inspectDLQ(req.params.queueName, maxMessages);
+      res.json({ messages });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Purge DLQ
+  router.post('/queues/:queueName/dlq/purge', authManager.requireAdminPermission(), async (req, res, next) => {
+    try {
+      const count = await queueService.purgeDLQ(req.params.queueName);
+      res.json({ purged_count: count });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Redrive single message from DLQ
+  router.post('/queues/:queueName/dlq/redrive/:messageId', async (req, res, next) => {
+    try {
+      const success = await queueService.redriveMessageById(
+        req.params.queueName,
+        req.params.messageId
+      );
+      if (success) {
+        res.json({ success: true, message_id: req.params.messageId });
+      } else {
+        res.status(404).json({ error: 'Message not found in DLQ' });
+      }
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Consumer group: join
   router.post('/consumer-groups/:groupId/join', async (req, res, next) => {
     try {
