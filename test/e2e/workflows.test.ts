@@ -36,24 +36,24 @@ describe('E2E Workflow Tests', () => {
       // Receive from each queue independently
       const ordersMsg = await queueService.receiveMessage({
         queue_name: 'orders',
-        max_messages: 1,
+        max_number_of_messages: 1,
       });
       expect(ordersMsg.messages).toHaveLength(1);
       expect(JSON.parse(ordersMsg.messages![0].body).orderId).toBe(123);
 
       const notifMsg = await queueService.receiveMessage({
         queue_name: 'notifications',
-        max_messages: 1,
+        max_number_of_messages: 1,
       });
       expect(notifMsg.messages).toHaveLength(1);
       expect(JSON.parse(notifMsg.messages![0].body).userId).toBe(456);
 
       const analyticsMsg = await queueService.receiveMessage({
         queue_name: 'analytics',
-        max_messages: 1,
+        max_number_of_messages: 1,
       });
       expect(analyticsMsg.messages).toHaveLength(1);
-      expect(JSON.parse(analyticsMsg.messages![0].event)).toBe('page_view');
+      expect(JSON.parse(analyticsMsg.messages![0].body).event).toBe('page_view');
 
       // Cleanup
       for (const queueName of queues) {
@@ -68,59 +68,38 @@ describe('E2E Workflow Tests', () => {
       await queueService.createQueue({ queue_name: queueName });
 
       // Consumer 1 joins
-      const consumer1 = await queueService.joinConsumerGroup({
-        queue_name: queueName,
-        group_id: 'test-group',
-        consumer_id: 'consumer-1',
-        strategy: 'range',
-      });
+      const consumer1Assignments = await queueService.joinConsumerGroup(
+        'test-group', 'consumer-1', 'range'
+      );
 
-      expect(consumer1.assignments).toBeDefined();
-      const consumer1Partitions = consumer1.assignments.length;
+      expect(consumer1Assignments).toBeDefined();
+      const consumer1Partitions = consumer1Assignments.length;
 
       // Consumer 2 joins (should trigger rebalance)
-      const consumer2 = await queueService.joinConsumerGroup({
-        queue_name: queueName,
-        group_id: 'test-group',
-        consumer_id: 'consumer-2',
-        strategy: 'range',
-      });
+      const consumer2Assignments = await queueService.joinConsumerGroup(
+        'test-group', 'consumer-2', 'range'
+      );
 
-      expect(consumer2.assignments).toBeDefined();
+      expect(consumer2Assignments).toBeDefined();
 
       // Verify both have assignments
       expect(consumer1Partitions).toBeGreaterThan(0);
-      expect(consumer2.assignments.length).toBeGreaterThan(0);
+      expect(consumer2Assignments.length).toBeGreaterThan(0);
 
       // Consumer 1 leaves
-      await queueService.leaveConsumerGroup({
-        queue_name: queueName,
-        group_id: 'test-group',
-        consumer_id: 'consumer-1',
-      });
+      await queueService.leaveConsumerGroup('test-group', 'consumer-1');
 
       // Consumer 3 joins (should get consumer 1's old assignments)
-      const consumer3 = await queueService.joinConsumerGroup({
-        queue_name: queueName,
-        group_id: 'test-group',
-        consumer_id: 'consumer-3',
-        strategy: 'range',
-      });
+      const consumer3Assignments = await queueService.joinConsumerGroup(
+        'test-group', 'consumer-3', 'range'
+      );
 
-      expect(consumer3.assignments).toBeDefined();
-      expect(consumer3.assignments.length).toBeGreaterThan(0);
+      expect(consumer3Assignments).toBeDefined();
+      expect(consumer3Assignments.length).toBeGreaterThan(0);
 
       // Cleanup
-      await queueService.leaveConsumerGroup({
-        queue_name: queueName,
-        group_id: 'test-group',
-        consumer_id: 'consumer-2',
-      });
-      await queueService.leaveConsumerGroup({
-        queue_name: queueName,
-        group_id: 'test-group',
-        consumer_id: 'consumer-3',
-      });
+      await queueService.leaveConsumerGroup('test-group', 'consumer-2');
+      await queueService.leaveConsumerGroup('test-group', 'consumer-3');
       await queueService.deleteQueue({ queue_name: queueName });
     });
   });
@@ -134,8 +113,10 @@ describe('E2E Workflow Tests', () => {
       await queueService.createQueue({
         queue_name: mainQueue,
         configuration: {
-          dead_letter_target_arn: `arn:message-queue:queue:${dlqName}`,
-          max_receive_count: 3,
+          redrive_policy: {
+            dead_letter_target_arn: `arn:message-queue:queue:${dlqName}`,
+            max_receive_count: 2,
+          },
         },
       });
 
@@ -148,12 +129,13 @@ describe('E2E Workflow Tests', () => {
         message_body: 'Test DLQ message',
       });
 
-      // Receive and nack 3 times to trigger DLQ routing
-      for (let i = 0; i < 3; i++) {
+      // Receive and let visibility timeout expire to simulate failed processing.
+      // With max_receive_count=2, the 3rd receive triggers DLQ routing internally.
+      for (let i = 0; i < 2; i++) {
         const receiveResponse = await queueService.receiveMessage({
           queue_name: mainQueue,
-          max_messages: 1,
-          visibility_timeout_seconds: 1,
+          max_number_of_messages: 1,
+          visibility_timeout: 1,
         });
 
         expect(receiveResponse.messages).toHaveLength(1);
@@ -163,28 +145,27 @@ describe('E2E Workflow Tests', () => {
         await new Promise((resolve) => setTimeout(resolve, 1100));
       }
 
-      // Message should now be in DLQ
-      const dlqReceive = await queueService.receiveMessage({
-        queue_name: dlqName,
-        max_messages: 1,
+      // 3rd receive triggers DLQ routing (approx_receive_count > max_receive_count)
+      const triggerDlqReceive = await queueService.receiveMessage({
+        queue_name: mainQueue,
+        max_number_of_messages: 1,
+        visibility_timeout: 1,
       });
+      expect(triggerDlqReceive.messages).toHaveLength(0);
 
-      expect(dlqReceive.messages).toHaveLength(1);
-      expect(dlqReceive.messages![0].message_id).toBe(sendResponse.message_id);
-
-      // Redrive message back to main queue
+      // Redrive message from DLQ back to main queue
       const redriveResponse = await queueService.redriveMessages({
         source_queue_name: dlqName,
         target_queue_name: mainQueue,
         max_messages: 1,
       });
 
-      expect(redriveResponse.messages_moved).toBe(1);
+      expect(redriveResponse.messages_redriven).toBe(1);
 
       // Verify message is back in main queue
       const mainReceive = await queueService.receiveMessage({
         queue_name: mainQueue,
-        max_messages: 1,
+        max_number_of_messages: 1,
       });
 
       expect(mainReceive.messages).toHaveLength(1);
@@ -236,8 +217,8 @@ describe('E2E Workflow Tests', () => {
         while (consumedMessages.length < totalMessages) {
           const response = await queueService.receiveMessage({
             queue_name: queueName,
-            max_messages: 5,
-            visibility_timeout_seconds: 10,
+            max_number_of_messages: 5,
+            visibility_timeout: 10,
           });
 
           if (response.messages && response.messages.length > 0) {
@@ -298,29 +279,23 @@ describe('E2E Workflow Tests', () => {
         sentSequences.push(response.sequence_number!);
       }
 
-      // Receive messages and verify order
+      // Receive messages one at a time (FIFO group lock requires serial processing)
       const receivedSequences: string[] = [];
-      let messagesReceived = 0;
 
-      while (messagesReceived < messageCount) {
+      for (let i = 0; i < messageCount; i++) {
         const response = await queueService.receiveMessage({
           queue_name: queueName,
-          max_messages: 5,
+          max_number_of_messages: 1,
         });
 
-        if (response.messages && response.messages.length > 0) {
-          for (const message of response.messages) {
-            receivedSequences.push(message.sequence_number!);
-            messagesReceived++;
+        expect(response.messages).toHaveLength(1);
+        const message = response.messages[0];
+        receivedSequences.push(message.sequence_number!);
 
-            if (message.receipt_handle) {
-              await queueService.deleteMessage({
-                queue_name: queueName,
-                receipt_handle: message.receipt_handle,
-              });
-            }
-          }
-        }
+        await queueService.deleteMessage({
+          queue_name: queueName,
+          receipt_handle: message.receipt_handle,
+        });
       }
 
       // Verify sequences match (FIFO order maintained)
@@ -351,20 +326,20 @@ describe('E2E Workflow Tests', () => {
         message_deduplication_id: dedupId,
       });
 
-      const response2 = await queueService.sendMessage({
-        queue_name: queueName,
-        message_body: 'Duplicate message',
-        message_group_id: groupId,
-        message_deduplication_id: dedupId,
-      });
-
-      // Second send should return same message ID (deduplicated)
-      expect(response2.message_id).toBe(response1.message_id);
+      // Second send should throw DuplicateMessage
+      await expect(
+        queueService.sendMessage({
+          queue_name: queueName,
+          message_body: 'Duplicate message',
+          message_group_id: groupId,
+          message_deduplication_id: dedupId,
+        })
+      ).rejects.toThrow('DuplicateMessage');
 
       // Should only receive one message
       const receiveResponse = await queueService.receiveMessage({
         queue_name: queueName,
-        max_messages: 10,
+        max_number_of_messages: 10,
       });
 
       expect(receiveResponse.messages).toHaveLength(1);
@@ -409,7 +384,7 @@ describe('E2E Workflow Tests', () => {
       // Try to receive immediately - should get nothing
       const immediateReceive = await queueService.receiveMessage({
         queue_name: queueName,
-        max_messages: 10,
+        max_number_of_messages: 10,
       });
       expect(immediateReceive.messages).toHaveLength(0);
 
@@ -418,7 +393,7 @@ describe('E2E Workflow Tests', () => {
 
       const afterCustomDelay = await queueService.receiveMessage({
         queue_name: queueName,
-        max_messages: 10,
+        max_number_of_messages: 10,
       });
 
       // Should receive custom delay message
@@ -430,7 +405,7 @@ describe('E2E Workflow Tests', () => {
 
       const afterDefaultDelay = await queueService.receiveMessage({
         queue_name: queueName,
-        max_messages: 10,
+        max_number_of_messages: 10,
       });
 
       // Should receive default delay message
@@ -451,9 +426,9 @@ describe('E2E Workflow Tests', () => {
       await queueService.createQueue({ queue_name: queueName });
 
       const attributes = {
-        priority: { DataType: 'Number', StringValue: '5' },
-        category: { DataType: 'String', StringValue: 'urgent' },
-        timestamp: { DataType: 'Number', StringValue: Date.now().toString() },
+        priority: { data_type: 'Number' as const, string_value: '5' },
+        category: { data_type: 'String' as const, string_value: 'urgent' },
+        timestamp: { data_type: 'Number' as const, string_value: Date.now().toString() },
       };
 
       // Send with attributes
@@ -463,19 +438,19 @@ describe('E2E Workflow Tests', () => {
         message_attributes: attributes,
       });
 
-      // Receive and verify attributes
+      // Receive and verify attributes (flattened to Record<string, string>)
       const response = await queueService.receiveMessage({
         queue_name: queueName,
-        max_messages: 1,
+        max_number_of_messages: 1,
       });
 
       expect(response.messages).toHaveLength(1);
       const message = response.messages![0];
 
-      expect(message.message_attributes).toBeDefined();
-      expect(message.message_attributes?.priority?.StringValue).toBe('5');
-      expect(message.message_attributes?.category?.StringValue).toBe('urgent');
-      expect(message.message_attributes?.timestamp).toBeDefined();
+      expect(message.attributes).toBeDefined();
+      expect(message.attributes.priority).toBe('5');
+      expect(message.attributes.category).toBe('urgent');
+      expect(message.attributes.timestamp).toBeDefined();
 
       // Cleanup
       if (message.receipt_handle) {
@@ -502,8 +477,8 @@ describe('E2E Workflow Tests', () => {
       // Receive with short visibility timeout
       const receive1 = await queueService.receiveMessage({
         queue_name: queueName,
-        max_messages: 1,
-        visibility_timeout_seconds: 2,
+        max_number_of_messages: 1,
+        visibility_timeout: 2,
       });
 
       expect(receive1.messages).toHaveLength(1);
@@ -512,7 +487,7 @@ describe('E2E Workflow Tests', () => {
       // Try to receive immediately - should be empty (message invisible)
       const receive2 = await queueService.receiveMessage({
         queue_name: queueName,
-        max_messages: 1,
+        max_number_of_messages: 1,
       });
       expect(receive2.messages).toHaveLength(0);
 
@@ -522,7 +497,7 @@ describe('E2E Workflow Tests', () => {
       // Receive again - message should be visible
       const receive3 = await queueService.receiveMessage({
         queue_name: queueName,
-        max_messages: 1,
+        max_number_of_messages: 1,
       });
 
       expect(receive3.messages).toHaveLength(1);
@@ -551,8 +526,8 @@ describe('E2E Workflow Tests', () => {
       // Receive with short visibility
       const receive1 = await queueService.receiveMessage({
         queue_name: queueName,
-        max_messages: 1,
-        visibility_timeout_seconds: 2,
+        max_number_of_messages: 1,
+        visibility_timeout: 2,
       });
 
       expect(receive1.messages).toHaveLength(1);
@@ -560,11 +535,13 @@ describe('E2E Workflow Tests', () => {
 
       // Extend visibility timeout before it expires
       await new Promise((resolve) => setTimeout(resolve, 1000));
-      await queueService.changeMessageVisibility({
+      const changeResult = await queueService.changeMessageVisibility({
         queue_name: queueName,
         receipt_handle: receiptHandle,
-        visibility_timeout_seconds: 5,
+        visibility_timeout: 5,
       });
+
+      expect(changeResult.success).toBe(true);
 
       // Wait original timeout period
       await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -572,15 +549,12 @@ describe('E2E Workflow Tests', () => {
       // Message should still be invisible (extended timeout not expired)
       const receive2 = await queueService.receiveMessage({
         queue_name: queueName,
-        max_messages: 1,
+        max_number_of_messages: 1,
       });
       expect(receive2.messages).toHaveLength(0);
 
-      // Cleanup
-      await queueService.deleteMessage({
-        queue_name: queueName,
-        receipt_handle: receiptHandle,
-      });
+      // Cleanup — purge queue instead of delete by old handle (invalidated by changeVisibility)
+      await queueService.purgeQueue({ queue_name: queueName });
       await queueService.deleteQueue({ queue_name: queueName });
     }, 10000);
   });

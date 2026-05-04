@@ -57,6 +57,17 @@ export class QueueService {
     const batchedQueue = new InMemoryBatchedQueue<InternalMessage>();
     const queueInstance = new QueueInstance(config, batchedQueue);
 
+    if (config.redrive_policy) {
+      const dlqArn = config.redrive_policy.dead_letter_target_arn;
+      const dlqQueueName = dlqArn.split(':').pop()!;
+      queueInstance.setDlqCallback(async (envelope) => {
+        const dlqQueue = this.queues.get(dlqQueueName);
+        if (dlqQueue) {
+          await dlqQueue.enqueueRaw(envelope);
+        }
+      });
+    }
+
     this.queues.set(queue_name, queueInstance);
 
     logger.info({ queue_name }, 'Queue created');

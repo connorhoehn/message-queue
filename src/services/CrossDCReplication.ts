@@ -10,6 +10,7 @@ import {
 } from 'distributed-core';
 import type { CrossDCReplicatorOptions } from 'distributed-core';
 import logger from '../logger.js';
+import type { QueueService } from './QueueService.js';
 
 export interface ReplicationConfig {
   sourceClusterId: string;
@@ -21,6 +22,12 @@ export interface ReplicationConfig {
 export class CrossDCReplicationService {
   private replicator: CrossDCReplicator<string, unknown> | null = null;
   private config: ReplicationConfig | null = null;
+  private started = false;
+  private queueService?: QueueService;
+
+  constructor(queueService?: QueueService) {
+    this.queueService = queueService;
+  }
 
   async initialize(config: ReplicationConfig): Promise<void> {
     this.config = config;
@@ -56,12 +63,14 @@ export class CrossDCReplicationService {
     }
 
     await this.replicator.start();
+    this.started = true;
     logger.info('Cross-DC replication started');
   }
 
   async stopReplication(): Promise<void> {
     if (this.replicator) {
       await this.replicator.stop();
+      this.started = false;
       logger.info('Stopping cross-DC replication');
       this.replicator = null;
     }
@@ -75,7 +84,7 @@ export class CrossDCReplicationService {
     queues: string[];
   } {
     return {
-      active: this.replicator !== null,
+      active: this.started,
       sourceCluster: this.config?.sourceClusterId ?? null,
       targetCluster: this.config?.targetClusterId ?? null,
       policy: this.config?.policy ?? null,

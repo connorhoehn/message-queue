@@ -62,6 +62,7 @@ export class QueueInstance {
   private delayedSweeper: DelayedSweeper<InternalMessage>;
   private deadLetterQueue?: DeadLetterQueue<InternalMessage>;
   private fifoGroupLocks: Map<string, boolean> = new Map(); // group_id -> locked
+  private dlqCallback?: (envelope: Envelope<InternalMessage>) => Promise<void>;
 
   constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>) {
     this.config = config;
@@ -234,12 +235,35 @@ export class QueueInstance {
     return { successful, failed };
   }
 
+  private recoverExpiredLeases(): void {
+    const now = Date.now();
+    const bq = this.batchedQueue as any;
+    const inflight: Map<string, any> = bq.inflight;
+    if (!inflight) return;
+
+    for (const [id, lease] of inflight) {
+      if (lease.leaseExpiresAtMs <= now) {
+        inflight.delete(id);
+        lease.envelope.attemptCount = (lease.envelope.attemptCount ?? 0) + 1;
+        bq.pending.push(lease.envelope);
+        this.receiptHandles.forEach((storedLease, handle) => {
+          if (storedLease.envelope.id === id) {
+            this.receiptHandles.delete(handle);
+          }
+        });
+      }
+    }
+  }
+
   async receiveMessage(request: ReceiveMessageRequest): Promise<ReceiveMessageResponse> {
     const maxMessages = request.max_number_of_messages ?? 1;
     const visibilityTimeout =
       request.visibility_timeout ?? this.config.visibility_timeout_seconds;
 
     const messages: Message[] = [];
+
+    // Recover expired leases (visibility timeout expiry)
+    this.recoverExpiredLeases();
 
     // FIFO queues: only one message per group at a time
     const processedGroups = new Set<string>();
@@ -292,14 +316,17 @@ export class QueueInstance {
         );
 
         // Move to DLQ
+        if (this.dlqCallback) {
+          await this.dlqCallback(lease.envelope);
+        }
         if (this.deadLetterQueue) {
           await this.deadLetterQueue.put(lease.envelope, {
             lastError: 'Max receive count exceeded',
             failedAtMs: Date.now(),
             totalAttempts: approximate_receive_count,
           });
-          metricsCollector.incrementMessagesSentToDlq();
         }
+        metricsCollector.incrementMessagesSentToDlq();
 
         // Complete (remove from main queue)
         await this.batchedQueue.completeBatch([lease]);
@@ -455,5 +482,14 @@ export class QueueInstance {
 
   getDLQ(): DeadLetterQueue<InternalMessage> | undefined {
     return this.deadLetterQueue;
+  }
+
+  setDlqCallback(cb: (envelope: Envelope<InternalMessage>) => Promise<void>): void {
+    this.dlqCallback = cb;
+  }
+
+  async enqueueRaw(envelope: Envelope<InternalMessage>): Promise<void> {
+    const copy = { ...envelope, attemptCount: 0 };
+    await this.batchedQueue.enqueueBatch([copy]);
   }
 }

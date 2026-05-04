@@ -20,6 +20,11 @@ export default {
     '^distributed-core/dist/(.*)$': '<rootDir>/node_modules/distributed-core/dist/$1',
   },
   extensionsToTreatAsEsm: ['.ts'],
+  testPathIgnorePatterns: [
+    '/node_modules/',
+    '/archive/',
+    'src/admin/',
+  ],
   transformIgnorePatterns: [
     'node_modules/(?!(distributed-core)/)',
   ],

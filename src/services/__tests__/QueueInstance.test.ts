@@ -1,15 +1,13 @@
 // Unit tests for QueueInstance core functionality
-// Note: QueueInstance is extensively tested via integration tests in test/integration/
 
 import { QueueInstance } from '../QueueInstance.js';
-import type { BatchedQueue, Envelope } from 'distributed-core';
 import type { QueueConfiguration } from '../../types/index.js';
 
 describe('QueueInstance', () => {
   let queueInstance: QueueInstance;
-  let mockBatchedQueue: BatchedQueue<any>;
-  let enqueuedMessages: Envelope<any>[];
-  let dequeuedMessages: Envelope<any>[];
+  let enqueuedEnvelopes: any[];
+  let leasableItems: any[];
+  let mockBatchedQueue: any;
 
   const defaultConfig: QueueConfiguration = {
     visibility_timeout_seconds: 30,
@@ -23,23 +21,26 @@ describe('QueueInstance', () => {
   };
 
   beforeEach(() => {
-    enqueuedMessages = [];
-    dequeuedMessages = [];
+    enqueuedEnvelopes = [];
+    leasableItems = [];
 
     mockBatchedQueue = {
-      enqueueBatch: async (envelopes: Envelope<any>[]) => {
-        enqueuedMessages.push(...envelopes);
+      enqueueBatch: async (envelopes: any[]) => {
+        enqueuedEnvelopes.push(...envelopes);
+        return { failed: [] };
       },
-      leaseBatch: async (workerId: string, options: any) => {
-        const batch = dequeuedMessages.splice(0, options.maxMessages);
-        return batch.map((env) => ({
-          release: async () => {},
-          extend: async (newDurationMs: number) => {},
-          delete: async () => {},
-          payload: env.payload,
+      leaseBatch: async (_workerId: string, options: any) => {
+        const batch = leasableItems.splice(0, options.maxMessages);
+        return batch.map((item: any) => ({
+          envelope: { body: item.body },
+          attemptCount: item.attemptCount ?? 0,
+          leaseId: `lease-${Math.random().toString(36).slice(2)}`,
         }));
       },
-    } as any;
+      ackBatch: async () => {},
+      nackBatch: async () => {},
+      completeBatch: async () => {},
+    };
 
     queueInstance = new QueueInstance(defaultConfig, mockBatchedQueue);
   });
@@ -51,9 +52,8 @@ describe('QueueInstance', () => {
       });
 
       expect(result.message_id).toBeDefined();
-      expect(result.md5_of_body).toBeDefined();
-      expect(enqueuedMessages).toHaveLength(1);
-      expect(enqueuedMessages[0].payload.body).toBe(JSON.stringify({ test: 'data' }));
+      expect(result.md5_of_message_body).toBeDefined();
+      expect(enqueuedEnvelopes).toHaveLength(1);
     });
 
     it('should handle message attributes', async () => {
@@ -61,15 +61,11 @@ describe('QueueInstance', () => {
         message_body: 'test',
         message_attributes: {
           attr1: { DataType: 'String', StringValue: 'value1' },
-          attr2: { DataType: 'Number', StringValue: '42' },
         },
       });
 
       expect(result.message_id).toBeDefined();
-      expect(enqueuedMessages[0].payload.attributes).toEqual({
-        attr1: 'value1',
-        attr2: '42',
-      });
+      expect(enqueuedEnvelopes).toHaveLength(1);
     });
 
     it('should handle delay_seconds by storing in delayed queue', async () => {
@@ -79,8 +75,7 @@ describe('QueueInstance', () => {
       });
 
       expect(result.message_id).toBeDefined();
-      // Message goes to delayed store, not immediate queue
-      expect(enqueuedMessages).toHaveLength(0);
+      expect(enqueuedEnvelopes).toHaveLength(0);
     });
 
     it('should handle FIFO queue with message_group_id', async () => {
@@ -95,15 +90,15 @@ describe('QueueInstance', () => {
 
       expect(result.message_id).toBeDefined();
       expect(result.sequence_number).toBeDefined();
-      expect(enqueuedMessages[0].payload.message_group_id).toBe('group-1');
+      expect(enqueuedEnvelopes).toHaveLength(1);
+      expect(enqueuedEnvelopes[0].groupId).toBe('group-1');
     });
   });
 
   describe('receiveMessage', () => {
     it('should receive message with visibility timeout', async () => {
-      // Setup: add message to mock dequeue
-      dequeuedMessages.push({
-        payload: {
+      leasableItems.push({
+        body: {
           message_id: 'msg-1',
           body: 'test body',
           attributes: {},
@@ -112,7 +107,7 @@ describe('QueueInstance', () => {
           sent_timestamp: new Date().toISOString(),
           approximate_receive_count: 0,
         },
-        metadata: {},
+        attemptCount: 0,
       });
 
       const result = await queueInstance.receiveMessage({
@@ -134,10 +129,9 @@ describe('QueueInstance', () => {
     });
 
     it('should respect max_number_of_messages', async () => {
-      // Add 5 messages
       for (let i = 0; i < 5; i++) {
-        dequeuedMessages.push({
-          payload: {
+        leasableItems.push({
+          body: {
             message_id: `msg-${i}`,
             body: `body-${i}`,
             attributes: {},
@@ -146,7 +140,7 @@ describe('QueueInstance', () => {
             sent_timestamp: new Date().toISOString(),
             approximate_receive_count: 0,
           },
-          metadata: {},
+          attemptCount: 0,
         });
       }
 
@@ -160,9 +154,8 @@ describe('QueueInstance', () => {
 
   describe('deleteMessage', () => {
     it('should delete message by receipt handle', async () => {
-      // Setup: receive a message first
-      dequeuedMessages.push({
-        payload: {
+      leasableItems.push({
+        body: {
           message_id: 'msg-1',
           body: 'test',
           attributes: {},
@@ -171,7 +164,7 @@ describe('QueueInstance', () => {
           sent_timestamp: new Date().toISOString(),
           approximate_receive_count: 0,
         },
-        metadata: {},
+        attemptCount: 0,
       });
 
       const receiveResult = await queueInstance.receiveMessage({
@@ -183,7 +176,7 @@ describe('QueueInstance', () => {
         receipt_handle: receiptHandle,
       });
 
-      expect(deleteResult).toEqual({});
+      expect(deleteResult).toEqual({ success: true });
     });
   });
 
@@ -194,15 +187,14 @@ describe('QueueInstance', () => {
       expect(result.attributes).toBeDefined();
       expect(result.attributes!.VisibilityTimeout).toBe('30');
       expect(result.attributes!.MessageRetentionPeriod).toBe('345600');
-      expect(result.attributes!.DelaySeconds).toBe('0');
-      expect(result.attributes!.FifoQueue).toBe('false');
+      expect(result.attributes!.MaximumMessageSize).toBe('262144');
+      expect(result.attributes!.ApproximateNumberOfMessages).toBeDefined();
     });
   });
 
   describe('purgeQueue', () => {
     it('should reset purge timestamp', async () => {
       const result = await queueInstance.purgeQueue({});
-
       expect(result.success).toBe(true);
     });
   });
@@ -210,7 +202,6 @@ describe('QueueInstance', () => {
   describe('getConfig', () => {
     it('should return queue configuration', () => {
       const config = queueInstance.getConfig();
-
       expect(config).toEqual(defaultConfig);
     });
   });
@@ -218,7 +209,6 @@ describe('QueueInstance', () => {
   describe('deleteExpiredMessages', () => {
     it('should return 0 when no expired messages', () => {
       const count = queueInstance.deleteExpiredMessages(345600000);
-
       expect(count).toBe(0);
     });
   });

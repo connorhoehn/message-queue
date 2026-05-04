@@ -25,14 +25,14 @@ describe('CrossDCReplicationService', () => {
       expect(status.targetCluster).toBe('us-east-1');
       expect(status.policy).toBe('async');
       expect(status.queues).toEqual(['queue-1', 'queue-2']);
-      expect(status.active).toBe(true);
+      expect(status.active).toBe(false);
     });
 
-    test('should initialize replicator instance', async () => {
+    test('should not be active until started', async () => {
       await service.initialize(mockConfig);
 
       const status = service.getReplicationStatus();
-      expect(status.active).toBe(true);
+      expect(status.active).toBe(false);
     });
   });
 
@@ -76,8 +76,9 @@ describe('CrossDCReplicationService', () => {
       expect(status.queues).toEqual([]);
     });
 
-    test('should return correct status after initialization', async () => {
+    test('should return correct status after initialization and start', async () => {
       await service.initialize(mockConfig);
+      await service.startReplication();
 
       const status = service.getReplicationStatus();
 
