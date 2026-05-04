@@ -15,18 +15,26 @@ import type { QueueService } from './QueueService.js';
 export interface ReplicationConfig {
   sourceClusterId: string;
   targetClusterId: string;
+  targetBaseUrl: string; // e.g., "https://us-west-cluster.example.com"
   policy: 'async' | 'semi-sync';
   replicationQueues: string[];
+  authToken?: string; // Optional bearer token for authentication
+  retryPolicy?: {
+    maxRetries: number;
+    initialBackoffMs: number;
+    maxBackoffMs: number;
+  };
 }
 
 export class CrossDCReplicationService {
   private replicator: CrossDCReplicator<string, unknown> | null = null;
   private config: ReplicationConfig | null = null;
   private started = false;
-  private queueService?: QueueService;
+  private applySuccessCount = 0;
+  private applyFailureCount = 0;
 
-  constructor(queueService?: QueueService) {
-    this.queueService = queueService;
+  constructor(_queueService?: QueueService) {
+    // QueueService may be needed for future enhancements (monitoring, feed setup)
   }
 
   async initialize(config: ReplicationConfig): Promise<void> {
@@ -39,10 +47,11 @@ export class CrossDCReplicationService {
       remoteClusterId: config.targetClusterId,
       sourceFeeds: [],
       cursorStore,
-      apply: async (_remote, _mutation) => {
-        // TODO: implement remote apply via HTTP/gRPC to target cluster
-        logger.debug('Cross-DC apply called (not yet wired to remote)');
+      apply: async (remoteClusterId, mutation) => {
+        await this.applyMutationToRemote(remoteClusterId, mutation);
       },
+      initialBackoffMs: config.retryPolicy?.initialBackoffMs ?? 100,
+      maxBackoffMs: config.retryPolicy?.maxBackoffMs ?? 10000,
     };
 
     this.replicator = new CrossDCReplicator(options);
@@ -52,9 +61,136 @@ export class CrossDCReplicationService {
         source: config.sourceClusterId,
         target: config.targetClusterId,
         policy: config.policy,
+        target_url: config.targetBaseUrl,
       },
       'Cross-DC replication initialized'
     );
+  }
+
+  /**
+   * Apply a mutation to the remote cluster via HTTP POST.
+   * Implements retry with exponential backoff for transient failures.
+   */
+  private async applyMutationToRemote(remoteClusterId: string, mutation: unknown): Promise<void> {
+    if (!this.config) {
+      throw new Error('Replication not configured');
+    }
+
+    const maxRetries = this.config.retryPolicy?.maxRetries ?? 3;
+    const initialBackoffMs = this.config.retryPolicy?.initialBackoffMs ?? 100;
+    const maxBackoffMs = this.config.retryPolicy?.maxBackoffMs ?? 10000;
+
+    let attempt = 0;
+    let backoffMs = initialBackoffMs;
+
+    while (attempt < maxRetries) {
+      try {
+        await this.postMutationToRemote(mutation);
+        this.applySuccessCount++;
+        logger.debug(
+          { remote_cluster: remoteClusterId, attempt: attempt + 1 },
+          'Mutation applied to remote cluster'
+        );
+        return;
+      } catch (error) {
+        attempt++;
+        this.applyFailureCount++;
+
+        const isRetryable = this.isRetryableError(error);
+        const isLastAttempt = attempt >= maxRetries;
+
+        logger.warn(
+          {
+            remote_cluster: remoteClusterId,
+            attempt,
+            max_retries: maxRetries,
+            retryable: isRetryable,
+            error: error instanceof Error ? error.message : 'Unknown',
+          },
+          'Failed to apply mutation to remote cluster'
+        );
+
+        if (!isRetryable || isLastAttempt) {
+          throw new Error(
+            `Failed to replicate mutation to ${remoteClusterId} after ${attempt} attempts: ${error instanceof Error ? error.message : 'Unknown'}`
+          );
+        }
+
+        // Exponential backoff with jitter
+        const jitter = Math.random() * backoffMs * 0.1;
+        await new Promise((resolve) => setTimeout(resolve, backoffMs + jitter));
+        backoffMs = Math.min(backoffMs * 2, maxBackoffMs);
+      }
+    }
+  }
+
+  /**
+   * POST mutation to remote cluster's /api/v1/replicate endpoint.
+   */
+  private async postMutationToRemote(mutation: unknown): Promise<void> {
+    if (!this.config) {
+      throw new Error('Replication not configured');
+    }
+
+    const url = `${this.config.targetBaseUrl}/api/v1/replicate`;
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Source-Cluster': this.config.sourceClusterId,
+    };
+
+    if (this.config.authToken) {
+      headers['Authorization'] = `Bearer ${this.config.authToken}`;
+    }
+
+    const response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        cluster_id: this.config.sourceClusterId,
+        mutation,
+        timestamp: Date.now(),
+      }),
+      signal: AbortSignal.timeout(5000), // 5s timeout
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text().catch(() => 'Unknown error');
+      throw new Error(`HTTP ${response.status}: ${errorText}`);
+    }
+
+    // Conflict resolution: last-write-wins based on timestamp
+    // The remote endpoint should compare timestamps and accept newer mutations
+    const result = (await response.json()) as { conflict?: boolean };
+    if (result.conflict) {
+      logger.info(
+        { mutation, result },
+        'Mutation conflict resolved via last-write-wins'
+      );
+    }
+  }
+
+  /**
+   * Determine if an error is retryable (transient network/server error).
+   */
+  private isRetryableError(error: unknown): boolean {
+    if (error instanceof Error) {
+      const message = error.message.toLowerCase();
+      // Network errors, timeouts, 5xx server errors are retryable
+      if (
+        message.includes('timeout') ||
+        message.includes('econnrefused') ||
+        message.includes('enotfound') ||
+        message.includes('fetch failed') ||
+        message.includes('http 5')
+      ) {
+        return true;
+      }
+      // 4xx client errors (except 429 rate limit) are not retryable
+      if (message.includes('http 4') && !message.includes('http 429')) {
+        return false;
+      }
+    }
+    return true; // Default to retryable for unknown errors
   }
 
   async startReplication(): Promise<void> {
@@ -80,15 +216,25 @@ export class CrossDCReplicationService {
     active: boolean;
     sourceCluster: string | null;
     targetCluster: string | null;
+    targetUrl: string | null;
     policy: string | null;
     queues: string[];
+    stats: {
+      successCount: number;
+      failureCount: number;
+    };
   } {
     return {
       active: this.started,
       sourceCluster: this.config?.sourceClusterId ?? null,
       targetCluster: this.config?.targetClusterId ?? null,
+      targetUrl: this.config?.targetBaseUrl ?? null,
       policy: this.config?.policy ?? null,
       queues: this.config?.replicationQueues ?? [],
+      stats: {
+        successCount: this.applySuccessCount,
+        failureCount: this.applyFailureCount,
+      },
     };
   }
 }
