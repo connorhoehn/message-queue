@@ -13,6 +13,7 @@ export interface Message {
   message_group_id?: string;
   message_deduplication_id?: string;
   sequence_number?: string;
+  priority?: number; // Priority level (1-10, higher = more urgent)
 }
 
 export interface QueueConfiguration {
@@ -28,6 +29,7 @@ export interface QueueConfiguration {
   deduplication_scope?: 'queue' | 'messageGroup';
   fifo_throughput_limit?: 'perQueue' | 'perMessageGroupId';
   message_schema?: object; // JSON Schema for message body validation
+  queue_type?: 'standard' | 'fifo' | 'priority'; // Queue type (defaults to 'standard')
 }
 
 export interface RedrivePolicy {
@@ -42,6 +44,7 @@ export interface SendMessageRequest {
   delay_seconds?: number;
   message_group_id?: string;
   message_deduplication_id?: string;
+  priority?: number; // Priority level (1-10, default 5, higher = more urgent)
 }
 
 export interface MessageAttributeValue {
