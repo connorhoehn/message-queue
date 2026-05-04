@@ -92,7 +92,7 @@ describe('3-node cluster formation and queue replication', () => {
     for (const node of nodes) {
       const members = node.cluster.clusterManager.getAliveMembers();
       expect(members.length).toBe(3);
-      const memberIds = members.map((m) => m.nodeId).sort();
+      const memberIds = members.map((m) => m.id).sort();
       expect(memberIds).toEqual(['test-node-0', 'test-node-1', 'test-node-2']);
     }
   });
