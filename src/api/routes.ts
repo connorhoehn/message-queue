@@ -10,6 +10,7 @@ import {
   validateDelaySeconds,
   validateMaxMessages,
 } from './validation.js';
+import { metricsCollector } from './metrics.js';
 
 export function createQueueRoutes(queueService: QueueService) {
   const router = Router();
@@ -79,6 +80,7 @@ export function createQueueRoutes(queueService: QueueService) {
         queue_name: req.params.queueName,
         ...req.body,
       });
+      metricsCollector.incrementMessagesSent();
       res.status(201).json(response);
     } catch (err) {
       next(err);

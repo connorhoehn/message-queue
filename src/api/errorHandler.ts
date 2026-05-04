@@ -5,12 +5,21 @@ import logger from '../logger.js';
 import { ValidationException } from './validation.js';
 
 export function errorHandler(
-  err: Error,
+  err: Error & { type?: string; status?: number },
   _req: Request,
   res: Response,
   _next: NextFunction
 ): void {
   logger.error({ err }, 'Request error');
+
+  // Handle Express body-parser errors
+  if (err.type === 'entity.too.large' || err.status === 413) {
+    res.status(400).json({
+      error_code: 'MessageTooLarge',
+      error_message: 'Request body exceeds maximum allowed size',
+    });
+    return;
+  }
 
   // Handle validation errors
   if (err instanceof ValidationException) {
