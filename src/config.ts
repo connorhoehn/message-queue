@@ -12,6 +12,7 @@ export interface AppConfig {
   quotaEnabled: boolean;
   defaultSendRateLimit?: number;
   defaultReceiveRateLimit?: number;
+  authEnabled: boolean;
 }
 
 function parseArray(value: string | undefined, defaultValue: string[]): string[] {
@@ -42,5 +43,6 @@ export function loadConfig(): AppConfig {
     defaultReceiveRateLimit: process.env.DEFAULT_RECEIVE_RATE_LIMIT
       ? parseNumber(process.env.DEFAULT_RECEIVE_RATE_LIMIT, 100)
       : undefined,
+    authEnabled: process.env.AUTH_ENABLED === 'true',
   };
 }

@@ -10,6 +10,7 @@ import { createQueueRoutes } from '../api/routes.js';
 import { errorHandler } from '../api/errorHandler.js';
 import { metricsCollector } from '../api/metrics.js';
 import { QuotaEnforcer } from '../api/quotaMiddleware.js';
+import { AuthManager } from '../api/authMiddleware.js';
 
 export function createApp(queueService: QueueService) {
   const app = express();
@@ -24,8 +25,14 @@ export function createApp(queueService: QueueService) {
     },
   });
 
-  // Expose quota enforcer for admin routes
+  // Initialize auth manager
+  const authManager = new AuthManager({
+    enabled: config.authEnabled,
+  });
+
+  // Expose quota enforcer and auth manager for admin routes
   app.locals.quotaEnforcer = quotaEnforcer;
+  app.locals.authManager = authManager;
 
   // Middleware
   app.use(
@@ -70,7 +77,7 @@ export function createApp(queueService: QueueService) {
   });
 
   // API routes
-  app.use('/api/v1', createQueueRoutes(queueService, quotaEnforcer));
+  app.use('/api/v1', createQueueRoutes(queueService, quotaEnforcer, authManager));
 
   // Error handler
   app.use(errorHandler);

@@ -3,6 +3,7 @@
 import { Router } from 'express';
 import type { QueueService } from '../services/QueueService.js';
 import type { QuotaEnforcer } from './quotaMiddleware.js';
+import type { AuthManager } from './authMiddleware.js';
 import {
   validateQueueName,
   validateMessageBody,
@@ -12,7 +13,7 @@ import {
   validateMaxMessages,
 } from './validation.js';
 
-export function createQueueRoutes(queueService: QueueService, quotaEnforcer: QuotaEnforcer) {
+export function createQueueRoutes(queueService: QueueService, quotaEnforcer: QuotaEnforcer, authManager: AuthManager) {
   const router = Router();
 
   // Create queue
@@ -34,7 +35,7 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
   });
 
   // Delete queue
-  router.delete('/queues/:queueName', async (req, res, next) => {
+  router.delete('/queues/:queueName', authManager.requireAdminPermission(), async (req, res, next) => {
     try {
       const response = await queueService.deleteQueue({
         queue_name: req.params.queueName,
@@ -59,7 +60,7 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
   });
 
   // Set queue attributes
-  router.patch('/queues/:queueName/attributes', async (req, res, next) => {
+  router.patch('/queues/:queueName/attributes', authManager.requireAdminPermission(), async (req, res, next) => {
     try {
       await queueService.setQueueAttributes(req.params.queueName, req.body);
       res.json({ success: true });
@@ -69,7 +70,7 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
   });
 
   // Send message
-  router.post('/queues/:queueName/messages', quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
+  router.post('/queues/:queueName/messages', authManager.requireSendPermission(), quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
       validateMessageBody(req.body.message_body);
@@ -87,7 +88,7 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
   });
 
   // Send message batch
-  router.post('/queues/:queueName/messages/batch', quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
+  router.post('/queues/:queueName/messages/batch', authManager.requireSendPermission(), quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
       validateBatchSize(req.body.entries);
@@ -108,7 +109,7 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
   });
 
   // Receive message
-  router.get('/queues/:queueName/messages', quotaEnforcer.receiveQuotaCheck(), async (req, res, next) => {
+  router.get('/queues/:queueName/messages', authManager.requireReceivePermission(), quotaEnforcer.receiveQuotaCheck(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
 
@@ -170,7 +171,7 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
   });
 
   // Purge queue
-  router.post('/queues/:queueName/purge', async (req, res, next) => {
+  router.post('/queues/:queueName/purge', authManager.requireAdminPermission(), async (req, res, next) => {
     try {
       const response = await queueService.purgeQueue({
         queue_name: req.params.queueName,
@@ -292,6 +293,50 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     try {
       const quotas = await quotaEnforcer.listQuotas();
       res.json({ quotas });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin: Set queue ACL
+  router.put('/admin/acls/:queueName', async (req, res, next) => {
+    try {
+      authManager.setQueueACL(req.params.queueName, req.body);
+      res.json({ success: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin: Get queue ACL
+  router.get('/admin/acls/:queueName', async (req, res, next) => {
+    try {
+      const acl = authManager.getQueueACL(req.params.queueName);
+      if (!acl) {
+        res.status(404).json({ error: 'ACL not found' });
+        return;
+      }
+      res.json({ acl });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin: Clear queue ACL
+  router.delete('/admin/acls/:queueName', async (req, res, next) => {
+    try {
+      authManager.clearQueueACL(req.params.queueName);
+      res.json({ success: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin: List all ACLs
+  router.get('/admin/acls', async (_req, res, next) => {
+    try {
+      const acls = authManager.listACLs();
+      res.json({ acls });
     } catch (err) {
       next(err);
     }
