@@ -1,6 +1,6 @@
 // QueueService — core orchestrator wrapping distributed-core primitives
 
-import { InMemoryBatchedQueue, type Cluster } from 'distributed-core';
+import { InMemoryBatchedQueue, type Cluster, type BatchedQueue } from 'distributed-core';
 import logger from '../logger.js';
 import { auditLog } from './AuditLog.js';
 import { SchemaValidator } from './SchemaValidator.js';
@@ -28,14 +28,17 @@ import type {
   RedriveMessageResponse,
 } from '../types/index.js';
 import { QueueInstance, type InternalMessage } from './QueueInstance.js';
+import { PriorityQueueInstance } from './PriorityQueueInstance.js';
 import {
   consumerGroupManager,
   type AssignmentStrategy,
   type PartitionAssignment,
 } from './ConsumerGroupManager.js';
 
+type AnyQueueInstance = QueueInstance | PriorityQueueInstance;
+
 export class QueueService {
-  private queues: Map<string, QueueInstance> = new Map();
+  private queues: Map<string, AnyQueueInstance> = new Map();
   private schemaValidator: SchemaValidator = new SchemaValidator();
   private cluster: Cluster | null = null;
 
@@ -73,11 +76,23 @@ export class QueueService {
       max_inflight_messages: 120000,
       fifo_queue: false,
       content_based_deduplication: false,
+      queue_type: 'standard',
       ...configuration,
     };
 
-    const batchedQueue = new InMemoryBatchedQueue<InternalMessage>();
-    const queueInstance = new QueueInstance(config, batchedQueue, this.schemaValidator);
+    let queueInstance: AnyQueueInstance;
+
+    if (config.queue_type === 'priority') {
+      // Create 10 batched queues for priority levels 1-10
+      const batchedQueues = new Map<number, BatchedQueue<InternalMessage>>();
+      for (let priority = 1; priority <= 10; priority++) {
+        batchedQueues.set(priority, new InMemoryBatchedQueue<InternalMessage>());
+      }
+      queueInstance = new PriorityQueueInstance(config, batchedQueues, this.schemaValidator);
+    } else {
+      const batchedQueue = new InMemoryBatchedQueue<InternalMessage>();
+      queueInstance = new QueueInstance(config, batchedQueue, this.schemaValidator);
+    }
 
     if (config.redrive_policy) {
       const dlqArn = config.redrive_policy.dead_letter_target_arn;

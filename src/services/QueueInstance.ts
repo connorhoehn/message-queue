@@ -52,6 +52,7 @@ export interface InternalMessage {
   message_group_id?: string;
   message_deduplication_id?: string;
   sequence_number?: string;
+  priority?: number; // Priority level (1-10, default 5)
 }
 
 interface ReceiptHandleEntry {
@@ -216,6 +217,7 @@ export class QueueInstance {
       delay_seconds,
       message_group_id,
       message_deduplication_id,
+      priority,
     } = request;
 
     // Validate message size
@@ -279,6 +281,7 @@ export class QueueInstance {
       approximate_receive_count: 0,
       message_group_id,
       message_deduplication_id: dedup_id,
+      priority,
     };
 
     if (this.config.fifo_queue) {
