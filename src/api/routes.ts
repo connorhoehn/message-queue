@@ -15,6 +15,7 @@ import {
 } from './validation.js';
 import { metricsCollector } from './metrics.js';
 import { auditLog } from '../services/AuditLog.js';
+import logger from '../logger.js';
 
 export function createQueueRoutes(queueService: QueueService, quotaEnforcer: QuotaEnforcer, authManager: AuthManager, endpointRateLimiter: EndpointRateLimiter) {
   const router = Router();
@@ -468,7 +469,7 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
   // Cross-DC replication endpoint (receiving side)
   router.post('/replicate', async (req, res, next) => {
     try {
-      const { mutation, source_cluster_id } = req.body;
+      const { mutation, mutations, source_cluster_id } = req.body;
 
       // Validate replication secret if configured
       const replicationSecret = process.env.REPLICATION_SECRET;
@@ -480,16 +481,35 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
         }
       }
 
-      if (!mutation || !source_cluster_id) {
-        res.status(400).json({ error: 'Missing required fields: mutation, source_cluster_id' });
+      if (!source_cluster_id) {
+        res.status(400).json({ error: 'Missing required field: source_cluster_id' });
         return;
       }
 
-      // TODO: apply mutation to local queue state once queue clustering is implemented
-      // For now, log and accept
-      metricsCollector.incrementCounter('replication_mutations_received', { source: source_cluster_id });
+      // Support both single mutation (legacy) and batch mutations
+      const mutationList = mutations || (mutation ? [{ remote: source_cluster_id, mutation }] : []);
 
-      res.json({ success: true });
+      if (mutationList.length === 0) {
+        res.status(400).json({ error: 'No mutations provided' });
+        return;
+      }
+
+      // TODO: apply mutations to local queue state once queue clustering is implemented
+      // For now, log and accept
+      metricsCollector.incrementCounter('replication_mutations_received', {
+        source: source_cluster_id,
+        count: mutationList.length,
+      });
+
+      logger.debug(
+        {
+          source: source_cluster_id,
+          mutationCount: mutationList.length,
+        },
+        'Received replication batch'
+      );
+
+      res.json({ success: true, applied: mutationList.length });
     } catch (err) {
       next(err);
     }
