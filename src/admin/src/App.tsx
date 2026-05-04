@@ -8,6 +8,8 @@ import DLQManager from './components/DLQManager';
 import ConsumerGroupMonitor from './components/ConsumerGroupMonitor';
 import MetricsDashboard from './components/MetricsDashboard';
 import CreateQueueForm from './components/CreateQueueForm';
+import ClusterTopology from './components/ClusterTopology';
+import ReplicationStatus from './components/ReplicationStatus';
 import './App.css';
 
 function Dashboard() {
@@ -139,6 +141,14 @@ function Breadcrumbs() {
       return [{ label: 'Dashboard', path: '/' }, { label: 'Metrics' }];
     }
 
+    if (path === '/cluster') {
+      return [{ label: 'Dashboard', path: '/' }, { label: 'Cluster Topology' }];
+    }
+
+    if (path === '/replication') {
+      return [{ label: 'Dashboard', path: '/' }, { label: 'Replication Status' }];
+    }
+
     if (path === '/messages') {
       return [{ label: 'Dashboard', path: '/' }, { label: 'Messages' }];
     }
@@ -193,6 +203,8 @@ function AppContent() {
           <li><Link to="/dlq">DLQ</Link></li>
           <li><Link to="/consumers">Consumers</Link></li>
           <li><Link to="/metrics">Metrics</Link></li>
+          <li><Link to="/cluster">Cluster</Link></li>
+          <li><Link to="/replication">Replication</Link></li>
           <li><Link to="/settings">Settings</Link></li>
         </ul>
       </nav>
@@ -210,6 +222,8 @@ function AppContent() {
             <Route path="/dlq" element={<DLQManager />} />
             <Route path="/consumers" element={<ConsumerGroupMonitor />} />
             <Route path="/metrics" element={<MetricsDashboard />} />
+            <Route path="/cluster" element={<ClusterTopology />} />
+            <Route path="/replication" element={<ReplicationStatus />} />
             <Route path="/messages" element={<Messages />} />
             <Route path="/settings" element={<Settings />} />
           </Routes>
