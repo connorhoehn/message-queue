@@ -178,6 +178,114 @@ describe('QueueInstance', () => {
 
       expect(deleteResult).toEqual({ success: true });
     });
+
+    it('should reject invalid receipt handle', async () => {
+      await expect(
+        queueInstance.deleteMessage({ receipt_handle: 'invalid-handle' })
+      ).rejects.toThrow('Invalid receipt handle');
+    });
+
+    it('should reject receipt handle after message already deleted', async () => {
+      leasableItems.push({
+        body: {
+          message_id: 'msg-1',
+          body: 'test',
+          attributes: {},
+          system_attributes: {},
+          md5_of_body: 'd41d8cd98f00b204e9800998ecf8427e',
+          sent_timestamp: new Date().toISOString(),
+          approximate_receive_count: 0,
+        },
+        attemptCount: 0,
+      });
+
+      const receiveResult = await queueInstance.receiveMessage({
+        max_number_of_messages: 1,
+      });
+      const receiptHandle = receiveResult.messages![0].receipt_handle;
+
+      // Delete once
+      await queueInstance.deleteMessage({ receipt_handle: receiptHandle });
+
+      // Attempt to delete again with same receipt handle
+      await expect(
+        queueInstance.deleteMessage({ receipt_handle: receiptHandle })
+      ).rejects.toThrow('Invalid receipt handle');
+    });
+  });
+
+  describe('changeMessageVisibility', () => {
+    it('should change visibility timeout for valid receipt handle', async () => {
+      leasableItems.push({
+        body: {
+          message_id: 'msg-1',
+          body: 'test',
+          attributes: {},
+          system_attributes: {},
+          md5_of_body: 'd41d8cd98f00b204e9800998ecf8427e',
+          sent_timestamp: new Date().toISOString(),
+          approximate_receive_count: 0,
+        },
+        attemptCount: 0,
+      });
+
+      const receiveResult = await queueInstance.receiveMessage({
+        max_number_of_messages: 1,
+      });
+      const receiptHandle = receiveResult.messages![0].receipt_handle;
+
+      const result = await queueInstance.changeMessageVisibility({
+        receipt_handle: receiptHandle,
+        visibility_timeout: 60,
+      });
+
+      expect(result.success).toBe(true);
+    });
+
+    it('should reject invalid receipt handle for visibility change', async () => {
+      await expect(
+        queueInstance.changeMessageVisibility({
+          receipt_handle: 'invalid-handle',
+          visibility_timeout: 60,
+        })
+      ).rejects.toThrow('Invalid receipt handle');
+    });
+
+    it('should handle concurrent visibility changes on same message', async () => {
+      leasableItems.push({
+        body: {
+          message_id: 'msg-1',
+          body: 'test',
+          attributes: {},
+          system_attributes: {},
+          md5_of_body: 'd41d8cd98f00b204e9800998ecf8427e',
+          sent_timestamp: new Date().toISOString(),
+          approximate_receive_count: 0,
+        },
+        attemptCount: 0,
+      });
+
+      const receiveResult = await queueInstance.receiveMessage({
+        max_number_of_messages: 1,
+      });
+      const receiptHandle = receiveResult.messages![0].receipt_handle;
+
+      // First visibility change
+      const result1 = await queueInstance.changeMessageVisibility({
+        receipt_handle: receiptHandle,
+        visibility_timeout: 60,
+      });
+      expect(result1.success).toBe(true);
+
+      // Second visibility change with original receipt handle should fail
+      // (receipt handle is invalidated after first change)
+      await expect(
+        queueInstance.changeMessageVisibility({
+          receipt_handle: receiptHandle,
+          visibility_timeout: 120,
+        })
+      ).rejects.toThrow('Invalid receipt handle');
+    });
   });
 
   describe('getQueueAttributes', () => {
