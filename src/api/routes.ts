@@ -197,7 +197,7 @@ export function createQueueRoutes(queueService: QueueService) {
   // Consumer group: join
   router.post('/consumer-groups/:groupId/join', async (req, res, next) => {
     try {
-      const assignments = queueService.joinConsumerGroup(
+      const assignments = await queueService.joinConsumerGroup(
         req.params.groupId,
         req.body.consumer_id,
         req.body.strategy
@@ -211,7 +211,7 @@ export function createQueueRoutes(queueService: QueueService) {
   // Consumer group: leave
   router.post('/consumer-groups/:groupId/leave', async (req, res, next) => {
     try {
-      queueService.leaveConsumerGroup(req.params.groupId, req.body.consumer_id);
+      await queueService.leaveConsumerGroup(req.params.groupId, req.body.consumer_id);
       res.json({ success: true });
     } catch (err) {
       next(err);
@@ -221,7 +221,7 @@ export function createQueueRoutes(queueService: QueueService) {
   // Consumer group: heartbeat
   router.post('/consumer-groups/:groupId/heartbeat', async (req, res, next) => {
     try {
-      const alive = queueService.heartbeatConsumerGroup(
+      const alive = await queueService.heartbeatConsumerGroup(
         req.params.groupId,
         req.body.consumer_id
       );
@@ -234,7 +234,7 @@ export function createQueueRoutes(queueService: QueueService) {
   // Consumer group: commit offset
   router.post('/consumer-groups/:groupId/offsets', async (req, res, next) => {
     try {
-      queueService.commitConsumerGroupOffset(
+      await queueService.commitConsumerGroupOffset(
         req.params.groupId,
         req.body.partition,
         req.body.offset
@@ -248,7 +248,7 @@ export function createQueueRoutes(queueService: QueueService) {
   // Consumer group: fetch offsets
   router.get('/consumer-groups/:groupId/offsets', async (req, res, next) => {
     try {
-      const offsets = queueService.fetchConsumerGroupOffsets(req.params.groupId);
+      const offsets = await queueService.fetchConsumerGroupOffsets(req.params.groupId);
       const offsetsObj = Object.fromEntries(offsets.entries());
       res.json({ offsets: offsetsObj });
     } catch (err) {

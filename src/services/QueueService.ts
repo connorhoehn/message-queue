@@ -246,36 +246,36 @@ export class QueueService {
   }
 
   // Consumer group operations
-  joinConsumerGroup(
+  async joinConsumerGroup(
     groupId: string,
     consumerId: string,
     strategy: AssignmentStrategy = 'range'
-  ): PartitionAssignment[] {
-    return consumerGroupManager.joinGroup(groupId, consumerId, strategy);
+  ): Promise<PartitionAssignment[]> {
+    return await consumerGroupManager.joinGroup(groupId, consumerId, strategy);
   }
 
-  leaveConsumerGroup(groupId: string, consumerId: string): void {
-    consumerGroupManager.leaveGroup(groupId, consumerId);
+  async leaveConsumerGroup(groupId: string, consumerId: string): Promise<void> {
+    await consumerGroupManager.leaveGroup(groupId, consumerId);
   }
 
-  heartbeatConsumerGroup(groupId: string, consumerId: string): boolean {
-    return consumerGroupManager.heartbeat(groupId, consumerId);
+  async heartbeatConsumerGroup(groupId: string, consumerId: string): Promise<boolean> {
+    return await consumerGroupManager.heartbeat(groupId, consumerId);
   }
 
   getConsumerGroupAssignment(groupId: string, consumerId: string): number[] {
     return consumerGroupManager.getAssignment(groupId, consumerId);
   }
 
-  commitConsumerGroupOffset(groupId: string, partition: number, offset: number): void {
-    consumerGroupManager.commitOffset(groupId, partition, offset);
+  async commitConsumerGroupOffset(groupId: string, partition: number, offset: number): Promise<void> {
+    await consumerGroupManager.commitOffset(groupId, partition, offset);
   }
 
-  fetchConsumerGroupOffset(groupId: string, partition: number): number {
-    return consumerGroupManager.fetchOffset(groupId, partition);
+  async fetchConsumerGroupOffset(groupId: string, partition: number): Promise<number> {
+    return await consumerGroupManager.fetchOffset(groupId, partition);
   }
 
-  fetchConsumerGroupOffsets(groupId: string): Map<number, number> {
-    return consumerGroupManager.fetchOffsets(groupId);
+  async fetchConsumerGroupOffsets(groupId: string): Promise<Map<number, number>> {
+    return await consumerGroupManager.fetchOffsets(groupId);
   }
 
   getConsumerGroupInfo(groupId: string): {
