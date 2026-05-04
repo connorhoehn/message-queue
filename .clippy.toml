@@ -1,0 +1,8 @@
+# Clippy configuration for message-queue
+
+# Warn on common mistakes
+cognitive-complexity-threshold = 15
+too-many-arguments-threshold = 7
+
+# Deny these lints (fail CI)
+disallowed-methods = []

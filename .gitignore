@@ -1,5 +1,14 @@
+# Rust
+/target
+Cargo.lock
+
+# TypeScript (archived)
 node_modules/
 dist/
 *.log
+
+# Environment
 .env
+
+# OS
 .DS_Store
