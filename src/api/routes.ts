@@ -2,6 +2,7 @@
 
 import { Router } from 'express';
 import type { QueueService } from '../services/QueueService.js';
+import type { QuotaEnforcer } from './quotaMiddleware.js';
 import {
   validateQueueName,
   validateMessageBody,
@@ -11,7 +12,7 @@ import {
   validateMaxMessages,
 } from './validation.js';
 
-export function createQueueRoutes(queueService: QueueService) {
+export function createQueueRoutes(queueService: QueueService, quotaEnforcer: QuotaEnforcer) {
   const router = Router();
 
   // Create queue
@@ -68,7 +69,7 @@ export function createQueueRoutes(queueService: QueueService) {
   });
 
   // Send message
-  router.post('/queues/:queueName/messages', async (req, res, next) => {
+  router.post('/queues/:queueName/messages', quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
       validateMessageBody(req.body.message_body);
@@ -86,7 +87,7 @@ export function createQueueRoutes(queueService: QueueService) {
   });
 
   // Send message batch
-  router.post('/queues/:queueName/messages/batch', async (req, res, next) => {
+  router.post('/queues/:queueName/messages/batch', quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
       validateBatchSize(req.body.entries);
@@ -107,7 +108,7 @@ export function createQueueRoutes(queueService: QueueService) {
   });
 
   // Receive message
-  router.get('/queues/:queueName/messages', async (req, res, next) => {
+  router.get('/queues/:queueName/messages', quotaEnforcer.receiveQuotaCheck(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
 
@@ -261,6 +262,36 @@ export function createQueueRoutes(queueService: QueueService) {
     try {
       const info = queueService.getConsumerGroupInfo(req.params.groupId);
       res.json(info);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin: Set client quota
+  router.put('/admin/quotas/:clientId', async (req, res, next) => {
+    try {
+      await quotaEnforcer.setClientQuota(req.params.clientId, req.body);
+      res.json({ success: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin: Clear client quota
+  router.delete('/admin/quotas/:clientId', async (req, res, next) => {
+    try {
+      await quotaEnforcer.clearClientQuota(req.params.clientId);
+      res.json({ success: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin: List all quotas
+  router.get('/admin/quotas', async (_req, res, next) => {
+    try {
+      const quotas = await quotaEnforcer.listQuotas();
+      res.json({ quotas });
     } catch (err) {
       next(err);
     }

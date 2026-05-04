@@ -9,6 +9,9 @@ export interface AppConfig {
   defaultVisibilityTimeout: number;
   defaultRetentionPeriod: number;
   metricsEnabled: boolean;
+  quotaEnabled: boolean;
+  defaultSendRateLimit?: number;
+  defaultReceiveRateLimit?: number;
 }
 
 function parseArray(value: string | undefined, defaultValue: string[]): string[] {
@@ -32,5 +35,12 @@ export function loadConfig(): AppConfig {
     defaultVisibilityTimeout: parseNumber(process.env.DEFAULT_VISIBILITY_TIMEOUT, 30),
     defaultRetentionPeriod: parseNumber(process.env.DEFAULT_RETENTION_PERIOD, 345600), // 4 days
     metricsEnabled: process.env.METRICS_ENABLED !== 'false',
+    quotaEnabled: process.env.QUOTA_ENABLED === 'true',
+    defaultSendRateLimit: process.env.DEFAULT_SEND_RATE_LIMIT
+      ? parseNumber(process.env.DEFAULT_SEND_RATE_LIMIT, 100)
+      : undefined,
+    defaultReceiveRateLimit: process.env.DEFAULT_RECEIVE_RATE_LIMIT
+      ? parseNumber(process.env.DEFAULT_RECEIVE_RATE_LIMIT, 100)
+      : undefined,
   };
 }

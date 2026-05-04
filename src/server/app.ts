@@ -9,10 +9,23 @@ import { QueueService } from '../services/QueueService.js';
 import { createQueueRoutes } from '../api/routes.js';
 import { errorHandler } from '../api/errorHandler.js';
 import { metricsCollector } from '../api/metrics.js';
+import { QuotaEnforcer } from '../api/quotaMiddleware.js';
 
 export function createApp(queueService: QueueService) {
   const app = express();
   const config = loadConfig();
+
+  // Initialize quota enforcer
+  const quotaEnforcer = new QuotaEnforcer({
+    enabled: config.quotaEnabled,
+    defaultLimits: {
+      produceMsgsPerSec: config.defaultSendRateLimit,
+      consumeMsgsPerSec: config.defaultReceiveRateLimit,
+    },
+  });
+
+  // Expose quota enforcer for admin routes
+  app.locals.quotaEnforcer = quotaEnforcer;
 
   // Middleware
   app.use(
@@ -57,7 +70,7 @@ export function createApp(queueService: QueueService) {
   });
 
   // API routes
-  app.use('/api/v1', createQueueRoutes(queueService));
+  app.use('/api/v1', createQueueRoutes(queueService, quotaEnforcer));
 
   // Error handler
   app.use(errorHandler);
