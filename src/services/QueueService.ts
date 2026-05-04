@@ -229,10 +229,21 @@ export class QueueService {
 
       const message = receiveResponse.messages[0];
 
+      // Convert attributes back to message_attributes format
+      const messageAttributes: Record<string, { string_value?: string; data_type: string }> = {};
+      if (message.attributes) {
+        for (const [key, value] of Object.entries(message.attributes)) {
+          messageAttributes[key] = {
+            string_value: value,
+            data_type: 'String',
+          };
+        }
+      }
+
       await targetQueue.sendMessage({
         queue_name: request.target_queue_name,
         message_body: message.body,
-        message_attributes: {},
+        message_attributes: messageAttributes,
         message_group_id: message.message_group_id,
       });
 
