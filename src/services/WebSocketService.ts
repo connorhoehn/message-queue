@@ -256,8 +256,8 @@ export class WebSocketService {
       // Receive messages (up to 10 at a time)
       const response = await this.queueService.receiveMessage({
         queue_name: queueName,
-        max_messages: 10,
-        visibility_timeout_seconds: 30,
+        max_number_of_messages: 10,
+        visibility_timeout: 30,
         wait_time_seconds: 0,
       });
 
@@ -293,7 +293,7 @@ export class WebSocketService {
         receipt_handle: message.receipt_handle,
         body: message.body,
         attributes: message.attributes,
-        message_attributes: message.message_attributes,
+        system_attributes: message.system_attributes,
         sent_timestamp: message.sent_timestamp,
       },
       acknowledgmentRequired: acknowledgmentEnabled,

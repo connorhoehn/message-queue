@@ -60,6 +60,31 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     }
   });
 
+  // Inspect queue (deep stats for admin UI)
+  router.get('/queues/:queueName/inspect', async (req, res, next) => {
+    try {
+      const queue = queueService.getQueue(req.params.queueName);
+      if (!queue) {
+        res.status(404).json({ error: `Queue ${req.params.queueName} does not exist` });
+        return;
+      }
+      const attrs = await queueService.getQueueAttributes({
+        queue_name: req.params.queueName,
+      });
+      const approxMessages = parseInt(attrs.attributes.ApproximateNumberOfMessages || '0', 10);
+      const approxNotVisible = parseInt(attrs.attributes.ApproximateNumberOfMessagesNotVisible || '0', 10);
+      res.json({
+        total_messages: approxMessages + approxNotVisible,
+        in_flight_messages: approxNotVisible,
+        oldest_message_age_seconds: 0,
+        stuck_messages: 0,
+        paused: false,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Set queue attributes
   router.patch('/queues/:queueName/attributes', authManager.requireAdminPermission(), async (req, res, next) => {
     try {

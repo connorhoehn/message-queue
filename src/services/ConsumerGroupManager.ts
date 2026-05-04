@@ -4,11 +4,14 @@ import type {
   ConsumerGroup,
   JoinResult,
   HeartbeatResult,
-} from 'distributed-core/dist/messaging/queue/ConsumerGroup.js';
-import { InMemoryConsumerGroup } from 'distributed-core/dist/messaging/queue/ConsumerGroup.js';
-import type { Assignor } from 'distributed-core/dist/messaging/queue/Assignor.js';
-import { RangeAssignor, RoundRobinAssignor } from 'distributed-core/dist/messaging/queue/Assignor.js';
-import { InMemoryOffsetStore } from 'distributed-core/dist/messaging/queue/OffsetStore.js';
+  Assignor,
+} from 'distributed-core/dist/messaging/queue/index';
+import {
+  InMemoryConsumerGroup,
+  RangeAssignor,
+  RoundRobinAssignor,
+  InMemoryOffsetStore,
+} from 'distributed-core/dist/messaging/queue/index';
 import { loadConfig } from '../config.js';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';

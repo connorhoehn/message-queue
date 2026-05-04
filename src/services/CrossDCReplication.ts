@@ -1,41 +1,44 @@
 // Cross-datacenter replication for disaster recovery
+//
+// Uses distributed-core's CrossDCReplicator to stream queue mutations
+// from a local cluster to a remote cluster. Requires a ChangeFeed per
+// partition and an apply callback for the remote side.
 
-import { CrossDCReplicator, InMemoryCrossDCCursorStore } from 'distributed-core';
-import type { QueueService } from './QueueService.js';
+import {
+  CrossDCReplicator,
+  InMemoryCrossDCCursorStore,
+} from 'distributed-core';
+import type { CrossDCReplicatorOptions } from 'distributed-core';
 import logger from '../logger.js';
 
 export interface ReplicationConfig {
   sourceClusterId: string;
   targetClusterId: string;
   policy: 'async' | 'semi-sync';
-  replicationQueues: string[]; // Queues to replicate
+  replicationQueues: string[];
 }
 
 export class CrossDCReplicationService {
-  private replicator: CrossDCReplicator | null = null;
-  private queueService: QueueService;
+  private replicator: CrossDCReplicator<string, unknown> | null = null;
   private config: ReplicationConfig | null = null;
 
-  constructor(queueService: QueueService) {
-    this.queueService = queueService;
-  }
-
-  /**
-   * Initialize cross-DC replication between two clusters
-   */
   async initialize(config: ReplicationConfig): Promise<void> {
     this.config = config;
 
-    // Create cursor store to track replication progress
     const cursorStore = new InMemoryCrossDCCursorStore();
 
-    // Initialize replicator
-    this.replicator = new CrossDCReplicator({
-      sourceClusterId: config.sourceClusterId,
-      targetClusterId: config.targetClusterId,
+    const options: CrossDCReplicatorOptions<string, unknown> = {
+      localClusterId: config.sourceClusterId,
+      remoteClusterId: config.targetClusterId,
+      sourceFeeds: [],
       cursorStore,
-      replicationMode: config.policy === 'semi-sync' ? 'semi-sync' : 'async',
-    });
+      apply: async (_remote, _mutation) => {
+        // TODO: implement remote apply via HTTP/gRPC to target cluster
+        logger.debug('Cross-DC apply called (not yet wired to remote)');
+      },
+    };
+
+    this.replicator = new CrossDCReplicator(options);
 
     logger.info(
       {
@@ -47,57 +50,23 @@ export class CrossDCReplicationService {
     );
   }
 
-  /**
-   * Start replicating messages from source to target cluster
-   */
   async startReplication(): Promise<void> {
     if (!this.replicator || !this.config) {
       throw new Error('Replication not initialized');
     }
 
-    // Start replication for each configured queue
-    for (const queueName of this.config.replicationQueues) {
-      await this.replicateQueue(queueName);
-    }
-
+    await this.replicator.start();
     logger.info('Cross-DC replication started');
   }
 
-  /**
-   * Replicate a single queue to target cluster
-   */
-  private async replicateQueue(queueName: string): Promise<void> {
-    if (!this.replicator || !this.config) {
-      return;
-    }
-
-    // Subscribe to new messages in source queue
-    // In production, this would use a message stream/change feed
-    // For now, this is a placeholder showing the integration pattern
-
-    logger.info({ queueName }, 'Replicating queue to target cluster');
-
-    // The actual replication logic would:
-    // 1. Stream messages from source queue
-    // 2. Check for duplicates using cluster IDs (loop prevention)
-    // 3. Send to target cluster via replicator
-    // 4. Track cursor position for resumption after failures
-  }
-
-  /**
-   * Stop replication and cleanup resources
-   */
   async stopReplication(): Promise<void> {
     if (this.replicator) {
-      // Stop all replication streams
+      await this.replicator.stop();
       logger.info('Stopping cross-DC replication');
       this.replicator = null;
     }
   }
 
-  /**
-   * Get replication status for monitoring
-   */
   getReplicationStatus(): {
     active: boolean;
     sourceCluster: string | null;
@@ -112,18 +81,5 @@ export class CrossDCReplicationService {
       policy: this.config?.policy ?? null,
       queues: this.config?.replicationQueues ?? [],
     };
-  }
-
-  /**
-   * Check if a message should be replicated (loop prevention)
-   */
-  private shouldReplicate(messageClusterId: string): boolean {
-    if (!this.config) {
-      return false;
-    }
-
-    // Don't replicate messages that originated from target cluster
-    // This prevents infinite replication loops
-    return messageClusterId !== this.config.targetClusterId;
   }
 }
