@@ -13,6 +13,7 @@ import {
   validateMaxMessages,
 } from './validation.js';
 import { metricsCollector } from './metrics.js';
+import { auditLog } from '../services/AuditLog.js';
 
 export function createQueueRoutes(queueService: QueueService, quotaEnforcer: QuotaEnforcer, authManager: AuthManager) {
   const router = Router();
@@ -366,6 +367,26 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     try {
       const acls = authManager.listACLs();
       res.json({ acls });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Admin: Get audit log
+  router.get('/admin/audit-log', async (req, res, next) => {
+    try {
+      const limit = parseInt(req.query.limit as string) || 100;
+      const offset = parseInt(req.query.offset as string) || 0;
+
+      const entries = auditLog.getEntries(limit, offset);
+      const total = auditLog.getCount();
+
+      res.json({
+        entries,
+        total,
+        limit,
+        offset,
+      });
     } catch (err) {
       next(err);
     }

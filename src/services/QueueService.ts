@@ -2,6 +2,7 @@
 
 import { InMemoryBatchedQueue } from 'distributed-core';
 import logger from '../logger.js';
+import { auditLog } from './AuditLog.js';
 import type {
   QueueConfiguration,
   CreateQueueRequest,
@@ -72,6 +73,14 @@ export class QueueService {
 
     logger.info({ queue_name }, 'Queue created');
 
+    // Audit log
+    auditLog.log({
+      client_id: 'system',
+      operation: 'queue.create',
+      target_resource: queue_name,
+      new_value: config,
+    });
+
     return {
       queue_url: `/queues/${queue_name}`,
       queue_arn: `arn:message-queue:queue:${queue_name}`,
@@ -89,6 +98,13 @@ export class QueueService {
     this.queues.delete(queue_name);
 
     logger.info({ queue_name }, 'Queue deleted');
+
+    // Audit log
+    auditLog.log({
+      client_id: 'system',
+      operation: 'queue.delete',
+      target_resource: queue_name,
+    });
 
     return { success: true };
   }
