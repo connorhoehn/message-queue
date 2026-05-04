@@ -14,6 +14,7 @@ import {
 } from 'distributed-core';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
+import { EventEmitter } from 'events';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
 import type {
@@ -51,7 +52,7 @@ export interface InternalMessage {
   sequence_number?: string;
 }
 
-export class QueueInstance {
+export class QueueInstance extends EventEmitter {
   private config: QueueConfiguration;
   private batchedQueue: BatchedQueue<InternalMessage>;
   private receiptHandles: Map<string, BatchLease<InternalMessage>> = new Map(); // receipt_handle -> lease
@@ -67,6 +68,7 @@ export class QueueInstance {
   private dedupCleanupTimer?: NodeJS.Timeout;
 
   constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>) {
+    super();
     this.config = config;
     this.batchedQueue = batchedQueue;
     this.dedupStore = new InMemoryDedupStore();
@@ -202,6 +204,8 @@ export class QueueInstance {
       if (result.failed.length > 0) {
         throw new Error(result.failed[0].reason);
       }
+      // Emit event for immediate availability
+      this.emit('messageAvailable');
     }
 
     logger.debug({ message_id, queue: this.config.queue_name }, 'Message sent');
