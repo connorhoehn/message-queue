@@ -5,6 +5,7 @@ import { loadConfig } from '../config.js';
 import logger from '../logger.js';
 import { QueueService } from '../services/QueueService.js';
 import { RetentionSweeper } from '../services/RetentionSweeper.js';
+import { WebSocketService } from '../services/WebSocketService.js';
 import { createApp } from './app.js';
 
 async function main() {
@@ -24,9 +25,13 @@ async function main() {
     );
   });
 
+  // Initialize WebSocket service
+  const wsService = new WebSocketService(server, queueService);
+
   process.on('SIGTERM', () => {
     logger.info('SIGTERM received, shutting down gracefully');
     retentionSweeper.stop();
+    wsService.close();
     server.close(() => {
       logger.info('Server closed');
       process.exit(0);
@@ -36,6 +41,7 @@ async function main() {
   process.on('SIGINT', () => {
     logger.info('SIGINT received, shutting down gracefully');
     retentionSweeper.stop();
+    wsService.close();
     server.close(() => {
       logger.info('Server closed');
       process.exit(0);

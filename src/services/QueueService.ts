@@ -1,6 +1,6 @@
 // QueueService — core orchestrator wrapping distributed-core primitives
 
-import { BatchedQueue } from 'distributed-core';
+import { InMemoryBatchedQueue, type BatchedQueue } from 'distributed-core';
 import logger from '../logger.js';
 import type {
   QueueConfiguration,
@@ -54,7 +54,7 @@ export class QueueService {
       ...configuration,
     };
 
-    const batchedQueue = new BatchedQueue(queue_name);
+    const batchedQueue = new InMemoryBatchedQueue();
     const queueInstance = new QueueInstance(config, batchedQueue);
 
     this.queues.set(queue_name, queueInstance);
