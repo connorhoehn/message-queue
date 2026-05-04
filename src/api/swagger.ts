@@ -725,6 +725,557 @@ const options: swaggerJsdoc.Options = {
           },
         },
       },
+      '/queues/{queueName}/schema': {
+        get: {
+          summary: 'Get queue schema',
+          description: 'Returns the JSON Schema configured for message validation',
+          parameters: [
+            {
+              name: 'queueName',
+              in: 'path',
+              required: true,
+              description: 'Name of the queue',
+              schema: {
+                type: 'string',
+              },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Queue schema',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      schema: {
+                        type: 'object',
+                        description: 'JSON Schema object',
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            '404': {
+              description: 'Schema not configured',
+              content: {
+                'application/json': {
+                  schema: {
+                    $ref: '#/components/schemas/Error',
+                  },
+                },
+              },
+            },
+          },
+        },
+        put: {
+          summary: 'Set queue schema',
+          description: 'Configures JSON Schema validation for message bodies',
+          parameters: [
+            {
+              name: 'queueName',
+              in: 'path',
+              required: true,
+              description: 'Name of the queue',
+              schema: {
+                type: 'string',
+              },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  description: 'JSON Schema for message validation',
+                  example: {
+                    type: 'object',
+                    properties: {
+                      username: { type: 'string' },
+                      age: { type: 'number' },
+                    },
+                    required: ['username'],
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Schema configured',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      success: {
+                        type: 'boolean',
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        delete: {
+          summary: 'Clear queue schema',
+          description: 'Removes JSON Schema validation from the queue',
+          parameters: [
+            {
+              name: 'queueName',
+              in: 'path',
+              required: true,
+              description: 'Name of the queue',
+              schema: {
+                type: 'string',
+              },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Schema cleared',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      success: {
+                        type: 'boolean',
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/admin/audit-log': {
+        get: {
+          summary: 'Get audit log',
+          description: 'Returns paginated audit log entries for admin operations',
+          parameters: [
+            {
+              name: 'limit',
+              in: 'query',
+              description: 'Number of entries to return',
+              schema: {
+                type: 'integer',
+                default: 100,
+                minimum: 1,
+                maximum: 1000,
+              },
+            },
+            {
+              name: 'offset',
+              in: 'query',
+              description: 'Number of entries to skip',
+              schema: {
+                type: 'integer',
+                default: 0,
+                minimum: 0,
+              },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Audit log entries',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      entries: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            timestamp: {
+                              type: 'string',
+                              format: 'date-time',
+                            },
+                            client_id: {
+                              type: 'string',
+                            },
+                            operation: {
+                              type: 'string',
+                              example: 'queue.create',
+                            },
+                            target_resource: {
+                              type: 'string',
+                            },
+                            old_value: {
+                              type: 'object',
+                            },
+                            new_value: {
+                              type: 'object',
+                            },
+                          },
+                        },
+                      },
+                      total: {
+                        type: 'integer',
+                      },
+                      limit: {
+                        type: 'integer',
+                      },
+                      offset: {
+                        type: 'integer',
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/admin/quotas': {
+        get: {
+          summary: 'List all quotas',
+          description: 'Returns all configured client quotas',
+          responses: {
+            '200': {
+              description: 'List of quotas',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      quotas: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            clientId: {
+                              type: 'string',
+                            },
+                            limits: {
+                              type: 'object',
+                              properties: {
+                                produceMsgsPerSec: {
+                                  type: 'number',
+                                },
+                                consumeMsgsPerSec: {
+                                  type: 'number',
+                                },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/admin/quotas/{clientId}': {
+        put: {
+          summary: 'Set client quota',
+          description: 'Configures rate limits for a specific client',
+          parameters: [
+            {
+              name: 'clientId',
+              in: 'path',
+              required: true,
+              description: 'Client identifier',
+              schema: {
+                type: 'string',
+              },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    produceMsgsPerSec: {
+                      type: 'number',
+                      description: 'Maximum send rate per second',
+                    },
+                    consumeMsgsPerSec: {
+                      type: 'number',
+                      description: 'Maximum receive rate per second',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'Quota configured',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      success: {
+                        type: 'boolean',
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        delete: {
+          summary: 'Clear client quota',
+          description: 'Removes rate limits for a specific client',
+          parameters: [
+            {
+              name: 'clientId',
+              in: 'path',
+              required: true,
+              description: 'Client identifier',
+              schema: {
+                type: 'string',
+              },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Quota cleared',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      success: {
+                        type: 'boolean',
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/admin/acls': {
+        get: {
+          summary: 'List all ACLs',
+          description: 'Returns all configured queue ACLs',
+          responses: {
+            '200': {
+              description: 'List of ACLs',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      acls: {
+                        type: 'array',
+                        items: {
+                          type: 'object',
+                          properties: {
+                            queueName: {
+                              type: 'string',
+                            },
+                            acl: {
+                              type: 'object',
+                              properties: {
+                                allowSend: {
+                                  type: 'array',
+                                  items: {
+                                    type: 'string',
+                                  },
+                                },
+                                allowReceive: {
+                                  type: 'array',
+                                  items: {
+                                    type: 'string',
+                                  },
+                                },
+                                allowAdmin: {
+                                  type: 'array',
+                                  items: {
+                                    type: 'string',
+                                  },
+                                },
+                              },
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+      '/admin/acls/{queueName}': {
+        get: {
+          summary: 'Get queue ACL',
+          description: 'Returns the ACL configured for a specific queue',
+          parameters: [
+            {
+              name: 'queueName',
+              in: 'path',
+              required: true,
+              description: 'Name of the queue',
+              schema: {
+                type: 'string',
+              },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Queue ACL',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      acl: {
+                        type: 'object',
+                        properties: {
+                          allowSend: {
+                            type: 'array',
+                            items: {
+                              type: 'string',
+                            },
+                          },
+                          allowReceive: {
+                            type: 'array',
+                            items: {
+                              type: 'string',
+                            },
+                          },
+                          allowAdmin: {
+                            type: 'array',
+                            items: {
+                              type: 'string',
+                            },
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            '404': {
+              description: 'ACL not found',
+              content: {
+                'application/json': {
+                  schema: {
+                    $ref: '#/components/schemas/Error',
+                  },
+                },
+              },
+            },
+          },
+        },
+        put: {
+          summary: 'Set queue ACL',
+          description: 'Configures access control for a specific queue',
+          parameters: [
+            {
+              name: 'queueName',
+              in: 'path',
+              required: true,
+              description: 'Name of the queue',
+              schema: {
+                type: 'string',
+              },
+            },
+          ],
+          requestBody: {
+            required: true,
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    allowSend: {
+                      type: 'array',
+                      items: {
+                        type: 'string',
+                      },
+                      description: 'Client IDs allowed to send messages',
+                    },
+                    allowReceive: {
+                      type: 'array',
+                      items: {
+                        type: 'string',
+                      },
+                      description: 'Client IDs allowed to receive messages',
+                    },
+                    allowAdmin: {
+                      type: 'array',
+                      items: {
+                        type: 'string',
+                      },
+                      description: 'Client IDs allowed admin operations',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          responses: {
+            '200': {
+              description: 'ACL configured',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      success: {
+                        type: 'boolean',
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        delete: {
+          summary: 'Clear queue ACL',
+          description: 'Removes access control from a specific queue',
+          parameters: [
+            {
+              name: 'queueName',
+              in: 'path',
+              required: true,
+              description: 'Name of the queue',
+              schema: {
+                type: 'string',
+              },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'ACL cleared',
+              content: {
+                'application/json': {
+                  schema: {
+                    type: 'object',
+                    properties: {
+                      success: {
+                        type: 'boolean',
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
     },
   },
   apis: [],

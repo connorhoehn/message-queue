@@ -38,6 +38,47 @@ export class ConsumerGroupManager {
   private readonly revokeCallbacks: Map<string, Map<string, RebalanceCallback>> = new Map();
   // Track current generation per group
   private readonly generations: Map<string, number> = new Map();
+  private readonly heartbeatTracker = new Map<string, Map<string, number>>(); // groupId -> consumerId -> lastHeartbeatMs
+  private sessionTimeoutCheckInterval?: NodeJS.Timeout;
+
+  constructor() {
+    // Start periodic session timeout check
+    this.sessionTimeoutCheckInterval = setInterval(() => {
+      this.checkSessionTimeouts();
+    }, 5000); // Check every 5 seconds
+  }
+
+  private async checkSessionTimeouts(): Promise<void> {
+    const now = Date.now();
+
+    for (const [groupId, consumers] of this.heartbeatTracker) {
+      const group = this.groups.get(groupId);
+      if (!group) {
+        this.heartbeatTracker.delete(groupId);
+        continue;
+      }
+
+      for (const [consumerId, lastHeartbeat] of consumers) {
+        if (now - lastHeartbeat > this.sessionTimeoutMs) {
+          logger.warn(
+            { group_id: groupId, consumer_id: consumerId, timeout_ms: this.sessionTimeoutMs },
+            'Consumer session timeout - evicting from group'
+          );
+
+          // Evict the consumer
+          await this.leaveGroup(groupId, consumerId);
+          consumers.delete(consumerId);
+        }
+      }
+    }
+  }
+
+  shutdown(): void {
+    if (this.sessionTimeoutCheckInterval) {
+      clearInterval(this.sessionTimeoutCheckInterval);
+      this.sessionTimeoutCheckInterval = undefined;
+    }
+  }
 
   async joinGroup(
     groupId: string,
@@ -51,6 +92,12 @@ export class ConsumerGroupManager {
     }
 
     const result: JoinResult = await group.join({ memberId: consumerId });
+
+    // Track initial heartbeat
+    if (!this.heartbeatTracker.has(groupId)) {
+      this.heartbeatTracker.set(groupId, new Map());
+    }
+    this.heartbeatTracker.get(groupId)!.set(consumerId, Date.now());
 
     // Increment rebalance metric (join triggers rebalance in distributed-core)
     metricsCollector.incrementConsumerGroupRebalance();
@@ -157,6 +204,12 @@ export class ConsumerGroupManager {
 
     await group.leave(consumerId);
 
+    // Remove from heartbeat tracker
+    const consumers = this.heartbeatTracker.get(groupId);
+    if (consumers) {
+      consumers.delete(consumerId);
+    }
+
     // Increment rebalance metric (leave triggers rebalance in distributed-core)
     metricsCollector.incrementConsumerGroupRebalance();
 
@@ -169,6 +222,7 @@ export class ConsumerGroupManager {
       this.groups.delete(groupId);
       this.revokeCallbacks.delete(groupId);
       this.generations.delete(groupId);
+      this.heartbeatTracker.delete(groupId);
     }
   }
 
@@ -177,6 +231,15 @@ export class ConsumerGroupManager {
     if (!group) return false;
 
     const result: HeartbeatResult = await group.heartbeat(consumerId);
+
+    // Update heartbeat timestamp
+    if (result.ok) {
+      if (!this.heartbeatTracker.has(groupId)) {
+        this.heartbeatTracker.set(groupId, new Map());
+      }
+      this.heartbeatTracker.get(groupId)!.set(consumerId, Date.now());
+    }
+
     return result.ok;
   }
 

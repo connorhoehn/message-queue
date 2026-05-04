@@ -113,9 +113,22 @@ export class QuotaEnforcer {
 
   /**
    * Extract client identifier from request.
-   * Uses X-Client-ID header, falling back to X-Forwarded-For or remote IP.
+   * Uses X-API-Key, X-Client-ID, Authorization header, falling back to X-Forwarded-For or remote IP.
    */
   private extractClientId(req: Request): string {
+    // Try X-API-Key first (matches auth middleware)
+    const apiKey = req.header('X-API-Key');
+    if (apiKey) {
+      return apiKey;
+    }
+
+    // Try Authorization: Bearer <token>
+    const authHeader = req.header('Authorization');
+    if (authHeader?.startsWith('Bearer ')) {
+      return authHeader.substring(7);
+    }
+
+    // Fallback to X-Client-ID or IP
     return (
       req.header('X-Client-ID') ||
       req.header('X-Forwarded-For')?.split(',')[0]?.trim() ||
