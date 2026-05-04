@@ -199,12 +199,14 @@ export function createQueueRoutes(queueService: QueueService) {
   // Consumer group: join
   router.post('/consumer-groups/:groupId/join', async (req, res, next) => {
     try {
-      const assignments = await queueService.joinConsumerGroup(
+      await queueService.joinConsumerGroup(
         req.params.groupId,
         req.body.consumer_id,
         req.body.strategy
       );
-      res.json({ assignments });
+      // Return all assignments after join (triggers rebalance)
+      const groupInfo = queueService.getConsumerGroupInfo(req.params.groupId);
+      res.json({ assignments: groupInfo.assignments });
     } catch (err) {
       next(err);
     }
