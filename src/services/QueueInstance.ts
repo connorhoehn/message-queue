@@ -395,7 +395,13 @@ export class QueueInstance {
 
     const lease = this.receiptHandles.get(receipt_handle);
     if (!lease) {
-      throw new Error('Invalid receipt handle');
+      throw new Error('Invalid receipt handle: handle does not exist or has expired');
+    }
+
+    // Check if lease has expired
+    if (lease.leaseExpiresAtMs <= Date.now()) {
+      this.receiptHandles.delete(receipt_handle);
+      throw new Error('Receipt handle expired: visibility timeout has passed');
     }
 
     const internalMessage = lease.envelope.body;
@@ -424,7 +430,13 @@ export class QueueInstance {
 
     const lease = this.receiptHandles.get(receipt_handle);
     if (!lease) {
-      throw new Error('Invalid receipt handle');
+      throw new Error('Invalid receipt handle: handle does not exist or has expired');
+    }
+
+    // Check if lease has expired
+    if (lease.leaseExpiresAtMs <= Date.now()) {
+      this.receiptHandles.delete(receipt_handle);
+      throw new Error('Receipt handle expired: visibility timeout has passed');
     }
 
     // BatchedQueue doesn't support changing visibility directly
