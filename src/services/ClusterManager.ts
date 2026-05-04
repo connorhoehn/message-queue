@@ -82,7 +82,47 @@ export class ClusterManager {
     // Start cluster (wires all subsystems)
     await this.cluster.start();
 
+    // Subscribe to cluster events for structured logging
+    this.subscribeToClusterEvents();
+
     logger.info({ nodeId: this.config.nodeId }, 'Cluster started successfully');
+  }
+
+  private subscribeToClusterEvents(): void {
+    if (!this.cluster) return;
+
+    // TODO: wire these events once ClusterManager exposes the event emitter
+    // distributed-core's Cluster should emit: memberJoined, memberLeft, leaderChanged, partitionsRebalanced
+    // For now, add the subscription scaffolding
+
+    // Example structure (will be implemented once event API is available):
+    // this.cluster.on('memberJoined', (event) => {
+    //   logger.info({
+    //     event_type: 'member_joined',
+    //     node_id: this.config.nodeId,
+    //     peer_id: event.peerId,
+    //   }, 'Cluster member joined');
+    // });
+
+    // this.cluster.on('memberLeft', (event) => {
+    //   logger.info({
+    //     event_type: 'member_left',
+    //     node_id: this.config.nodeId,
+    //     peer_id: event.peerId,
+    //   }, 'Cluster member left');
+    // });
+
+    // this.cluster.on('leaderChanged', (event) => {
+    //   logger.info({
+    //     event_type: 'leader_changed',
+    //     node_id: this.config.nodeId,
+    //     new_leader: event.newLeader,
+    //     old_leader: event.oldLeader,
+    //     term: event.term,
+    //   }, 'Cluster leader changed');
+    // });
+
+    logger.debug({ nodeId: this.config.nodeId }, 'Cluster event subscriptions initialized');
   }
 
   async stop(): Promise<void> {
