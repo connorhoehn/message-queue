@@ -86,6 +86,12 @@ export class QueueService {
 
     this.queues.set(queue_name, queueInstance);
 
+    // Claim ownership in cluster router if clustering enabled
+    if (this.cluster?.router) {
+      await this.cluster.router.claim(queue_name);
+      logger.debug({ queue_name }, 'Queue ownership claimed in cluster router');
+    }
+
     logger.info({ queue_name }, 'Queue created');
 
     return {
