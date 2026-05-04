@@ -1,0 +1,22 @@
+# 5-node cluster configuration (high availability / higher throughput)
+replicaCount: 5
+
+resources:
+  requests:
+    cpu: 200m
+    memory: 512Mi
+  limits:
+    cpu: 1000m
+    memory: 1Gi
+
+config:
+  consumerGroupPartitions: 20
+  replicationFactor: 3
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 3
+
+persistence:
+  enabled: true
+  size: 2Gi

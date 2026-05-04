@@ -1,0 +1,22 @@
+# 3-node cluster configuration (default production setup)
+replicaCount: 3
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+config:
+  consumerGroupPartitions: 10
+  replicationFactor: 3
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 2
+
+persistence:
+  enabled: true
+  size: 1Gi
