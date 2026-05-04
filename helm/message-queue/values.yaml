@@ -90,3 +90,14 @@ networkPolicy:
   allowExternalEgress: true
   egressExclude: []
     # - 169.254.169.254/32  # AWS metadata endpoint
+
+monitoring:
+  serviceMonitor:
+    enabled: false
+    interval: 15s
+    scrapeTimeout: 10s
+    labels: {}
+    annotations: {}
+    relabelings: []
+    metricRelabelings: []
+
