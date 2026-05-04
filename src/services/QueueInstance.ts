@@ -6,6 +6,9 @@ import {
   type BatchLease,
   InMemoryDedupStore,
   type DedupStore,
+  InMemoryDelayedStore,
+  type DelayedStore,
+  DelayedSweeper,
 } from 'distributed-core';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
@@ -54,12 +57,26 @@ export class QueueInstance {
   private sequenceCounter = 0;
   private lastPurgeTimestamp = 0;
   private dedupStore: DedupStore;
+  private delayedStore: DelayedStore<InternalMessage>;
+  private delayedSweeper: DelayedSweeper<InternalMessage>;
   private fifoGroupLocks: Map<string, boolean> = new Map(); // group_id -> locked
 
   constructor(config: QueueConfiguration, batchedQueue: BatchedQueue) {
     this.config = config;
     this.batchedQueue = batchedQueue;
     this.dedupStore = new InMemoryDedupStore();
+    this.delayedStore = new InMemoryDelayedStore();
+    this.delayedSweeper = new DelayedSweeper({
+      store: this.delayedStore,
+      onPromote: async (env: Envelope<InternalMessage>) => {
+        // Promote to main queue
+        await this.batchedQueue.enqueueBatch([env]);
+      },
+      intervalMs: 1000, // Check every second
+      batchSize: 100,
+    });
+    // Start the sweeper
+    this.delayedSweeper.start();
   }
 
   async sendMessage(request: SendMessageRequest): Promise<SendMessageResponse> {
@@ -133,7 +150,7 @@ export class QueueInstance {
     const effectiveDelay = delay_seconds ?? this.config.delay_seconds;
     const delayUntilMs = effectiveDelay > 0 ? Date.now() + effectiveDelay * 1000 : undefined;
 
-    // Wrap in Envelope and enqueue to distributed-core
+    // Wrap in Envelope
     const envelope: Envelope<InternalMessage> = {
       id: message_id,
       body: internalMessage,
@@ -145,10 +162,14 @@ export class QueueInstance {
       delayUntilMs,
     };
 
-    const result = await this.batchedQueue.enqueueBatch([envelope]);
-
-    if (result.failed.length > 0) {
-      throw new Error(result.failed[0].reason);
+    // Route to delayed store or main queue
+    if (delayUntilMs && delayUntilMs > Date.now()) {
+      this.delayedStore.add(envelope);
+    } else {
+      const result = await this.batchedQueue.enqueueBatch([envelope]);
+      if (result.failed.length > 0) {
+        throw new Error(result.failed[0].reason);
+      }
     }
 
     logger.debug({ message_id, queue: this.config.queue_name }, 'Message sent');
@@ -399,5 +420,10 @@ export class QueueInstance {
     // Retention needs to be handled at the BatchedQueue level or via a sweep operation
     // For now, return 0 (no-op) to prevent crash
     return 0;
+  }
+
+  async shutdown(): Promise<void> {
+    // Stop the delayed sweeper
+    await this.delayedSweeper.stop();
   }
 }
