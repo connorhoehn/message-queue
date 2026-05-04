@@ -140,7 +140,9 @@ export class QueueInstance {
 
     // Start background lease expiry sweep
     this.leaseExpirySweepInterval = setInterval(() => {
-      this.recoverExpiredLeases();
+      this.recoverExpiredLeases().catch(err => {
+        logger.error({ err, queue: this.config.queue_name }, 'Error recovering expired leases');
+      });
     }, 1000); // Sweep every second
 
     // Start message retention sweeper
@@ -378,32 +380,44 @@ export class QueueInstance {
     return { successful, failed };
   }
 
-  private recoverExpiredLeases(): void {
+  private async recoverExpiredLeases(): Promise<void> {
     const now = Date.now();
     const bq = this.batchedQueue as any;
     const inflight: Map<string, any> = bq.inflight;
     if (!inflight) return;
 
-    for (const [id, lease] of inflight) {
+    const expiredLeases: any[] = [];
+    for (const [_id, lease] of inflight) {
       if (lease.leaseExpiresAtMs <= now) {
-        inflight.delete(id);
-        // Attempt count is tracked by BatchedQueue internally
-        bq.pending.push(lease.envelope);
-
-        // Clear FIFO group lock if this was a FIFO message
-        if (this.config.fifo_queue && lease.envelope.body?.message_group_id) {
-          const groupId = lease.envelope.body.message_group_id;
-          this.fifoGroupLocks.delete(groupId);
-          logger.debug(
-            { groupId, messageId: lease.envelope.body.message_id, queue: this.config.queue_name },
-            'FIFO group lock cleared on lease expiry'
-          );
-        }
-
-        // Don't delete receipt handles here - let them be cleaned up on access
-        // This allows us to distinguish "expired" from "unknown" handles
+        expiredLeases.push(lease);
       }
     }
+
+    // Use nackBatch to properly increment attemptCount
+    if (expiredLeases.length > 0) {
+      logger.debug(
+        { queue: this.config.queue_name, count: expiredLeases.length },
+        'Recovering expired leases via nackBatch'
+      );
+      await this.batchedQueue.nackBatch(expiredLeases, { retry: true });
+
+      // Clear FIFO group locks for expired messages
+      if (this.config.fifo_queue) {
+        for (const lease of expiredLeases) {
+          if (lease.envelope.body?.message_group_id) {
+            const groupId = lease.envelope.body.message_group_id;
+            this.fifoGroupLocks.delete(groupId);
+            logger.debug(
+              { groupId, messageId: lease.envelope.body.message_id, queue: this.config.queue_name },
+              'FIFO group lock cleared on lease expiry'
+            );
+          }
+        }
+      }
+    }
+
+    // Don't delete receipt handles here - let them be cleaned up on access
+    // This allows us to distinguish "expired" from "unknown" handles
   }
 
   async receiveMessage(request: ReceiveMessageRequest): Promise<ReceiveMessageResponse> {
@@ -415,7 +429,7 @@ export class QueueInstance {
     const messages: Message[] = [];
 
     // Recover expired leases (visibility timeout expiry)
-    this.recoverExpiredLeases();
+    await this.recoverExpiredLeases();
 
     // Helper function to attempt receiving messages
     const attemptReceive = async (): Promise<Message[]> => {
@@ -501,6 +515,17 @@ export class QueueInstance {
         approximate_receive_count.toString();
 
       // Check DLQ routing
+      logger.debug(
+        {
+          message_id: internalMessage.message_id,
+          queue: this.config.queue_name,
+          approximate_receive_count,
+          max_receive_count: this.config.redrive_policy?.max_receive_count,
+          has_redrive_policy: !!this.config.redrive_policy,
+          attemptCount: attemptCount
+        },
+        'Checking DLQ routing'
+      );
       if (
         this.config.redrive_policy &&
         approximate_receive_count > this.config.redrive_policy.max_receive_count
