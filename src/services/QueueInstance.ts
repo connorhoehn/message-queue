@@ -646,7 +646,7 @@ export class QueueInstance {
       );
     } else {
       logger.warn(
-        { message_id: lease.envelope.body.message_id, queue: this.config.queue_name },
+        { message_id: entry.lease.envelope.body.message_id, queue: this.config.queue_name },
         'Failed to re-lease message after visibility change'
       );
     }

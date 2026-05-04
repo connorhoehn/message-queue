@@ -18,28 +18,55 @@ describe('QueueInstance', () => {
     receive_wait_time_seconds: 0,
     fifo_queue: false,
     content_based_deduplication: false,
+    max_inflight_messages: 120000,
   };
 
   beforeEach(() => {
     enqueuedEnvelopes = [];
     leasableItems = [];
 
+    const mockInflight = new Map();
+    const completedLeases = new Set();
+
     mockBatchedQueue = {
+      pending: [],
+      inflight: mockInflight,
       enqueueBatch: async (envelopes: any[]) => {
         enqueuedEnvelopes.push(...envelopes);
         return { failed: [] };
       },
       leaseBatch: async (_workerId: string, options: any) => {
         const batch = leasableItems.splice(0, options.maxMessages);
-        return batch.map((item: any) => ({
-          envelope: { body: item.body },
-          attemptCount: item.attemptCount ?? 0,
-          leaseId: `lease-${Math.random().toString(36).slice(2)}`,
-        }));
+        const leases = batch.map((item: any) => {
+          const leaseId = `lease-${Math.random().toString(36).slice(2)}`;
+          const nowMs = options.nowMs ?? Date.now();
+          const lease = {
+            envelope: { body: item.body },
+            attemptCount: item.attemptCount ?? 0,
+            leaseId,
+            leaseExpiresAtMs: nowMs + (options.durationMs ?? 30000),
+          };
+          mockInflight.set(leaseId, lease);
+          return lease;
+        });
+        return leases;
       },
       ackBatch: async () => {},
-      nackBatch: async () => {},
-      completeBatch: async () => {},
+      nackBatch: async (leases: any[]) => {
+        // Remove from inflight and optionally add back to leasableItems
+        for (const lease of leases) {
+          mockInflight.delete(lease.leaseId);
+        }
+      },
+      completeBatch: async (leases: any[]) => {
+        // Remove from inflight permanently
+        for (const lease of leases) {
+          mockInflight.delete(lease.leaseId);
+          completedLeases.add(lease.leaseId);
+        }
+      },
+      pendingCount: () => leasableItems.length,
+      inflightCount: () => mockInflight.size,
     };
 
     queueInstance = new QueueInstance(defaultConfig, mockBatchedQueue);
