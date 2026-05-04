@@ -14,6 +14,18 @@ export interface AppConfig {
   defaultReceiveRateLimit?: number;
   authEnabled: boolean;
   consumerGroupPartitions: number;
+  cluster?: ClusterConfig;
+}
+
+export interface ClusterConfig {
+  nodeId: string;
+  seedNodes: string[];
+  clusterBasePort: number;
+  clusterTransport: 'tcp' | 'ws';
+  raftDataDir: string;
+  raftSnapshotThreshold: number;
+  replicationFactor: number;
+  enabled: boolean;
 }
 
 function parseArray(value: string | undefined, defaultValue: string[]): string[] {
@@ -25,6 +37,24 @@ function parseNumber(value: string | undefined, defaultValue: number): number {
   if (!value) return defaultValue;
   const parsed = parseInt(value, 10);
   return isNaN(parsed) ? defaultValue : parsed;
+}
+
+function parseClusterConfig(): ClusterConfig | undefined {
+  const enabled = process.env.CLUSTER_ENABLED === 'true';
+  if (!enabled) {
+    return undefined;
+  }
+
+  return {
+    nodeId: process.env.NODE_ID || `node-${Date.now()}`,
+    seedNodes: parseArray(process.env.SEED_NODES, []),
+    clusterBasePort: parseNumber(process.env.CLUSTER_BASE_PORT, 9090),
+    clusterTransport: (process.env.CLUSTER_TRANSPORT as 'tcp' | 'ws') || 'tcp',
+    raftDataDir: process.env.RAFT_DATA_DIR || './data/raft',
+    raftSnapshotThreshold: parseNumber(process.env.RAFT_SNAPSHOT_THRESHOLD, 1000),
+    replicationFactor: parseNumber(process.env.REPLICATION_FACTOR, 3),
+    enabled: true,
+  };
 }
 
 export function loadConfig(): AppConfig {
@@ -46,5 +76,6 @@ export function loadConfig(): AppConfig {
       : undefined,
     authEnabled: process.env.AUTH_ENABLED === 'true',
     consumerGroupPartitions: parseNumber(process.env.CONSUMER_GROUP_PARTITIONS, 10),
+    cluster: parseClusterConfig(),
   };
 }
