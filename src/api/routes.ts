@@ -426,5 +426,35 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     }
   });
 
+  // Cross-DC replication endpoint (receiving side)
+  router.post('/replicate', async (req, res, next) => {
+    try {
+      const { mutation, source_cluster_id } = req.body;
+
+      // Validate replication secret if configured
+      const replicationSecret = process.env.REPLICATION_SECRET;
+      if (replicationSecret) {
+        const authHeader = req.headers.authorization;
+        if (!authHeader || authHeader !== `Bearer ${replicationSecret}`) {
+          res.status(401).json({ error: 'Invalid replication credentials' });
+          return;
+        }
+      }
+
+      if (!mutation || !source_cluster_id) {
+        res.status(400).json({ error: 'Missing required fields: mutation, source_cluster_id' });
+        return;
+      }
+
+      // TODO: apply mutation to local queue state once queue clustering is implemented
+      // For now, log and accept
+      metricsCollector.incrementCounter('replication_mutations_received', { source: source_cluster_id });
+
+      res.json({ success: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   return router;
 }
