@@ -443,6 +443,16 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     }
   });
 
+  // Cluster status with replication lag
+  router.get('/api/v1/cluster/status', async (_req, res, next) => {
+    try {
+      const clusterStatus = await queueService.getClusterStatus();
+      res.json(clusterStatus);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Cross-DC replication endpoint - receives mutations from remote cluster
   router.post('/api/v1/replicate', async (req, res, next) => {
     try {

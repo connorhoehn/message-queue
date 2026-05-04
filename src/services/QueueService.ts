@@ -3,6 +3,7 @@
 import { InMemoryBatchedQueue, Cluster, RebalanceManager } from 'distributed-core';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
+import type { CrossDCReplicationService } from './CrossDCReplication.js';
 import type {
   QueueConfiguration,
   CreateQueueRequest,
@@ -37,6 +38,7 @@ export class QueueService {
   private queues: Map<string, QueueInstance> = new Map();
   private cluster: Cluster | null = null;
   private rebalanceManager: RebalanceManager | null = null;
+  private replicationService: CrossDCReplicationService | null = null;
   private rebalanceStatus: {
     inProgress: boolean;
     lastCompletedAt: number | null;
@@ -565,6 +567,65 @@ export class QueueService {
     );
 
     logger.info('Registered peer request handlers for queue operations');
+  }
+
+  /**
+   * Set the cross-DC replication service.
+   */
+  setReplicationService(service: CrossDCReplicationService): void {
+    this.replicationService = service;
+  }
+
+  /**
+   * Get cluster status including replication lag.
+   */
+  async getClusterStatus(): Promise<{
+    rebalance: {
+      inProgress: boolean;
+      lastCompletedAt: number | null;
+      lastReason: string | null;
+      totalTransfers: number;
+    };
+    replication: {
+      active: boolean;
+      sourceCluster: string | null;
+      targetCluster: string | null;
+      lagSeconds: number;
+      pendingMutations: number;
+    };
+  }> {
+    let replicationLag: {
+      lagSeconds: number;
+      pendingMutations: number;
+      perPartition: Array<{ partitionId: string; lag: number; opaque: boolean }>;
+    } = { lagSeconds: 0, pendingMutations: 0, perPartition: [] };
+
+    if (this.replicationService) {
+      replicationLag = await this.replicationService.getReplicationLag();
+      // Update metrics
+      metricsCollector.setReplicationLag(replicationLag.lagSeconds, replicationLag.pendingMutations);
+    }
+
+    const replicationStatus = this.replicationService?.getReplicationStatus() ?? {
+      active: false,
+      sourceCluster: null,
+      targetCluster: null,
+      targetUrl: null,
+      policy: null,
+      queues: [],
+      stats: { successCount: 0, failureCount: 0 },
+    };
+
+    return {
+      rebalance: this.rebalanceStatus,
+      replication: {
+        active: replicationStatus.active,
+        sourceCluster: replicationStatus.sourceCluster,
+        targetCluster: replicationStatus.targetCluster,
+        lagSeconds: replicationLag.lagSeconds,
+        pendingMutations: replicationLag.pendingMutations,
+      },
+    };
   }
 
   /**

@@ -212,6 +212,55 @@ export class CrossDCReplicationService {
     }
   }
 
+  /**
+   * Get replication lag from the CrossDCReplicator.
+   * Returns lag in seconds and pending mutations count.
+   */
+  async getReplicationLag(): Promise<{
+    lagSeconds: number;
+    pendingMutations: number;
+    perPartition: Array<{ partitionId: string; lag: number; opaque: boolean }>;
+  }> {
+    if (!this.replicator || !this.started) {
+      return {
+        lagSeconds: 0,
+        pendingMutations: 0,
+        perPartition: [],
+      };
+    }
+
+    try {
+      const lagSamples = await this.replicator.lag();
+
+      // Calculate total lag (sum across partitions)
+      const totalLag = lagSamples.reduce((sum, sample) => sum + sample.lag, 0);
+
+      // Approximate lag in seconds (assumes ~1 mutation/sec per partition)
+      // This is a rough estimate; production would use timestamps
+      const lagSeconds = totalLag / Math.max(lagSamples.length, 1);
+
+      return {
+        lagSeconds,
+        pendingMutations: totalLag,
+        perPartition: lagSamples.map((s) => ({
+          partitionId: s.partitionId,
+          lag: s.lag,
+          opaque: s.opaque,
+        })),
+      };
+    } catch (error) {
+      logger.error(
+        { error: error instanceof Error ? error.message : 'Unknown' },
+        'Failed to fetch replication lag'
+      );
+      return {
+        lagSeconds: 0,
+        pendingMutations: 0,
+        perPartition: [],
+      };
+    }
+  }
+
   getReplicationStatus(): {
     active: boolean;
     sourceCluster: string | null;

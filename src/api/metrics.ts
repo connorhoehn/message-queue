@@ -29,6 +29,8 @@ export interface Metrics {
   wsAcksTotal: number;
   failoversTotal: number;
   shardReassignmentsTotal: number;
+  replicationLagSeconds: number;
+  replicationPendingMutations: number;
 }
 
 export class MetricsCollector {
@@ -52,6 +54,8 @@ export class MetricsCollector {
     wsAcksTotal: 0,
     failoversTotal: 0,
     shardReassignmentsTotal: 0,
+    replicationLagSeconds: 0,
+    replicationPendingMutations: 0,
   };
 
   private createHistogram(): Histogram {
@@ -143,6 +147,11 @@ export class MetricsCollector {
 
   incrementShardReassignments(count = 1): void {
     this.metrics.shardReassignmentsTotal += count;
+  }
+
+  setReplicationLag(lagSeconds: number, pendingMutations: number): void {
+    this.metrics.replicationLagSeconds = lagSeconds;
+    this.metrics.replicationPendingMutations = pendingMutations;
   }
 
   getMetrics(): Metrics {
@@ -257,6 +266,16 @@ export class MetricsCollector {
     lines.push('# HELP mq_ws_acks_total Total number of WebSocket message acknowledgments');
     lines.push('# TYPE mq_ws_acks_total counter');
     lines.push(`mq_ws_acks_total ${this.metrics.wsAcksTotal}`);
+    lines.push('');
+
+    lines.push('# HELP mq_replication_lag_seconds Replication lag to remote cluster in seconds');
+    lines.push('# TYPE mq_replication_lag_seconds gauge');
+    lines.push(`mq_replication_lag_seconds ${this.metrics.replicationLagSeconds.toFixed(3)}`);
+    lines.push('');
+
+    lines.push('# HELP mq_replication_pending_mutations Pending mutations awaiting replication');
+    lines.push('# TYPE mq_replication_pending_mutations gauge');
+    lines.push(`mq_replication_pending_mutations ${this.metrics.replicationPendingMutations}`);
     lines.push('');
 
     // Per-queue depth metrics (if snapshot provided)
