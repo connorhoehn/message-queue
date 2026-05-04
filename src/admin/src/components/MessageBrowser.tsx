@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useParams } from 'react-router-dom';
-import { fetchMessages, deleteMessage } from '../api';
+import { fetchMessages, deleteMessage, searchMessages } from '../api';
 import type { Message } from '../types';
 import './MessageBrowser.css';
 
@@ -10,14 +10,27 @@ export default function MessageBrowser() {
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [searchInput, setSearchInput] = useState('');
+  const [attributeFilter, setAttributeFilter] = useState('');
+  const [total, setTotal] = useState(0);
+  const [offset, setOffset] = useState(0);
+  const limit = 20;
 
   const loadMessages = async () => {
     if (!queueName) return;
 
     setLoading(true);
     try {
-      const res = await fetchMessages(queueName, 10);
-      setMessages(res.messages);
+      if (searchTerm || attributeFilter) {
+        const res = await searchMessages(queueName, searchTerm, attributeFilter, limit, offset);
+        setMessages(res.messages);
+        setTotal(res.total);
+      } else {
+        const res = await fetchMessages(queueName, 10);
+        setMessages(res.messages);
+        setTotal(res.messages.length);
+      }
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load messages');
@@ -28,7 +41,18 @@ export default function MessageBrowser() {
 
   useEffect(() => {
     loadMessages();
-  }, [queueName]);
+  }, [queueName, searchTerm, attributeFilter, offset]);
+
+  // Debounced search
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      if (searchInput !== searchTerm) {
+        setSearchTerm(searchInput);
+        setOffset(0); // Reset to first page on new search
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchInput]);
 
   const handleDelete = async (receiptHandle: string, messageId: string) => {
     if (!queueName) return;
@@ -62,6 +86,18 @@ export default function MessageBrowser() {
     );
   }
 
+  const handleNextPage = () => {
+    if (offset + limit < total) {
+      setOffset(offset + limit);
+    }
+  };
+
+  const handlePrevPage = () => {
+    if (offset > 0) {
+      setOffset(Math.max(0, offset - limit));
+    }
+  };
+
   return (
     <div className="message-browser">
       <div className="message-browser-header">
@@ -70,6 +106,45 @@ export default function MessageBrowser() {
           {loading ? 'Loading...' : 'Peek Messages'}
         </button>
       </div>
+
+      <div className="search-controls">
+        <input
+          type="text"
+          className="search-input"
+          placeholder="Search by message ID or body content..."
+          value={searchInput}
+          onChange={(e) => setSearchInput(e.target.value)}
+        />
+        <input
+          type="text"
+          className="search-input attribute-filter"
+          placeholder="Filter by attribute (e.g., status=pending)"
+          value={attributeFilter}
+          onChange={(e) => {
+            setAttributeFilter(e.target.value);
+            setOffset(0);
+          }}
+        />
+      </div>
+
+      {searchTerm || attributeFilter ? (
+        <div className="search-results-info">
+          Showing {messages.length} of {total} results
+          {offset > 0 || offset + messages.length < total ? (
+            <div className="pagination">
+              <button onClick={handlePrevPage} disabled={offset === 0}>
+                Previous
+              </button>
+              <span>
+                {offset + 1} - {Math.min(offset + limit, total)} of {total}
+              </span>
+              <button onClick={handleNextPage} disabled={offset + limit >= total}>
+                Next
+              </button>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {messages.length === 0 ? (
         <p className="no-messages">No messages available</p>

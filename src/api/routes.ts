@@ -135,6 +135,63 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     }
   });
 
+  // Search messages in queue
+  router.get('/queues/:queueName/messages/search', async (req, res, next) => {
+    try {
+      validateQueueName(req.params.queueName);
+
+      const queue = queueService.getQueue(req.params.queueName);
+      if (!queue) {
+        res.status(404).json({ error: `Queue ${req.params.queueName} does not exist` });
+        return;
+      }
+
+      const searchTerm = (req.query.q as string || '').toLowerCase();
+      const attributeFilter = req.query.attr as string | undefined; // format: key=value
+      const limit = Math.min(parseInt(req.query.limit as string, 10) || 50, 100);
+      const offset = parseInt(req.query.offset as string, 10) || 0;
+
+      // Peek messages without consuming
+      const peeked = await queueService.receiveMessage({
+        queue_name: req.params.queueName,
+        max_number_of_messages: Math.min(limit * 2, 100),
+        visibility_timeout: 1, // Short timeout since we're just searching
+      });
+
+      let results = peeked.messages || [];
+
+      // Filter by message ID (exact match)
+      if (searchTerm && results.some(m => m.message_id.toLowerCase() === searchTerm)) {
+        results = results.filter(m => m.message_id.toLowerCase() === searchTerm);
+      }
+      // Filter by body content (substring match)
+      else if (searchTerm) {
+        results = results.filter(m => m.body.toLowerCase().includes(searchTerm));
+      }
+
+      // Filter by attribute (key=value)
+      if (attributeFilter && attributeFilter.includes('=')) {
+        const [key, value] = attributeFilter.split('=');
+        results = results.filter(m =>
+          m.attributes && m.attributes[key]?.toLowerCase() === value.toLowerCase()
+        );
+      }
+
+      // Pagination
+      const total = results.length;
+      results = results.slice(offset, offset + limit);
+
+      res.json({
+        messages: results,
+        total,
+        offset,
+        limit,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Receive message
   router.get('/queues/:queueName/messages', authManager.requireReceivePermission(), quotaEnforcer.receiveQuotaCheck(), async (req, res, next) => {
     try {
