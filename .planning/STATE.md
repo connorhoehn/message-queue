@@ -1,18 +1,24 @@
-# State: message-queue
+# Project State
 
 ## Current Phase
-Phase 1: Service Foundation + HTTP API (Node.js/TypeScript)
 
-## Tech Stack (DECIDED)
-- **Language**: TypeScript on Node.js >= 20
-- **Backend**: distributed-core v0.14+ (queue primitives, Raft, clustering)
-- **HTTP**: Express.js
-- **Admin UI**: React 18 + Vite
-- **Testing**: Jest + ts-jest
+**Phase 1: Foundation — Rust + Core Integration**
 
-## Status
-Constitution updated. 99 tasks filed spanning Phases 1-3.
-Beginning self-driven backlog execution — Phase 1 first.
+**Status:** Not started (pending Rust project bootstrap)
 
-## Last updated
-2026-05-04
+## Next Milestone
+
+Bootstrap Rust project structure:
+- Create Cargo.toml with project metadata
+- Configure clippy and rustfmt
+- Set up cargo test framework
+- Add Rust .gitignore
+
+## Recent Progress
+
+- Constitution updated with Phase 1 scope and ranked backlog
+- Planning directory structure established
+
+## Active Blockers
+
+None currently.
