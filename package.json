@@ -21,7 +21,9 @@
     "format:check": "prettier --check \"src/**/*.ts\"",
     "admin:dev": "cd src/admin && npm run dev",
     "admin:build": "cd src/admin && npm run build",
-    "admin:install": "cd src/admin && npm install"
+    "admin:install": "cd src/admin && npm install",
+    "test:e2e:ui": "cd src/admin && npx playwright test",
+    "test:e2e:ui:headed": "cd src/admin && npx playwright test --headed"
   },
   "keywords": [
     "message-queue",
