@@ -12,6 +12,9 @@ export interface AppConfig {
   quotaEnabled: boolean;
   defaultSendRateLimit?: number;
   defaultReceiveRateLimit?: number;
+  globalSendRateLimit?: number;
+  globalReceiveRateLimit?: number;
+  globalAdminRateLimit?: number;
   authEnabled: boolean;
   consumerGroupPartitions: number;
   cluster?: ClusterConfig;
@@ -73,6 +76,15 @@ export function loadConfig(): AppConfig {
       : undefined,
     defaultReceiveRateLimit: process.env.DEFAULT_RECEIVE_RATE_LIMIT
       ? parseNumber(process.env.DEFAULT_RECEIVE_RATE_LIMIT, 100)
+      : undefined,
+    globalSendRateLimit: process.env.GLOBAL_SEND_RATE_LIMIT
+      ? parseNumber(process.env.GLOBAL_SEND_RATE_LIMIT, 1000)
+      : undefined,
+    globalReceiveRateLimit: process.env.GLOBAL_RECEIVE_RATE_LIMIT
+      ? parseNumber(process.env.GLOBAL_RECEIVE_RATE_LIMIT, 1000)
+      : undefined,
+    globalAdminRateLimit: process.env.GLOBAL_ADMIN_RATE_LIMIT
+      ? parseNumber(process.env.GLOBAL_ADMIN_RATE_LIMIT, 100)
       : undefined,
     authEnabled: process.env.AUTH_ENABLED === 'true',
     consumerGroupPartitions: parseNumber(process.env.CONSUMER_GROUP_PARTITIONS, 10),

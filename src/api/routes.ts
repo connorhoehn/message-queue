@@ -3,6 +3,7 @@
 import { Router } from 'express';
 import type { QueueService } from '../services/QueueService.js';
 import type { QuotaEnforcer } from './quotaMiddleware.js';
+import type { EndpointRateLimiter } from './endpointRateLimiter.js';
 import type { AuthManager } from './authMiddleware.js';
 import {
   validateQueueName,
@@ -15,7 +16,7 @@ import {
 import { metricsCollector } from './metrics.js';
 import { auditLog } from '../services/AuditLog.js';
 
-export function createQueueRoutes(queueService: QueueService, quotaEnforcer: QuotaEnforcer, authManager: AuthManager) {
+export function createQueueRoutes(queueService: QueueService, quotaEnforcer: QuotaEnforcer, authManager: AuthManager, endpointRateLimiter: EndpointRateLimiter) {
   const router = Router();
 
   // Create queue
@@ -131,7 +132,7 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
   });
 
   // Send message
-  router.post('/queues/:queueName/messages', authManager.requireSendPermission(), quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
+  router.post('/queues/:queueName/messages', endpointRateLimiter.limitSend(), authManager.requireSendPermission(), quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
       validateMessageBody(req.body.message_body);
@@ -150,7 +151,7 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
   });
 
   // Send message batch
-  router.post('/queues/:queueName/messages/batch', authManager.requireSendPermission(), quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
+  router.post('/queues/:queueName/messages/batch', endpointRateLimiter.limitSend(), authManager.requireSendPermission(), quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
       validateBatchSize(req.body.entries);
@@ -171,7 +172,7 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
   });
 
   // Receive message
-  router.get('/queues/:queueName/messages', authManager.requireReceivePermission(), quotaEnforcer.receiveQuotaCheck(), async (req, res, next) => {
+  router.get('/queues/:queueName/messages', endpointRateLimiter.limitReceive(), authManager.requireReceivePermission(), quotaEnforcer.receiveQuotaCheck(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
 
@@ -363,7 +364,7 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
   });
 
   // Admin: Set queue ACL
-  router.put('/admin/acls/:queueName', async (req, res, next) => {
+  router.put('/admin/acls/:queueName', endpointRateLimiter.limitAdmin(), async (req, res, next) => {
     try {
       authManager.setQueueACL(req.params.queueName, req.body);
       res.json({ success: true });

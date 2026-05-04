@@ -11,6 +11,7 @@ import { createQueueRoutes } from '../api/routes.js';
 import { errorHandler } from '../api/errorHandler.js';
 import { metricsCollector } from '../api/metrics.js';
 import { QuotaEnforcer } from '../api/quotaMiddleware.js';
+import { EndpointRateLimiter } from '../api/endpointRateLimiter.js';
 import { AuthManager } from '../api/authMiddleware.js';
 import { swaggerSpec } from '../api/swagger.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
@@ -36,9 +37,17 @@ export function createApp(queueService: QueueService) {
     enabled: config.authEnabled,
   });
 
-  // Expose quota enforcer and auth manager for admin routes
+  // Initialize endpoint rate limiter
+  const endpointRateLimiter = new EndpointRateLimiter({
+    sendRateLimit: config.globalSendRateLimit,
+    receiveRateLimit: config.globalReceiveRateLimit,
+    adminRateLimit: config.globalAdminRateLimit,
+  });
+
+  // Expose quota enforcer, auth manager, and rate limiter for routes
   app.locals.quotaEnforcer = quotaEnforcer;
   app.locals.authManager = authManager;
+  app.locals.endpointRateLimiter = endpointRateLimiter;
 
   // Middleware
   app.use(
@@ -98,7 +107,7 @@ export function createApp(queueService: QueueService) {
   });
 
   // API routes
-  app.use('/api/v1', createQueueRoutes(queueService, quotaEnforcer, authManager));
+  app.use('/api/v1', createQueueRoutes(queueService, quotaEnforcer, authManager, endpointRateLimiter));
 
   // Error handler
   app.use(errorHandler);
