@@ -1,5 +1,16 @@
 // Prometheus metrics
 
+interface HistogramBucket {
+  le: number; // less-than-or-equal-to upper bound
+  count: number;
+}
+
+interface Histogram {
+  buckets: HistogramBucket[];
+  sum: number;
+  count: number;
+}
+
 export interface Metrics {
   messagesSent: number;
   messagesReceived: number;
@@ -11,9 +22,12 @@ export interface Metrics {
   consumerGroupRebalances: number;
   apiRequests: Map<string, number>;
   apiErrors: Map<string, number>;
+  apiRequestDuration: Map<string, Histogram>; // endpoint+method -> histogram
 }
 
 export class MetricsCollector {
+  private readonly histogramBuckets = [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10];
+
   private metrics: Metrics = {
     messagesSent: 0,
     messagesReceived: 0,
@@ -25,7 +39,16 @@ export class MetricsCollector {
     consumerGroupRebalances: 0,
     apiRequests: new Map(),
     apiErrors: new Map(),
+    apiRequestDuration: new Map(),
   };
+
+  private createHistogram(): Histogram {
+    return {
+      buckets: this.histogramBuckets.map((le) => ({ le, count: 0 })),
+      sum: 0,
+      count: 0,
+    };
+  }
 
   incrementMessagesSent(count = 1): void {
     this.metrics.messagesSent += count;
@@ -65,6 +88,25 @@ export class MetricsCollector {
 
   incrementApiError(endpoint: string): void {
     this.metrics.apiErrors.set(endpoint, (this.metrics.apiErrors.get(endpoint) ?? 0) + 1);
+  }
+
+  observeApiDuration(method: string, endpoint: string, durationSeconds: number): void {
+    const key = `${method} ${endpoint}`;
+    let histogram = this.metrics.apiRequestDuration.get(key);
+    if (!histogram) {
+      histogram = this.createHistogram();
+      this.metrics.apiRequestDuration.set(key, histogram);
+    }
+
+    histogram.sum += durationSeconds;
+    histogram.count += 1;
+
+    // Increment bucket counts for all buckets where durationSeconds <= le
+    for (const bucket of histogram.buckets) {
+      if (durationSeconds <= bucket.le) {
+        bucket.count += 1;
+      }
+    }
   }
 
   getMetrics(): Metrics {
@@ -125,6 +167,29 @@ export class MetricsCollector {
     lines.push('# TYPE api_errors_total counter');
     for (const [endpoint, count] of this.metrics.apiErrors.entries()) {
       lines.push(`api_errors_total{endpoint="${endpoint}"} ${count}`);
+    }
+    lines.push('');
+
+    lines.push('# HELP mq_api_request_duration_seconds API request latency histogram');
+    lines.push('# TYPE mq_api_request_duration_seconds histogram');
+    for (const [key, histogram] of this.metrics.apiRequestDuration.entries()) {
+      const [method, ...endpointParts] = key.split(' ');
+      const endpoint = endpointParts.join(' ');
+
+      for (const bucket of histogram.buckets) {
+        lines.push(
+          `mq_api_request_duration_seconds_bucket{method="${method}",endpoint="${endpoint}",le="${bucket.le}"} ${bucket.count}`
+        );
+      }
+      lines.push(
+        `mq_api_request_duration_seconds_bucket{method="${method}",endpoint="${endpoint}",le="+Inf"} ${histogram.count}`
+      );
+      lines.push(
+        `mq_api_request_duration_seconds_sum{method="${method}",endpoint="${endpoint}"} ${histogram.sum.toFixed(6)}`
+      );
+      lines.push(
+        `mq_api_request_duration_seconds_count{method="${method}",endpoint="${endpoint}"} ${histogram.count}`
+      );
     }
     lines.push('');
 

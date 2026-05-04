@@ -14,6 +14,7 @@ import { QuotaEnforcer } from '../api/quotaMiddleware.js';
 import { AuthManager } from '../api/authMiddleware.js';
 import { swaggerSpec } from '../api/swagger.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
+import { latencyMetricsMiddleware } from './middleware/latencyMetrics.js';
 
 export function createApp(queueService: QueueService) {
   const app = express();
@@ -21,6 +22,9 @@ export function createApp(queueService: QueueService) {
 
   // Request ID middleware (must come first for tracing)
   app.use(requestIdMiddleware);
+
+  // Latency metrics middleware (after request ID, before logging)
+  app.use(latencyMetricsMiddleware);
 
   // Initialize quota enforcer
   const quotaEnforcer = new QuotaEnforcer({
