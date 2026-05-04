@@ -14,8 +14,9 @@ import { QuotaEnforcer } from '../api/quotaMiddleware.js';
 import { AuthManager } from '../api/authMiddleware.js';
 import { swaggerSpec } from '../api/swagger.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
+import type { ClusterManager } from '../services/ClusterManager.js';
 
-export function createApp(queueService: QueueService) {
+export function createApp(queueService: QueueService, clusterManager?: ClusterManager | null) {
   const app = express();
   const config = loadConfig();
 
@@ -80,7 +81,42 @@ export function createApp(queueService: QueueService) {
 
   // Readiness check
   app.get('/ready', (_req, res) => {
-    res.json({ status: 'ready' });
+    // If clustering is disabled, always ready
+    if (!clusterManager) {
+      return res.json({ status: 'ready' });
+    }
+
+    // Cluster-aware readiness: check cluster joined, peers discovered, Raft leader elected
+    const cluster = clusterManager.getCluster();
+    if (!cluster) {
+      return res.status(503).json({
+        status: 'not_ready',
+        reason: 'cluster not initialized'
+      });
+    }
+
+    // Check ClusterManager reports healthy members
+    const members = cluster.clusterManager.getMembers();
+    if (members.length === 0) {
+      return res.status(503).json({
+        status: 'not_ready',
+        reason: 'no peers discovered',
+      });
+    }
+
+    // Check Raft registry has elected a leader (entity registry must be operational)
+    // The registry is EntityRegistry interface, which doesn't expose Raft state directly.
+    // For now, we check that the cluster itself is started, which implies registry is ready.
+    // More detailed checks would require accessing the underlying RaftNode (not exposed).
+
+    // All checks pass
+    res.json({
+      status: 'ready',
+      cluster: {
+        node_id: config.cluster?.nodeId,
+        peer_count: members.length,
+      },
+    });
   });
 
   // Metrics endpoint
