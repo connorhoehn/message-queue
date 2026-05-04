@@ -13,10 +13,14 @@ import { metricsCollector } from '../api/metrics.js';
 import { QuotaEnforcer } from '../api/quotaMiddleware.js';
 import { AuthManager } from '../api/authMiddleware.js';
 import { swaggerSpec } from '../api/swagger.js';
+import { requestIdMiddleware } from './middleware/requestId.js';
 
 export function createApp(queueService: QueueService) {
   const app = express();
   const config = loadConfig();
+
+  // Request ID middleware (must come first for tracing)
+  app.use(requestIdMiddleware);
 
   // Initialize quota enforcer
   const quotaEnforcer = new QuotaEnforcer({
@@ -41,10 +45,14 @@ export function createApp(queueService: QueueService) {
     pinoHttp({
       logger,
       autoLogging: true,
+      customProps: (req) => ({
+        requestId: req.requestId,
+      }),
       serializers: {
         req: (req) => ({
           method: req.method,
           url: req.url,
+          requestId: req.requestId,
         }),
         res: (res) => ({
           statusCode: res.statusCode,
