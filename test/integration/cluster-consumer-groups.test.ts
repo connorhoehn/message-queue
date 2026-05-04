@@ -46,7 +46,7 @@ describe('consumer group rebalance across cluster nodes', () => {
       await cluster.start();
 
       const queueService = new QueueService();
-      queueService.setCluster(cluster);
+      await queueService.setCluster(cluster);
 
       nodes.push({ cluster, queueService, nodeId });
     }

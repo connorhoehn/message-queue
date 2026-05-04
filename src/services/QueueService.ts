@@ -397,8 +397,11 @@ export class QueueService {
   /**
    * Wire cluster for multi-node coordination and partition rebalancing
    */
-  setCluster(cluster: Cluster): void {
+  async setCluster(cluster: Cluster): Promise<void> {
     this.cluster = cluster;
+
+    // Wire cluster to ConsumerGroupManager
+    await consumerGroupManager.setCluster(cluster);
 
     // Initialize RebalanceManager for automatic partition reassignment
     this.rebalanceManager = new RebalanceManager(cluster.router, cluster.clusterManager, {

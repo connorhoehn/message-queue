@@ -35,8 +35,7 @@ async function main() {
   if (clusterManager) {
     const cluster = clusterManager.getCluster();
     if (cluster) {
-      queueService.setCluster(cluster);
-      consumerGroupManager.setCluster(cluster);
+      await queueService.setCluster(cluster);
       logger.info('Cluster wired to QueueService and ConsumerGroupManager');
     }
   }
@@ -62,6 +61,7 @@ async function main() {
     retentionSweeper.stop();
     wsService.close();
     server.close(async () => {
+      await consumerGroupManager.shutdown();
       if (clusterManager) {
         await clusterManager.stop();
       }
@@ -75,6 +75,7 @@ async function main() {
     retentionSweeper.stop();
     wsService.close();
     server.close(async () => {
+      await consumerGroupManager.shutdown();
       if (clusterManager) {
         await clusterManager.stop();
       }
