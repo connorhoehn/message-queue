@@ -6,6 +6,7 @@ import { v4 as uuidv4 } from 'uuid';
 import logger from '../logger.js';
 import type { QueueService } from './QueueService.js';
 import type { Message } from '../types/index.js';
+import { metricsCollector } from '../api/metrics.js';
 
 interface QueueSubscription {
   queueName: string;
@@ -39,6 +40,9 @@ export class WebSocketService {
   private handleConnection(ws: WebSocket, req: any) {
     const clientId = uuidv4();
     logger.info({ clientId, url: req.url }, 'WebSocket client connected');
+
+    // Update connection count
+    metricsCollector.setWsConnectionsActive(this.wss.clients.size);
 
     ws.on('message', (data) => {
       this.handleMessage(ws, clientId, data);
@@ -119,6 +123,10 @@ export class WebSocketService {
 
       logger.info({ clientId, queueName, acknowledgmentEnabled }, 'Client subscribed to queue');
 
+      // Update subscription count
+      const totalSubs = Array.from(this.subscriptions.values()).reduce((sum, subs) => sum + subs.length, 0);
+      metricsCollector.setWsSubscriptionsActive(totalSubs);
+
       this.sendToClient(ws, {
         type: 'subscribed',
         queueName,
@@ -157,6 +165,10 @@ export class WebSocketService {
 
     logger.info({ clientId, queueName }, 'Client unsubscribed from queue');
 
+    // Update subscription count
+    const totalSubs = Array.from(this.subscriptions.values()).reduce((sum, subs) => sum + subs.length, 0);
+    metricsCollector.setWsSubscriptionsActive(totalSubs);
+
     this.sendToClient(ws, {
       type: 'unsubscribed',
       queueName,
@@ -189,6 +201,7 @@ export class WebSocketService {
       })
       .then(() => {
         logger.info({ clientId, queueName: subscription.queueName, messageId }, 'Message acknowledged and deleted');
+        metricsCollector.incrementWsAcks();
         this.sendToClient(ws, {
           type: 'ack-confirmed',
           messageId,
@@ -223,9 +236,16 @@ export class WebSocketService {
 
       this.clientSubscriptions.delete(ws);
       logger.info({ clientId, queueName }, 'Client disconnected');
+
+      // Update subscription count
+      const totalSubs = Array.from(this.subscriptions.values()).reduce((sum, subs) => sum + subs.length, 0);
+      metricsCollector.setWsSubscriptionsActive(totalSubs);
     } else {
       logger.info({ clientId }, 'Client disconnected (no subscription)');
     }
+
+    // Update connection count
+    metricsCollector.setWsConnectionsActive(this.wss.clients.size);
   }
 
   private startQueuePoller(queueName: string) {
@@ -299,6 +319,8 @@ export class WebSocketService {
       acknowledgmentRequired: acknowledgmentEnabled,
       timestamp: new Date().toISOString(),
     });
+
+    metricsCollector.incrementWsMessagesPushed();
 
     // Auto-delete if acknowledgment not enabled
     if (!acknowledgmentEnabled && message.receipt_handle) {

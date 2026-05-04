@@ -23,6 +23,10 @@ export interface Metrics {
   apiRequests: Map<string, number>;
   apiErrors: Map<string, number>;
   apiRequestDuration: Map<string, Histogram>; // endpoint+method -> histogram
+  wsConnectionsActive: number;
+  wsSubscriptionsActive: number;
+  wsMessagesPushed: number;
+  wsAcksTotal: number;
 }
 
 export class MetricsCollector {
@@ -40,6 +44,10 @@ export class MetricsCollector {
     apiRequests: new Map(),
     apiErrors: new Map(),
     apiRequestDuration: new Map(),
+    wsConnectionsActive: 0,
+    wsSubscriptionsActive: 0,
+    wsMessagesPushed: 0,
+    wsAcksTotal: 0,
   };
 
   private createHistogram(): Histogram {
@@ -107,6 +115,22 @@ export class MetricsCollector {
         bucket.count += 1;
       }
     }
+  }
+
+  setWsConnectionsActive(count: number): void {
+    this.metrics.wsConnectionsActive = count;
+  }
+
+  setWsSubscriptionsActive(count: number): void {
+    this.metrics.wsSubscriptionsActive = count;
+  }
+
+  incrementWsMessagesPushed(count = 1): void {
+    this.metrics.wsMessagesPushed += count;
+  }
+
+  incrementWsAcks(count = 1): void {
+    this.metrics.wsAcksTotal += count;
   }
 
   getMetrics(): Metrics {
@@ -191,6 +215,26 @@ export class MetricsCollector {
         `mq_api_request_duration_seconds_count{method="${method}",endpoint="${endpoint}"} ${histogram.count}`
       );
     }
+    lines.push('');
+
+    lines.push('# HELP mq_ws_connections_active Current number of active WebSocket connections');
+    lines.push('# TYPE mq_ws_connections_active gauge');
+    lines.push(`mq_ws_connections_active ${this.metrics.wsConnectionsActive}`);
+    lines.push('');
+
+    lines.push('# HELP mq_ws_subscriptions_active Current number of active WebSocket queue subscriptions');
+    lines.push('# TYPE mq_ws_subscriptions_active gauge');
+    lines.push(`mq_ws_subscriptions_active ${this.metrics.wsSubscriptionsActive}`);
+    lines.push('');
+
+    lines.push('# HELP mq_ws_messages_pushed_total Total number of messages pushed to WebSocket clients');
+    lines.push('# TYPE mq_ws_messages_pushed_total counter');
+    lines.push(`mq_ws_messages_pushed_total ${this.metrics.wsMessagesPushed}`);
+    lines.push('');
+
+    lines.push('# HELP mq_ws_acks_total Total number of WebSocket message acknowledgments');
+    lines.push('# TYPE mq_ws_acks_total counter');
+    lines.push(`mq_ws_acks_total ${this.metrics.wsAcksTotal}`);
     lines.push('');
 
     return lines.join('\n');
