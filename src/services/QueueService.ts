@@ -1,6 +1,6 @@
 // QueueService — core orchestrator wrapping distributed-core primitives
 
-import { InMemoryBatchedQueue } from 'distributed-core';
+import { InMemoryBatchedQueue, type Cluster } from 'distributed-core';
 import logger from '../logger.js';
 import { auditLog } from './AuditLog.js';
 import { SchemaValidator } from './SchemaValidator.js';
@@ -37,6 +37,24 @@ import {
 export class QueueService {
   private queues: Map<string, QueueInstance> = new Map();
   private schemaValidator: SchemaValidator = new SchemaValidator();
+  private cluster: Cluster | null = null;
+
+  setCluster(cluster: Cluster) {
+    this.cluster = cluster;
+    logger.info('QueueService cluster integration enabled');
+  }
+
+  private async claimQueue(queueName: string): Promise<void> {
+    if (!this.cluster) {
+      return;
+    }
+    try {
+      await this.cluster.router.claim(queueName);
+      logger.debug({ queueName }, 'Claimed queue ownership');
+    } catch (error) {
+      logger.warn({ queueName, error }, 'Failed to claim queue ownership');
+    }
+  }
 
   async createQueue(request: CreateQueueRequest): Promise<CreateQueueResponse> {
     const { queue_name, configuration } = request;
@@ -52,6 +70,7 @@ export class QueueService {
       max_message_size_bytes: 262144,
       receive_wait_time_seconds: 0,
       delay_seconds: 0,
+      max_inflight_messages: 120000,
       fifo_queue: false,
       content_based_deduplication: false,
       ...configuration,
@@ -72,6 +91,9 @@ export class QueueService {
     }
 
     this.queues.set(queue_name, queueInstance);
+
+    // Claim queue ownership in cluster
+    await this.claimQueue(queue_name);
 
     logger.info({ queue_name }, 'Queue created');
 
@@ -272,6 +294,33 @@ export class QueueService {
     );
 
     return { messages_redriven: redrivenCount };
+  }
+
+  async inspectDLQ(queueName: string, maxMessages: number = 10): Promise<any[]> {
+    const queueInstance = this.queues.get(queueName);
+    if (!queueInstance) {
+      throw new Error(`Queue ${queueName} does not exist`);
+    }
+
+    return queueInstance.inspectDLQ(maxMessages);
+  }
+
+  async purgeDLQ(queueName: string): Promise<number> {
+    const queueInstance = this.queues.get(queueName);
+    if (!queueInstance) {
+      throw new Error(`Queue ${queueName} does not exist`);
+    }
+
+    return queueInstance.purgeDLQ();
+  }
+
+  async redriveMessageById(queueName: string, messageId: string): Promise<boolean> {
+    const queueInstance = this.queues.get(queueName);
+    if (!queueInstance) {
+      throw new Error(`Queue ${queueName} does not exist`);
+    }
+
+    return queueInstance.redriveMessage(messageId);
   }
 
   // Consumer group operations

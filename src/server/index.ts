@@ -30,6 +30,15 @@ async function main() {
 
   const queueService = new QueueService();
 
+  // Wire cluster into QueueService if enabled
+  if (clusterManager) {
+    const cluster = clusterManager.getCluster();
+    if (cluster) {
+      queueService.setCluster(cluster);
+      logger.info('Cluster integrated with QueueService');
+    }
+  }
+
   // Start retention sweeper
   const retentionSweeper = new RetentionSweeper(queueService, 300); // 5 minutes
   retentionSweeper.start();

@@ -1,6 +1,6 @@
 // ClusterManager — initializes and manages distributed-core cluster
 
-import { Cluster } from 'distributed-core';
+import { Cluster, HashPlacement } from 'distributed-core';
 import type { ClusterConfig } from '../config.js';
 import logger from '../logger.js';
 import { resolveSeedNodes, getPrimarySeed } from './DNSResolver.js';
@@ -71,6 +71,7 @@ export class ClusterManager {
           },
         },
       },
+      placement: new HashPlacement(100), // 100 virtual nodes per physical node for balanced distribution
       logger: {
         debug: (obj: unknown, msg?: string) => logger.debug(obj, msg),
         info: (obj: unknown, msg?: string) => logger.info(obj, msg),
