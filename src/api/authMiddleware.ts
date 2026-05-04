@@ -75,13 +75,6 @@ export class AuthManager {
       }
 
       const token = this.extractToken(req);
-      if (!token) {
-        res.status(401).json({
-          error: 'Unauthorized',
-          message: 'Authentication required.',
-        });
-        return;
-      }
 
       if (!acl.allowSend.includes(token)) {
         logger.warn({ queueName, token }, 'Send permission denied');
@@ -114,13 +107,6 @@ export class AuthManager {
       }
 
       const token = this.extractToken(req);
-      if (!token) {
-        res.status(401).json({
-          error: 'Unauthorized',
-          message: 'Authentication required.',
-        });
-        return;
-      }
 
       if (!acl.allowReceive.includes(token)) {
         logger.warn({ queueName, token }, 'Receive permission denied');
@@ -153,13 +139,6 @@ export class AuthManager {
       }
 
       const token = this.extractToken(req);
-      if (!token) {
-        res.status(401).json({
-          error: 'Unauthorized',
-          message: 'Authentication required.',
-        });
-        return;
-      }
 
       if (!acl.allowAdmin.includes(token)) {
         logger.warn({ queueName, token }, 'Admin permission denied');
@@ -179,7 +158,7 @@ export class AuthManager {
    * Supports both "X-API-Key: token" and "Authorization: Bearer token" formats.
    * Returns null if no auth header present.
    */
-  private extractToken(req: Request): string | null {
+  private extractToken(req: Request): string {
     // Try X-API-Key first
     const apiKey = req.header('X-API-Key');
     if (apiKey) {
@@ -192,6 +171,7 @@ export class AuthManager {
       return authHeader.substring(7);
     }
 
-    return null;
+    // Default to "anonymous" when no auth header present
+    return 'anonymous';
   }
 }

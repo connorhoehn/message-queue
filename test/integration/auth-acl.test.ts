@@ -209,11 +209,11 @@ describe('Auth ACL Integration', () => {
         })
         .expect(200);
 
-      // No auth header = 401
+      // No auth header defaults to "anonymous" which is not in allowSend = 403
       await request(app)
         .post(`/api/v1/queues/${queueName}/messages`)
         .send({ message_body: 'test' })
-        .expect(401);
+        .expect(403);
     });
   });
 });

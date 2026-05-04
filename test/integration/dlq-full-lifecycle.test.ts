@@ -96,10 +96,10 @@ describe('DLQ full lifecycle integration', () => {
     // Note: approximate_receive_count resets when moved to DLQ (it's the count for DLQ receives)
     expect(dlqMessage.approximate_receive_count).toBeGreaterThanOrEqual(1);
 
-    // Step 7: Inspect DLQ attributes to verify depth=1
-    const dlqInspectBeforeRedrive = await queueService.inspectQueue({ queue_name: dlqName });
-    expect(dlqInspectBeforeRedrive.approximate_number_of_messages).toBe(1);
-    expect(dlqInspectBeforeRedrive.approximate_number_of_messages_not_visible).toBe(1); // in-flight due to our receive
+    // Step 7: Inspect DLQ attributes - message is in-flight due to our receive
+    const dlqAttrs = await queueService.getQueueAttributes({ queue_name: dlqName });
+    expect(parseInt(dlqAttrs.attributes.ApproximateNumberOfMessages || '0', 10)).toBe(0); // 0 visible (in-flight)
+    expect(parseInt(dlqAttrs.attributes.ApproximateNumberOfMessagesNotVisible || '0', 10)).toBe(1); // 1 in-flight
 
     // Delete the DLQ message to reset the lease state for redrive test
     await queueService.deleteMessage({
@@ -131,8 +131,8 @@ describe('DLQ full lifecycle integration', () => {
     });
 
     // Step 8: Inspect DLQ before redrive - should have 1 message available
-    const dlqBeforeRedrive = await queueService.inspectQueue({ queue_name: dlqName });
-    expect(dlqBeforeRedrive.approximate_number_of_messages).toBe(1);
+    const dlqBeforeRedriveAttrs = await queueService.getQueueAttributes({ queue_name: dlqName });
+    expect(parseInt(dlqBeforeRedriveAttrs.attributes.ApproximateNumberOfMessages || '0', 10)).toBe(1);
 
     // Step 9: Redrive message back to main queue
     const redriveResponse = await queueService.redriveMessages({
@@ -144,11 +144,11 @@ describe('DLQ full lifecycle integration', () => {
     expect(redriveResponse.messages_redriven).toBe(1);
 
     // Step 10: Verify DLQ depth=0 and main queue depth=1 after redrive
-    const dlqAfterRedrive = await queueService.inspectQueue({ queue_name: dlqName });
-    expect(dlqAfterRedrive.approximate_number_of_messages).toBe(0);
+    const dlqAfterRedriveAttrs = await queueService.getQueueAttributes({ queue_name: dlqName });
+    expect(parseInt(dlqAfterRedriveAttrs.attributes.ApproximateNumberOfMessages || '0', 10)).toBe(0);
 
-    const mainAfterRedrive = await queueService.inspectQueue({ queue_name: mainQueue });
-    expect(mainAfterRedrive.approximate_number_of_messages).toBe(1);
+    const mainAfterRedriveAttrs = await queueService.getQueueAttributes({ queue_name: mainQueue });
+    expect(parseInt(mainAfterRedriveAttrs.attributes.ApproximateNumberOfMessages || '0', 10)).toBe(1);
 
     // Step 11: Successfully process the redriven message
     const finalReceive = await queueService.receiveMessage({
@@ -166,11 +166,11 @@ describe('DLQ full lifecycle integration', () => {
     });
 
     // Step 12: Verify all queues are clean
-    const finalMainInspect = await queueService.inspectQueue({ queue_name: mainQueue });
-    expect(finalMainInspect.approximate_number_of_messages).toBe(0);
+    const finalMainAttrs = await queueService.getQueueAttributes({ queue_name: mainQueue });
+    expect(parseInt(finalMainAttrs.attributes.ApproximateNumberOfMessages || '0', 10)).toBe(0);
 
-    const finalDlqInspect = await queueService.inspectQueue({ queue_name: dlqName });
-    expect(finalDlqInspect.approximate_number_of_messages).toBe(0);
+    const finalDlqAttrs = await queueService.getQueueAttributes({ queue_name: dlqName });
+    expect(parseInt(finalDlqAttrs.attributes.ApproximateNumberOfMessages || '0', 10)).toBe(0);
   }, 30000);
 
   it('should preserve system attributes across DLQ routing and redrive', async () => {
