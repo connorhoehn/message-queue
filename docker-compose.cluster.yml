@@ -1,0 +1,108 @@
+version: '3.8'
+
+services:
+  mq-0:
+    image: message-queue:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mq-0
+    ports:
+      - "3000:3000"
+      - "5179:5179"
+      - "9090:9090"
+    environment:
+      NODE_ID: "mq-0"
+      CLUSTER_ENABLED: "true"
+      SEED_NODES: "mq-0:9090,mq-1:9090,mq-2:9090"
+      CLUSTER_BASE_PORT: "9090"
+      CLUSTER_TRANSPORT: "tcp"
+      RAFT_DATA_DIR: "/data/raft"
+      REPLICATION_FACTOR: "3"
+      LOG_LEVEL: "info"
+    volumes:
+      - mq-0-data:/data/raft
+    networks:
+      - mq-cluster
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  mq-1:
+    image: message-queue:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mq-1
+    ports:
+      - "3001:3000"
+      - "9091:9090"
+    environment:
+      NODE_ID: "mq-1"
+      CLUSTER_ENABLED: "true"
+      SEED_NODES: "mq-0:9090,mq-1:9090,mq-2:9090"
+      CLUSTER_BASE_PORT: "9090"
+      CLUSTER_TRANSPORT: "tcp"
+      RAFT_DATA_DIR: "/data/raft"
+      REPLICATION_FACTOR: "3"
+      LOG_LEVEL: "info"
+    volumes:
+      - mq-1-data:/data/raft
+    networks:
+      - mq-cluster
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      - mq-0
+
+  mq-2:
+    image: message-queue:latest
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mq-2
+    ports:
+      - "3002:3000"
+      - "9092:9090"
+    environment:
+      NODE_ID: "mq-2"
+      CLUSTER_ENABLED: "true"
+      SEED_NODES: "mq-0:9090,mq-1:9090,mq-2:9090"
+      CLUSTER_BASE_PORT: "9090"
+      CLUSTER_TRANSPORT: "tcp"
+      RAFT_DATA_DIR: "/data/raft"
+      REPLICATION_FACTOR: "3"
+      LOG_LEVEL: "info"
+    volumes:
+      - mq-2-data:/data/raft
+    networks:
+      - mq-cluster
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      - mq-0
+      - mq-1
+
+networks:
+  mq-cluster:
+    driver: bridge
+    name: mq-cluster
+
+volumes:
+  mq-0-data:
+    name: mq-0-data
+  mq-1-data:
+    name: mq-1-data
+  mq-2-data:
+    name: mq-2-data
