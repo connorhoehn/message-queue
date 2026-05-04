@@ -82,4 +82,46 @@ export const queuesCommand = new Command('queues')
           process.exit(1);
         }
       })
+  )
+  .addCommand(
+    new Command('inspect')
+      .description('Inspect queue internals')
+      .argument('<name>', 'Queue name')
+      .action(async (name) => {
+        try {
+          const response = await httpGet(`/api/v1/queues/${name}/inspect`);
+          console.log('Queue inspection:', JSON.stringify(response, null, 2));
+        } catch (err) {
+          console.error('Error:', err instanceof Error ? err.message : err);
+          process.exit(1);
+        }
+      })
+  )
+  .addCommand(
+    new Command('pause')
+      .description('Pause message delivery for a queue')
+      .argument('<name>', 'Queue name')
+      .action(async (name) => {
+        try {
+          await httpPost(`/api/v1/queues/${name}/pause`, {});
+          console.log(`Queue "${name}" paused`);
+        } catch (err) {
+          console.error('Error:', err instanceof Error ? err.message : err);
+          process.exit(1);
+        }
+      })
+  )
+  .addCommand(
+    new Command('resume')
+      .description('Resume message delivery for a queue')
+      .argument('<name>', 'Queue name')
+      .action(async (name) => {
+        try {
+          await httpPost(`/api/v1/queues/${name}/resume`, {});
+          console.log(`Queue "${name}" resumed`);
+        } catch (err) {
+          console.error('Error:', err instanceof Error ? err.message : err);
+          process.exit(1);
+        }
+      })
   );

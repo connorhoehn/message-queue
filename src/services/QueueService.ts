@@ -284,4 +284,31 @@ export class QueueService {
   } {
     return consumerGroupManager.getGroupInfo(groupId);
   }
+
+  inspectQueue(queueName: string) {
+    const queueInstance = this.queues.get(queueName);
+    if (!queueInstance) {
+      throw new Error(`Queue ${queueName} does not exist`);
+    }
+
+    return queueInstance.inspect();
+  }
+
+  pauseQueue(queueName: string): void {
+    const queueInstance = this.queues.get(queueName);
+    if (!queueInstance) {
+      throw new Error(`Queue ${queueName} does not exist`);
+    }
+
+    queueInstance.pause();
+  }
+
+  resumeQueue(queueName: string): void {
+    const queueInstance = this.queues.get(queueName);
+    if (!queueInstance) {
+      throw new Error(`Queue ${queueName} does not exist`);
+    }
+
+    queueInstance.resume();
+  }
 }

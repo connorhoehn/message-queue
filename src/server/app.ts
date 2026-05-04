@@ -3,12 +3,17 @@
 import express from 'express';
 import cors from 'cors';
 import pinoHttp from 'pino-http';
+import path from 'path';
+import { fileURLToPath } from 'url';
 import logger from '../logger.js';
 import { loadConfig } from '../config.js';
 import { QueueService } from '../services/QueueService.js';
 import { createQueueRoutes } from '../api/routes.js';
 import { errorHandler } from '../api/errorHandler.js';
 import { metricsCollector } from '../api/metrics.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
 
 export function createApp(queueService: QueueService) {
   const app = express();
@@ -58,6 +63,15 @@ export function createApp(queueService: QueueService) {
 
   // API routes
   app.use('/api/v1', createQueueRoutes(queueService));
+
+  // Admin UI static files
+  const adminDistPath = path.resolve(__dirname, '../../dist/admin');
+  app.use('/admin', express.static(adminDistPath));
+
+  // SPA fallback for client-side routing
+  app.get('/admin/*', (_req, res) => {
+    res.sendFile(path.join(adminDistPath, 'index.html'));
+  });
 
   // Error handler
   app.use(errorHandler);

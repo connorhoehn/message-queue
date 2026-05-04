@@ -266,5 +266,35 @@ export function createQueueRoutes(queueService: QueueService) {
     }
   });
 
+  // Inspect queue
+  router.get('/queues/:queueName/inspect', async (req, res, next) => {
+    try {
+      const inspection = queueService.inspectQueue(req.params.queueName);
+      res.json(inspection);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Pause queue
+  router.post('/queues/:queueName/pause', async (req, res, next) => {
+    try {
+      queueService.pauseQueue(req.params.queueName);
+      res.json({ success: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Resume queue
+  router.post('/queues/:queueName/resume', async (req, res, next) => {
+    try {
+      queueService.resumeQueue(req.params.queueName);
+      res.json({ success: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   return router;
 }

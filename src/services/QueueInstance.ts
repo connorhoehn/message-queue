@@ -189,6 +189,11 @@ export class QueueInstance {
   }
 
   async receiveMessage(request: ReceiveMessageRequest): Promise<ReceiveMessageResponse> {
+    // Return empty if paused
+    if (this.isPaused) {
+      return { messages: [] };
+    }
+
     const maxMessages = request.max_number_of_messages ?? 1;
     const visibilityTimeout =
       request.visibility_timeout ?? this.config.visibility_timeout_seconds;
@@ -373,4 +378,54 @@ export class QueueInstance {
 
     return deleted;
   }
+
+  inspect(): {
+    total_messages: number;
+    in_flight_messages: number;
+    oldest_message_age_seconds: number | null;
+    stuck_messages: number;
+    paused: boolean;
+  } {
+    const now = Date.now();
+    let oldestMessageTimestamp: number | null = null;
+    let inFlight = 0;
+    let stuck = 0;
+
+    for (const message of this.messages.values()) {
+      const sentTimestamp = parseInt(message.system_attributes.SentTimestamp, 10);
+
+      if (!oldestMessageTimestamp || sentTimestamp < oldestMessageTimestamp) {
+        oldestMessageTimestamp = sentTimestamp;
+      }
+
+      if (message.visibility_deadline) {
+        if (message.visibility_deadline > now) {
+          inFlight++;
+        } else {
+          // Visibility expired but message not returned to queue yet
+          stuck++;
+        }
+      }
+    }
+
+    return {
+      total_messages: this.messages.size,
+      in_flight_messages: inFlight,
+      oldest_message_age_seconds: oldestMessageTimestamp
+        ? Math.floor((now - oldestMessageTimestamp) / 1000)
+        : null,
+      stuck_messages: stuck,
+      paused: this.isPaused,
+    };
+  }
+
+  pause(): void {
+    this.isPaused = true;
+  }
+
+  resume(): void {
+    this.isPaused = false;
+  }
+
+  isPaused = false;
 }

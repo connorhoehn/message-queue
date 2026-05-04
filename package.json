@@ -9,7 +9,7 @@
     "message-queue": "./dist/cli/index.js"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "tsc && npm run admin:build",
     "dev": "tsx watch src/server/index.ts",
     "start": "node dist/server/index.js",
     "test": "NODE_OPTIONS='--experimental-vm-modules' jest",
