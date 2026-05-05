@@ -91,16 +91,24 @@ export class QueueService {
     // Add to local cluster registry
     this.clusterQueueRegistry.add(queue_name);
 
-    // Register queue entity in Raft-backed registry for cluster-wide ownership tracking
-    if (this.cluster?.registry) {
-      await this.cluster.registry.proposeEntity(queue_name, {
-        type: 'queue',
-        config,
-      });
-      logger.debug({ queue_name }, 'Queue entity registered in cluster registry');
-    }
+    // Claim queue ownership via router (which uses Raft-backed registry internally)
+    if (this.cluster?.router) {
+      try {
+        const handle = await this.cluster.router.claim(queue_name);
+        logger.info({
+          queue_name,
+          ownerNodeId: handle.nodeId,
+          localNodeId: this.cluster.clusterManager.getLocalNodeInfo().id
+        }, 'Queue ownership claimed via router');
 
-    // Note: pubsub broadcast removed - Raft registry replication handles distribution
+        // Verify claim was successful by querying back
+        const route = await this.cluster.router.route(queue_name);
+        logger.info({ queue_name, route, canRoute: !!route }, 'Immediate route verification after claim');
+      } catch (error) {
+        logger.error({ queue_name, error: error instanceof Error ? error.message : error }, 'Failed to claim queue ownership');
+        throw error;
+      }
+    }
 
     logger.info({ queue_name }, 'Queue created');
 
@@ -524,9 +532,10 @@ export class QueueService {
     if (!this.cluster) {
       return null; // Single-node mode, no routing
     }
-    // Query Raft-backed registry for queue entity ownership
-    const entity = this.cluster.registry.getEntity(queueName);
-    return entity?.ownerNodeId ?? null;
+    // Query router which uses Raft-backed registry for ownership
+    const route = await this.cluster.router.route(queueName);
+    logger.info({ queueName, route, hasRoute: !!route }, 'getQueueOwner route lookup');
+    return route?.nodeId ?? null;
   }
 
   /**
