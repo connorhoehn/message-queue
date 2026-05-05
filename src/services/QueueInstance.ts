@@ -73,6 +73,7 @@ export class QueueInstance {
   private deadLetterQueue?: DeadLetterQueue<InternalMessage>;
   private fifoGroupLocks: Map<string, boolean> = new Map(); // group_id -> locked
   private dlqCallback?: (envelope: Envelope<InternalMessage>) => Promise<void>;
+  private leaseExpirySweepInterval?: NodeJS.Timeout;
 
   constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>) {
     this.config = config;
@@ -90,6 +91,11 @@ export class QueueInstance {
     });
     // Start the sweeper
     this.delayedSweeper.start();
+
+    // Start background lease expiry sweep (runs every 1s)
+    this.leaseExpirySweepInterval = setInterval(() => {
+      this.recoverExpiredLeases();
+    }, 1000);
 
     // Initialize DLQ if redrive policy configured
     if (config.redrive_policy) {
@@ -578,6 +584,12 @@ export class QueueInstance {
   async shutdown(): Promise<void> {
     // Stop the delayed sweeper
     await this.delayedSweeper.stop();
+
+    // Stop lease expiry sweep
+    if (this.leaseExpirySweepInterval) {
+      clearInterval(this.leaseExpirySweepInterval);
+      this.leaseExpirySweepInterval = undefined;
+    }
   }
 
   getDLQ(): DeadLetterQueue<InternalMessage> | undefined {
