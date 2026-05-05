@@ -35,6 +35,10 @@ describe('node failure and automatic shard reassignment', () => {
             snapshotThreshold: 1000,
             maxBatchSize: 100,
             preVoteEnabled: true,
+            leaseReadEnabled: false,
+            maxClockDriftMs: 50,
+            staleReadsAllowed: false,
+            proposalTimeoutMs: 5000,
             timerConfig: {
               electionTimeoutMinMs: 500,
               electionTimeoutMaxMs: 1500,
@@ -205,6 +209,10 @@ describe('node failure and automatic shard reassignment', () => {
           snapshotThreshold: 1000,
           maxBatchSize: 100,
           preVoteEnabled: true,
+            leaseReadEnabled: false,
+            maxClockDriftMs: 50,
+            staleReadsAllowed: false,
+            proposalTimeoutMs: 5000,
           timerConfig: {
             electionTimeoutMinMs: 500,
             electionTimeoutMaxMs: 1500,

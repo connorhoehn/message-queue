@@ -54,6 +54,12 @@ describe('FIFO ordering invariants in clustered mode (property-based)', () => {
           raftConfig: {
             dataDir: `/tmp/mq-prop-cluster-${nodeId}-${Date.now()}`,
             snapshotThreshold: 1000,
+            maxBatchSize: 100,
+            preVoteEnabled: true,
+            leaseReadEnabled: false,
+            maxClockDriftMs: 50,
+            staleReadsAllowed: false,
+            proposalTimeoutMs: 5000,
             timerConfig: {
               electionTimeoutMinMs: 500,
               electionTimeoutMaxMs: 1500,
