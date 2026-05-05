@@ -1,42 +1,57 @@
 # Project Roadmap
 
-## Phase 1: Foundation — Rust + Core Integration
+## Phase 1: HTTP API + Service Foundation ✓ COMPLETE
 
-**Goal:** Rust-based message queue library with SQS-compliant semantics integrated with distributed-core.
+**Goal:** TypeScript/Node.js message queue service with SQS-compliant semantics and distributed-core integration.
 
-**Duration:** 15-25 tasks (~3-4k LOC)
+**Status:** Shipped
 
-**Deliverables:**
-- Rust project configured (Cargo.toml, linting, test framework)
-- Core primitives: Queue, Message, VisibilityTimeout
-- Integration with distributed-core for distributed state
-- Unit tests green (≥80% coverage on core paths)
-
-**Out of scope:** HTTP server, React admin UI, npm packaging
-
----
-
-## Phase 2: HTTP Server + React Admin UI
-
-**Goal:** HTTP REST API wrapping core library, React dashboard for queue management.
-
-**Deliverables:**
-- HTTP server exposing SQS-compatible REST endpoints
+**Deliverables (completed):**
+- TypeScript project with Express HTTP server
+- Core queue operations: send, receive, delete, visibility timeout, DLQ, FIFO
+- Consumer groups with partition assignment and offset management
 - React 18 admin dashboard for queue management
-- Message inspection, DLQ redrive, consumer group monitoring
-- CLI tools for operator tasks
+- CLI tools for queue operations and admin tasks
+- distributed-core integration for queue primitives
+- 80%+ test coverage (unit + integration tests)
 
 ---
 
-## Phase 3: SQS Protocol Layer
+## Phase 2: Clustering + Multi-Node Coordination 🔄 IN PROGRESS
 
-**Goal:** Full AWS SQS API compatibility with advanced features.
+**Goal:** Extend single-node service to multi-node cluster with Raft consensus and distributed queue ownership.
+
+**Status:** Preparing — cluster integration 70% complete; test stabilization ongoing
 
 **Deliverables:**
-- Full AWS SQS API compatibility
-- boto3 client support
-- Advanced features: message replay, quota management, cross-DC replication
-- Performance benchmarks and E2E test suite
+- Raft entity registry for distributed queue ownership ✓
+- Consistent hashing for queue-to-node assignment ✓
+- Request forwarding to owner nodes ✓
+- Cluster-aware consumer groups (RaftConsumerGroup) ✓
+- DNS-based seed discovery for K8s StatefulSets ✓
+- Health/readiness probes (in progress)
+- Graceful shutdown with partition handoff (in progress)
+- Cluster integration tests (14/34 suites failing, fixing)
+
+**Next up:**
+- Stabilize cluster tests (Raft leader election timing, queue routing)
+- Cluster load testing and chaos engineering
+- Production-grade shutdown and partition migration
+
+---
+
+## Phase 3: Production Hardening
+
+**Goal:** Cross-DC replication, persistence, observability, and performance optimization.
+
+**Deliverables:**
+- Cross-DC replication via distributed-core
+- WAL persistence with Raft snapshots
+- Advanced observability (tracing, metrics, dashboard)
+- Performance benchmarks (10k+ msgs/sec per node)
+- Chaos testing (node failures, network partitions)
+- K8s Helm charts and deployment manifests
+- SLA monitoring and alerting
 
 ---
 
