@@ -9,6 +9,31 @@ describe('FIFO ordering invariants in clustered mode (property-based)', () => {
   let nodes: Array<{ cluster: Cluster; queueService: QueueService; nodeId: string }> = [];
   const basePort = 28000 + Math.floor(Math.random() * 1000);
 
+  // Helper function to wait for queue ownership to replicate across cluster
+  async function waitForQueueOwnership(queueName: string, timeoutMs = 5000): Promise<void> {
+    const startTime = Date.now();
+    while (Date.now() - startTime < timeoutMs) {
+      let allNodesAware = true;
+      for (const node of nodes) {
+        try {
+          const route = node.cluster.router.route(queueName);
+          if (!route) {
+            allNodesAware = false;
+            break;
+          }
+        } catch {
+          allNodesAware = false;
+          break;
+        }
+      }
+      if (allNodesAware) {
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error(`Queue ownership for ${queueName} did not replicate within ${timeoutMs}ms`);
+  }
+
   beforeAll(async () => {
     // Start 3-node cluster
     for (let i = 0; i < 3; i++) {
@@ -73,7 +98,7 @@ describe('FIFO ordering invariants in clustered mode (property-based)', () => {
         await cluster.stop();
       })
     );
-  }, 15000);
+  }, 30000);
 
   test('FIFO ordering maintained within message group across nodes', async () => {
     // Wait for leader to be stable before test runs
@@ -108,7 +133,7 @@ describe('FIFO ordering invariants in clustered mode (property-based)', () => {
             },
           });
 
-          await new Promise((resolve) => setTimeout(resolve, 500));
+          await waitForQueueOwnership(queueName);
 
           // Send messages from different nodes (round-robin or random)
           const sentMessages: string[] = [];
@@ -196,7 +221,7 @@ describe('FIFO ordering invariants in clustered mode (property-based)', () => {
             },
           });
 
-          await new Promise((resolve) => setTimeout(resolve, 500));
+          await waitForQueueOwnership(queueName);
 
           // Send same message multiple times from different nodes with same dedup ID
           for (let i = 0; i < duplicateCount; i++) {
@@ -274,7 +299,7 @@ describe('FIFO ordering invariants in clustered mode (property-based)', () => {
             },
           });
 
-          await new Promise((resolve) => setTimeout(resolve, 500));
+          await waitForQueueOwnership(queueName);
 
           // Send messages from node-0
           for (let i = 0; i < messageCount; i++) {

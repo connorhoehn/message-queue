@@ -474,4 +474,20 @@ export class QueueService {
   } {
     return consumerGroupManager.getGroupInfo(groupId);
   }
+
+  async shutdownAll(timeoutMs?: number): Promise<void> {
+    // Shutdown all queue instances
+    const shutdownPromises = Array.from(this.queues.values()).map((queue) => queue.shutdown());
+
+    if (timeoutMs) {
+      await Promise.race([
+        Promise.all(shutdownPromises),
+        new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+      ]);
+    } else {
+      await Promise.all(shutdownPromises);
+    }
+
+    logger.info({ queueCount: this.queues.size }, 'All queues shut down');
+  }
 }
