@@ -443,7 +443,7 @@ export class QueueInstance {
     // Check if handle has expired
     if (Date.now() > entry.expiresAtMs) {
       this.receiptHandles.delete(receipt_handle);
-      throw new Error('Receipt handle has expired');
+      throw new Error('Receipt handle expired');
     }
 
     const lease = entry.lease;
@@ -479,7 +479,7 @@ export class QueueInstance {
     // Check if handle has expired
     if (Date.now() > entry.expiresAtMs) {
       this.receiptHandles.delete(receipt_handle);
-      throw new Error('Receipt handle has expired');
+      throw new Error('Receipt handle expired');
     }
 
     const lease = entry.lease;
