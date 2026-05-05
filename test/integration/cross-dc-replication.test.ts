@@ -145,4 +145,144 @@ describe('Cross-DC Replication Integration Tests', () => {
       'Replication not initialized'
     );
   });
+
+  describe('Message replication (requires remote apply implementation)', () => {
+    beforeEach(async () => {
+      await sourceQueueService.createQueue({ queue_name: 'repl-messages' });
+      await targetQueueService.createQueue({ queue_name: 'repl-messages' });
+
+      await replicationService.initialize({
+        sourceClusterId: 'cluster-a',
+        targetClusterId: 'cluster-b',
+        policy: 'async',
+        replicationQueues: ['repl-messages'],
+      });
+
+      await replicationService.startReplication();
+    });
+
+    afterEach(async () => {
+      await replicationService.stopReplication();
+      await sourceQueueService.deleteQueue({ queue_name: 'repl-messages' });
+      await targetQueueService.deleteQueue({ queue_name: 'repl-messages' });
+    });
+
+    it('should replicate message from cluster-A to cluster-B', async () => {
+      // Send message to source cluster
+      await sourceQueueService.sendMessage({
+        queue_name: 'repl-messages',
+        message_body: 'test message for replication',
+        message_attributes: { origin: 'cluster-a' },
+      });
+
+      // Wait for async replication to complete
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+
+      // Receive from target cluster
+      const targetResponse = await targetQueueService.receiveMessage({
+        queue_name: 'repl-messages',
+        max_number_of_messages: 1,
+      });
+
+      expect(targetResponse.messages).toHaveLength(1);
+      expect(targetResponse.messages[0].body).toBe('test message for replication');
+      expect(targetResponse.messages[0].attributes.origin).toBe('cluster-a');
+    });
+
+    it('should handle bidirectional replication', async () => {
+      const targetReplication = new CrossDCReplicationService(targetQueueService);
+      await targetReplication.initialize({
+        sourceClusterId: 'cluster-b',
+        targetClusterId: 'cluster-a',
+        policy: 'async',
+        replicationQueues: ['repl-messages'],
+      });
+      await targetReplication.startReplication();
+
+      // Send from A to B
+      await sourceQueueService.sendMessage({
+        queue_name: 'repl-messages',
+        message_body: 'from A to B',
+      });
+
+      // Send from B to A
+      await targetQueueService.sendMessage({
+        queue_name: 'repl-messages',
+        message_body: 'from B to A',
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+
+      // Check A received message from B
+      const responseA = await sourceQueueService.receiveMessage({
+        queue_name: 'repl-messages',
+        max_number_of_messages: 10,
+      });
+
+      // Check B received message from A
+      const responseB = await targetQueueService.receiveMessage({
+        queue_name: 'repl-messages',
+        max_number_of_messages: 10,
+      });
+
+      const messagesInA = responseA.messages.map((m) => m.body);
+      const messagesInB = responseB.messages.map((m) => m.body);
+
+      expect(messagesInA).toContain('from B to A');
+      expect(messagesInB).toContain('from A to B');
+
+      await targetReplication.stopReplication();
+    });
+
+    it('should resolve conflicts with last-write-wins', async () => {
+      // Send two messages with same dedup ID to both clusters
+      const dedupId = 'conflict-test-id';
+
+      await sourceQueueService.sendMessage({
+        queue_name: 'repl-messages',
+        message_body: 'version A',
+        message_deduplication_id: dedupId,
+      });
+
+      await targetQueueService.sendMessage({
+        queue_name: 'repl-messages',
+        message_body: 'version B',
+        message_deduplication_id: dedupId,
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+
+      // Both clusters should resolve to the same version (last-write-wins)
+      // This is a simplified test - real conflict resolution is more complex
+      const responseA = await sourceQueueService.receiveMessage({
+        queue_name: 'repl-messages',
+        max_number_of_messages: 10,
+      });
+
+      const responseB = await targetQueueService.receiveMessage({
+        queue_name: 'repl-messages',
+        max_number_of_messages: 10,
+      });
+
+      // At least one cluster should have exactly one message with this dedup ID
+      const totalMessages = responseA.messages.length + responseB.messages.length;
+      expect(totalMessages).toBeGreaterThanOrEqual(1);
+    });
+
+    it('should update replication lag metric', async () => {
+      await sourceQueueService.sendMessage({
+        queue_name: 'repl-messages',
+        message_body: 'lag test message',
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 500));
+
+      const status = replicationService.getReplicationStatus();
+
+      // Replication lag should be tracked
+      expect(status.lagMs).toBeDefined();
+      expect(typeof status.lagMs).toBe('number');
+      expect(status.lagMs).toBeGreaterThanOrEqual(0);
+    });
+  });
 });

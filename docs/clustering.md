@@ -1,269 +1,219 @@
 # Clustering Architecture
 
-This document explains how message-queue uses distributed-core's Raft primitives for multi-node clustering.
+This document describes how the message queue service operates in a multi-node
+cluster using primitives from `distributed-core`.
 
 ## Overview
 
-The message-queue service can run as a distributed cluster with multiple nodes coordinating via Raft consensus. Key capabilities:
+The message queue uses a **distributed ownership model** where:
+- Each queue is assigned to a single **owner node** via consistent hashing
+- Queue operations are replicated across nodes using **Raft consensus**
+- Clients can send requests to **any node**, which transparently forwards to the owner
+- Leader election ensures queue operations maintain strong consistency
 
-- **Queue sharding**: Queues are distributed across nodes using consistent hashing
-- **Replication**: Queue operations are replicated to multiple nodes for fault tolerance  
-- **Leader election**: Each queue shard has a Raft-elected leader that processes writes
-- **Request forwarding**: Clients can connect to any node; requests automatically route to queue owners
-- **Automatic failover**: When a node fails, its queues are reassigned to healthy nodes
+## Core Components
 
-## Architecture Components
+### 1. Raft Entity Registry
 
-### 1. Cluster Manager (`src/services/ClusterManager.ts`)
+Queues are registered as Raft entities in `distributed-core`'s `RaftEntityRegistry`.
+This provides:
+- **Consensus-based queue ownership**: Queue metadata and operations are committed through Raft
+- **Automatic failover**: When a leader fails, followers elect a new leader within 1-3 seconds
+- **State replication**: Queue state is replicated across `REPLICATION_FACTOR` nodes (default: 3)
 
-Initializes and manages the distributed-core `Cluster` instance. Responsibilities:
-
-- Resolves seed nodes from Kubernetes StatefulSet DNS (with exponential backoff for DNS delays)
-- Creates cluster with TCP/WebSocket transport, Raft entity registry, and HashPlacement
-- Configures Raft timers (election: 1-3s, heartbeat: 100ms)
-- Provides singleton access to the cluster instance
-
-**Configuration** (via environment variables):
-```
-NODE_ID=message-queue-0
-SEED_NODES=message-queue-0.message-queue-headless:9090,message-queue-1.message-queue-headless:9090
-CLUSTER_BASE_PORT=9090
-CLUSTER_TRANSPORT=tcp
-RAFT_DATA_DIR=/data/raft
-RAFT_SNAPSHOT_THRESHOLD=1000
-REPLICATION_FACTOR=3
-CLUSTER_ENABLED=true
-```
-
-### 2. Queue Ownership Model
-
-Queues are assigned to nodes using **consistent hashing** (HashPlacement with 100 virtual nodes per physical node):
-
+Configuration in `ClusterManager.ts`:
 ```typescript
-// ClusterManager creates cluster with HashPlacement
-placement: new HashPlacement(100)
-```
-
-When a queue is created:
-1. QueueService calls `cluster.router.claim(queueName)` to register ownership
-2. The consistent hash ring determines which node owns this queue
-3. The EntityRegistry replicates this ownership information via Raft
-
-**Benefits**:
-- Minimal queue migration when nodes join/leave (only affected ranges move)
-- Even distribution across nodes
-- Predictable routing (same queue name always hashes to same node)
-
-### 3. Request Forwarding (`src/services/QueueService.ts`)
-
-When an HTTP request arrives at a non-owner node, it's transparently forwarded to the owning node:
-
-```typescript
-private async executeOrForward<T>(
-  queueName: string,
-  operation: string,
-  localHandler: () => Promise<T>
-): Promise<T> {
-  if (!this.cluster) {
-    return localHandler(); // Single-node mode
-  }
-
-  const route = this.cluster.router.route(queueName);
-  
-  if (!route || route.nodeId === this.cluster.clusterManager.getNodeId()) {
-    // We own this queue - execute locally
-    return localHandler();
-  }
-
-  // Forward to owning node
-  return this.cluster.peer.requestPeer<any, T>(
-    route.nodeId,
-    `queue:${operation}`,
-    { queue_name: queueName, /* ... */ },
-    { timeoutMs: 5000 }
-  );
+registry: {
+  type: 'raft',
+  raftConfig: {
+    dataDir: RAFT_DATA_DIR,           // Persistent storage for Raft log
+    snapshotThreshold: 1000,          // Snapshot after 1000 log entries
+    timerConfig: {
+      electionTimeoutMinMs: 1000,     // Min time before election
+      electionTimeoutMaxMs: 3000,     // Max time before election
+      heartbeatIntervalMs: 100,       // Leader heartbeat frequency
+    },
+  },
 }
 ```
 
-**Peer request handlers** are registered for all queue operations:
-- `queue:send`, `queue:sendBatch`
-- `queue:receive`
-- `queue:delete`, `queue:deleteQueue`
-- `queue:changeVisibility`
-- `queue:getAttributes`, `queue:purge`
+### 2. HashPlacement — Queue-to-Node Assignment
 
-This enables location-transparent operations - clients don't need to know which node owns which queue.
+`distributed-core`'s `HashPlacement` uses consistent hashing to assign queues to nodes:
+- **Virtual nodes**: Each physical node gets 100 virtual nodes on the hash ring
+- **Minimal rebalancing**: When nodes join/leave, only affected ranges migrate
+- **Deterministic routing**: All nodes agree on queue ownership via the same hash function
 
-### 4. Raft Consensus for Queue Operations
-
-Each queue is backed by a Raft-replicated entity. Write operations follow this path:
-
-1. **Propose**: Client sends write (e.g., `sendMessage`) to any node
-2. **Forward**: Non-owner nodes forward to the owner via PeerMessaging
-3. **Raft propose**: Owner node proposes the operation to its Raft group
-4. **Replicate**: Operation log entry is replicated to majority of nodes
-5. **Commit**: Once majority acknowledges, the operation commits
-6. **Apply**: Committed operation is applied to the local `InMemoryBatchedQueue`
-7. **Respond**: Success returned to client
-
-**Key distributed-core APIs used**:
-- `EntityRegistry.proposeEntity()`: Register queue ownership
-- `Cluster.router.claim()`: Claim queue ownership in the hash ring
-- `Cluster.router.route()`: Determine owner of a queue
-- `PeerMessaging.requestPeer()`: Forward requests to remote nodes
-- `RaftEntityRegistry`: Raft-backed entity ownership (configured in ClusterManager)
-
-### 5. Leader Election
-
-Raft handles leader election automatically. For each queue shard:
-
-- The EntityRegistry elects a leader via Raft consensus
-- Only the leader processes write operations
-- Followers forward writes to the leader (via request forwarding)
-- On leader failure, Raft re-elects a new leader within election timeout (1-3s)
-
-**Role changes** are handled internally by distributed-core's Raft implementation. The RaftNode emits:
-- `'role-change'`: Follower ↔ Candidate ↔ Leader transitions
-- `'leader-change'`: New leader elected
-
-### 6. Read Path
-
-Read operations (e.g., `receiveMessage`) can be served by any replica:
-
-- **Bounded-staleness reads**: Followers can serve reads with `maxStalenessMs` bound
-- **Lease-based reads**: Leader uses read leases to serve linearizable reads without quorum
-- **Request forwarding**: Non-owner nodes forward to owner (which may be leader or follower)
-
-Currently, all reads are forwarded to the queue owner for simplicity. Future optimization: followers could serve reads with bounded staleness.
-
-### 7. Consumer Group Coordination
-
-Consumer groups are also Raft-replicated using `ConsumerGroupStateMachine`:
-
-- **Join/Leave**: Consumer registration is replicated across nodes
-- **Heartbeat**: Heartbeats are forwarded to the group coordinator node
-- **Rebalance**: Partition assignments are coordinated via Raft consensus
-- **Offset commits**: Consumer offsets are replicated for durability
-
-**distributed-core APIs**:
-- `ConsumerGroupStateMachine`: Raft state machine for consumer groups
-- Commands: `cg-join`, `cg-leave`, `cg-heartbeat`, `cg-rebalance`
-- Facades: `RaftConsumerGroup`, `InMemoryConsumerGroup`
-
-### 8. Failure Handling
-
-**Node failure** (detected via gossip/heartbeat timeout):
-1. ClusterManager emits `'member-left'` event
-2. ResourceRouter emits `'resource:orphaned'` for queues owned by dead node
-3. Consistent hash ring recomputes ownership (removes dead node)
-4. Surviving nodes claim orphaned queues via `router.claim()`
-5. Raft re-elects leaders for affected shards
-
-**Network partition**:
-- Minority partitions cannot commit writes (need quorum)
-- Reads may serve stale data (bounded by `maxStalenessMs`)
-- When partition heals, Raft reconciles state
-
-**Split brain prevention**: Raft's quorum requirement (majority of nodes) prevents split brain.
-
-## Deployment
-
-### Kubernetes StatefulSet
-
-Helm chart deploys message-queue as a StatefulSet with:
-- Stable network identities (`message-queue-0`, `message-queue-1`, `message-queue-2`)
-- Headless service for pod-to-pod DNS
-- Persistent volumes for Raft data (`/data/raft`)
-
-**Seed node discovery**:
-```yaml
-env:
-  - name: SEED_NODES
-    value: "message-queue-0.message-queue-headless:9090,message-queue-1.message-queue-headless:9090"
+Queue ownership is claimed when a queue is created:
+```typescript
+await cluster.router.claim(queue_name);
 ```
 
-ClusterManager uses DNS resolver with exponential backoff to handle DNS propagation delays during StatefulSet startup.
-
-### Scaling
-
-**Scale up** (add nodes):
-1. Kubernetes creates new pod(s)
-2. New pod resolves seed nodes and joins cluster
-3. Consistent hash ring rebalances - some queues move to new node
-4. Old owners transfer state to new owners
-
-**Scale down** (remove nodes):
-1. Kubernetes sends SIGTERM to pod(s)
-2. ClusterManager calls `cluster.stop()` for graceful leave
-3. Remaining nodes detect departure
-4. Queues are reassigned to surviving nodes
-
-**Recommended**: Scale in increments of 1-2 nodes to minimize churn.
-
-## Monitoring & Debugging
-
-### Metrics
-
-Prometheus metrics for cluster health:
-- `mq_cluster_nodes_total`: Number of nodes in cluster
-- `mq_cluster_leader_elections_total`: Leader election count
-- `mq_raft_proposals_total`: Raft proposals submitted
-- `mq_raft_commits_total`: Raft commits applied
-- `mq_request_forwards_total`: Requests forwarded to other nodes
-- `mq_failovers_total`: Node failover events
-
-### Logs
-
-Key log events:
-- `"Creating cluster instance"`: Cluster startup
-- `"Claimed queue ownership"`: Queue assigned to this node
-- `"Forwarding request to owner"`: Request routed to remote node
-- `"Failed to forward request"`: Forwarding error (check network/node health)
-
-### CLI Introspection
-
-```bash
-# Check cluster status
-npx tsx src/cli/index.ts cluster status
-
-# List queue ownership
-npx tsx src/cli/index.ts cluster queues
-
-# Show node membership
-npx tsx src/cli/index.ts cluster members
+The router checks local ownership:
+```typescript
+cluster.router.isLocal(queue_name);  // Returns true if this node owns the queue
 ```
 
-### Common Issues
+### 3. Request Forwarding (PeerMessaging)
 
-**Queue not found after node restart**:
-- Check if queue was registered in EntityRegistry
-- Verify Raft data directory is persistent (mounted PVC)
-- Check logs for "Failed to claim queue ownership"
+When a request arrives at a non-owner node, it's transparently forwarded to the owner
+via `distributed-core`'s `PeerMessaging`:
 
-**High request forwarding latency**:
-- Check network latency between nodes
-- Consider enabling connection pooling (task #672)
-- Verify nodes are in same region/zone
+```typescript
+await cluster.router.handleOrForward(
+  queueName,
+  'sendMessage',
+  requestPayload,
+  localHandler
+);
+```
 
-**Cluster won't form**:
-- Check SEED_NODES configuration
-- Verify pod DNS is working (`nslookup message-queue-0.message-queue-headless`)
-- Check ClusterManager logs for DNS resolution errors
+The forwarding middleware (`forwardingMiddleware.ts`) intercepts HTTP requests and:
+1. Checks if the current node owns the target queue
+2. If not, looks up the owner node via `getQueueOwner(queueName)`
+3. Forwards the request using `executeOrForward()`
+4. Returns the owner's response to the client
 
-**Raft leader election storms**:
-- Check network stability between nodes
-- Verify Raft timers are appropriate for your network latency
-- Look for `'role-change'` log spam
+**Benefits**:
+- Clients don't need to track queue ownership
+- Location-transparent API — send to any node's `/api/v1/queues/{name}/messages`
+- No client-side routing logic required
 
-## References
+### 4. Leader Election
 
-- **distributed-core docs**: [Cluster API](https://github.com/connorhoehn/distributed-core/blob/main/docs/cluster.md)
-- **Raft paper**: [In Search of an Understandable Consensus Algorithm](https://raft.github.io/raft.pdf)
-- **Consistent hashing**: [Dynamo paper](https://www.allthingsdistributed.com/files/amazon-dynamo-sosp2007.pdf)
+For each queue, Raft elects a **leader node** that processes write operations:
+- **Writes** (send, delete, visibility changes) go through the leader
+- **Reads** (receive, inspect) can be served by followers with bounded staleness
 
-## Future Enhancements
+Leadership is managed automatically by the Raft protocol:
+- Leader sends heartbeats every 100ms
+- If a follower doesn't receive a heartbeat within 1-3 seconds, it triggers an election
+- New leader elected within one election timeout
 
-- **Cross-DC replication**: Replicate queues across data centers for geo-redundancy
-- **Read replicas**: Serve reads from followers with bounded staleness
-- **Partition migration**: Live migration of queues between nodes without downtime
-- **Admission control**: Rate limit queue operations during cluster rebalance
+### 5. DNS-Based Seed Discovery
+
+In Kubernetes StatefulSet deployments, nodes discover each other via DNS:
+
+**Helm ConfigMap** sets `SEED_NODES` to pod FQDNs:
+```
+SEED_NODES=mq-message-queue-0.mq-message-queue-headless:9090,mq-message-queue-1.mq-message-queue-headless:9090
+```
+
+`ClusterManager` resolves these with exponential backoff (5 retries, 500ms-8s intervals)
+to handle the common case where pods start before their DNS entries are available.
+
+See `src/services/DNSResolver.ts` for retry logic.
+
+## Configuration Reference
+
+All cluster settings are configured via environment variables. Set `CLUSTER_ENABLED=true`
+to enable multi-node mode.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `CLUSTER_ENABLED` | `false` | Master switch for clustering. Must be `true` for multi-node. |
+| `NODE_ID` | `node-{timestamp}` | Unique node identifier. Use K8s `POD_NAME` in production. |
+| `SEED_NODES` | `[]` | Comma-separated list of `host:port` for bootstrap. |
+| `CLUSTER_BASE_PORT` | `9090` | Port for Raft/gossip communication. |
+| `CLUSTER_TRANSPORT` | `tcp` | Transport layer: `tcp` or `ws` (WebSocket). |
+| `RAFT_DATA_DIR` | `./data/raft` | Directory for Raft log and snapshots. Mount a PVC here. |
+| `RAFT_SNAPSHOT_THRESHOLD` | `1000` | Log entries before triggering a snapshot. |
+| `REPLICATION_FACTOR` | `3` | Number of replicas per queue. |
+
+## Request Flow
+
+### Send Message (Write Operation)
+
+1. Client sends POST `/api/v1/queues/my-queue/messages` to **Node A**
+2. Forwarding middleware checks: does Node A own `my-queue`?
+   - **Yes**: Execute locally, return response
+   - **No**: Look up owner (Node B), forward via PeerMessaging
+3. Owner Node B receives forwarded request
+4. Node B (as Raft leader for `my-queue`) proposes the operation to Raft
+5. Raft replicates to majority (≥2 of 3 nodes)
+6. Once committed, Node B applies the message to its local `BatchedQueue`
+7. Node B returns response → Node A → Client
+
+### Receive Message (Read Operation)
+
+1. Client sends POST `/api/v1/queues/my-queue/receive` to **Node C**
+2. Forwarding middleware checks ownership
+3. If Node C is not the owner, forwards to owner Node D
+4. Node D leases messages from its local `BatchedQueue` (bounded staleness allowed)
+5. Returns messages with receipt handles → Node C → Client
+
+## Failover Behavior
+
+### Leader Failure
+
+When a Raft leader crashes:
+1. Followers detect missing heartbeats within 1-3 seconds
+2. Followers initiate election, vote for new leader
+3. New leader elected, takes over queue ownership
+4. In-flight operations that didn't reach consensus are retried by clients (5xx errors)
+5. Committed operations survive (replicated to majority)
+
+### Node Join
+
+When a new node joins:
+1. Node resolves seed nodes and joins gossip ring
+2. Raft groups add the new node as a learner (non-voting replica)
+3. Once caught up, promoted to full voter
+4. Hash ring rebalances: some queues migrate to the new node
+5. Clients automatically discover new ownership via forwarding
+
+### Node Leave (Graceful)
+
+When a node is shutting down (SIGTERM):
+1. Server stops accepting new connections (`/ready` returns 503)
+2. In-flight requests complete within `SHUTDOWN_TIMEOUT_MS` (default 30s)
+3. Raft leadership transferred to another node
+4. Node calls `cluster.stop()` to notify peers
+5. Peers immediately rebalance, no election timeout delay
+
+## Architecture Decisions
+
+### Why Raft for Queue State?
+
+- **Strong consistency**: Guarantees acknowledged messages exist on majority
+- **Automatic failover**: No operator intervention when leaders fail
+- **Built into distributed-core**: Reuses battle-tested Raft implementation
+
+### Why Consistent Hashing for Ownership?
+
+- **Minimal disruption**: Only ~1/N queues migrate when nodes join/leave
+- **Predictable placement**: All nodes agree on ownership deterministically
+- **Scalability**: Adding nodes distributes load linearly
+
+### Why Forward Instead of Redirect?
+
+**Forwarding** (Node A → Node B → Node A → Client):
+- Client doesn't need retry logic
+- No exposed internal cluster topology
+- Simpler client libraries
+
+**Redirect** (Node A → 307 to Node B → Client → Node B):
+- One fewer network hop
+- Requires smart clients that follow redirects
+- Exposes internal node addresses
+
+We chose forwarding for simplicity. Operators can set up a K8s Service with
+`sessionAffinity: ClientIP` to reduce cross-node forwarding overhead.
+
+## Operational Recommendations
+
+1. **Mount persistent volumes** for `RAFT_DATA_DIR` so Raft state survives pod restarts.
+2. **Use StatefulSets** with stable network identities for seed node discovery.
+3. **Set proper resource limits** to prevent noisy-neighbor OOM kills mid-election.
+4. **Monitor Raft metrics** exposed at `/metrics`:
+   - `raft_leader_changes_total` — high churn indicates instability
+   - `raft_log_entries` — growing unbounded suggests snapshot issues
+5. **Use odd-numbered clusters** (3, 5, 7) for majority quorum tolerance.
+
+## See Also
+
+- **Implementation**: `src/services/ClusterManager.ts`, `src/services/QueueService.ts`
+- **Forwarding logic**: `src/api/forwardingMiddleware.ts`
+- **Configuration parsing**: `src/config.ts`
+- **DNS resolution**: `src/services/DNSResolver.ts`
+- **distributed-core docs**: https://github.com/connorhoehn/distributed-core

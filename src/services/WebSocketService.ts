@@ -6,6 +6,7 @@ import { v4 as uuidv4 } from 'uuid';
 import logger from '../logger.js';
 import type { QueueService } from './QueueService.js';
 import type { Message } from '../types/index.js';
+import { metricsCollector } from '../api/metrics.js';
 
 interface QueueSubscription {
   queueName: string;
@@ -13,7 +14,6 @@ interface QueueSubscription {
   ws: WebSocket;
   acknowledgmentEnabled: boolean;
   pendingAcks: Set<string>; // Message IDs awaiting acknowledgment
-  eventListener?: () => void; // Event listener for message-available events
 }
 
 export class WebSocketService {
@@ -21,8 +21,7 @@ export class WebSocketService {
   private subscriptions: Map<string, QueueSubscription[]> = new Map(); // queueName -> subscribers
   private clientSubscriptions: Map<WebSocket, QueueSubscription> = new Map(); // ws -> subscription
   private queueService: QueueService;
-  private messagePollers: Map<string, NodeJS.Timeout> = new Map(); // queueName -> interval (fallback)
-  private eventDrivenQueues: Set<string> = new Set(); // Queues using event-driven push
+  private messagePollers: Map<string, NodeJS.Timeout> = new Map(); // queueName -> interval
 
   constructor(server: Server, queueService: QueueService) {
     this.queueService = queueService;
@@ -41,6 +40,9 @@ export class WebSocketService {
   private handleConnection(ws: WebSocket, req: any) {
     const clientId = uuidv4();
     logger.info({ clientId, url: req.url }, 'WebSocket client connected');
+
+    // Update connection count
+    metricsCollector.setWsConnectionsActive(this.wss.clients.size);
 
     ws.on('message', (data) => {
       this.handleMessage(ws, clientId, data);
@@ -98,6 +100,11 @@ export class WebSocketService {
 
     // Check if queue exists
     try {
+      const queue = this.queueService.getQueue(queueName);
+      if (!queue) {
+        throw new Error(`Queue ${queueName} not found`);
+      }
+
       // Create subscription
       const subscription: QueueSubscription = {
         queueName,
@@ -114,16 +121,31 @@ export class WebSocketService {
       this.subscriptions.get(queueName)!.push(subscription);
       this.clientSubscriptions.set(ws, subscription);
 
-      // Try event-driven push first, fall back to polling
-      if (!this.eventDrivenQueues.has(queueName) && !this.messagePollers.has(queueName)) {
-        const success = this.startEventDrivenPush(queueName);
-        if (!success) {
-          // Fall back to polling if event subscription fails
+      // Subscribe to event-driven push or start polling as fallback
+      const isFirstSubscriber = this.subscriptions.get(queueName)!.length === 1;
+      if (isFirstSubscriber) {
+        try {
+          // Try event-driven approach
+          const messageAvailableHandler = async () => {
+            await this.pollQueue(queueName);
+          };
+          queue.on('messageAvailable', messageAvailableHandler);
+          // Store handler for cleanup
+          (queue as any).__wsHandler = messageAvailableHandler;
+
+          // Also start polling as fallback (with longer interval)
+          this.startQueuePoller(queueName, 5000); // 5s fallback poll
+        } catch (err) {
+          logger.warn({ queueName, error: err }, 'Event subscription failed, using polling only');
           this.startQueuePoller(queueName);
         }
       }
 
       logger.info({ clientId, queueName, acknowledgmentEnabled }, 'Client subscribed to queue');
+
+      // Update subscription count
+      const totalSubs = Array.from(this.subscriptions.values()).reduce((sum, subs) => sum + subs.length, 0);
+      metricsCollector.setWsSubscriptionsActive(totalSubs);
 
       this.sendToClient(ws, {
         type: 'subscribed',
@@ -151,9 +173,14 @@ export class WebSocketService {
       if (index !== -1) {
         subscribers.splice(index, 1);
 
-        // Stop polling if no more subscribers
+        // Stop polling and cleanup event listener if no more subscribers
         if (subscribers.length === 0) {
           this.stopQueuePoller(queueName);
+          const queue = this.queueService.getQueue(queueName);
+          if (queue && (queue as any).__wsHandler) {
+            queue.removeListener('messageAvailable', (queue as any).__wsHandler);
+            delete (queue as any).__wsHandler;
+          }
           this.subscriptions.delete(queueName);
         }
       }
@@ -162,6 +189,10 @@ export class WebSocketService {
     this.clientSubscriptions.delete(ws);
 
     logger.info({ clientId, queueName }, 'Client unsubscribed from queue');
+
+    // Update subscription count
+    const totalSubs = Array.from(this.subscriptions.values()).reduce((sum, subs) => sum + subs.length, 0);
+    metricsCollector.setWsSubscriptionsActive(totalSubs);
 
     this.sendToClient(ws, {
       type: 'unsubscribed',
@@ -195,6 +226,7 @@ export class WebSocketService {
       })
       .then(() => {
         logger.info({ clientId, queueName: subscription.queueName, messageId }, 'Message acknowledged and deleted');
+        metricsCollector.incrementWsAcks();
         this.sendToClient(ws, {
           type: 'ack-confirmed',
           messageId,
@@ -217,22 +249,11 @@ export class WebSocketService {
       if (subscribers) {
         const index = subscribers.findIndex((sub) => sub.ws === ws);
         if (index !== -1) {
-          const subscription = subscribers[index];
-
-          // Remove event listener if present
-          if (subscription.eventListener) {
-            const queueInstance = this.queueService.getQueue(queueName);
-            if (queueInstance) {
-              (queueInstance as any).messageAvailableEmitter?.removeListener('message-available', subscription.eventListener);
-            }
-          }
-
           subscribers.splice(index, 1);
 
-          // Stop polling/events if no more subscribers
+          // Stop polling if no more subscribers
           if (subscribers.length === 0) {
             this.stopQueuePoller(queueName);
-            this.stopEventDrivenPush(queueName);
             this.subscriptions.delete(queueName);
           }
         }
@@ -240,88 +261,25 @@ export class WebSocketService {
 
       this.clientSubscriptions.delete(ws);
       logger.info({ clientId, queueName }, 'Client disconnected');
+
+      // Update subscription count
+      const totalSubs = Array.from(this.subscriptions.values()).reduce((sum, subs) => sum + subs.length, 0);
+      metricsCollector.setWsSubscriptionsActive(totalSubs);
     } else {
       logger.info({ clientId }, 'Client disconnected (no subscription)');
     }
+
+    // Update connection count
+    metricsCollector.setWsConnectionsActive(this.wss.clients.size);
   }
 
-  private startEventDrivenPush(queueName: string): boolean {
-    try {
-      const queueInstance = this.queueService.getQueue(queueName);
-      if (!queueInstance) {
-        logger.warn({ queueName }, 'Queue not found, cannot setup event-driven push');
-        return false;
-      }
-
-      const emitter = (queueInstance as any).messageAvailableEmitter;
-      if (!emitter || typeof emitter.on !== 'function') {
-        logger.warn({ queueName }, 'Queue does not support message-available events, falling back to polling');
-        return false;
-      }
-
-      // Subscribe to message-available events
-      const eventHandler = () => {
-        // Immediately poll when notified of new messages
-        this.pollQueue(queueName).catch((error) => {
-          logger.error({ queueName, error }, 'Failed to poll queue on message-available event');
-        });
-      };
-
-      emitter.on('message-available', eventHandler);
-      this.eventDrivenQueues.add(queueName);
-
-      // Store event handler reference for cleanup
-      const subscribers = this.subscriptions.get(queueName);
-      if (subscribers) {
-        subscribers.forEach((sub) => {
-          sub.eventListener = eventHandler;
-        });
-      }
-
-      logger.info({ queueName }, 'Started event-driven push');
-      return true;
-    } catch (error) {
-      logger.error({ queueName, error }, 'Failed to setup event-driven push');
-      return false;
-    }
-  }
-
-  private stopEventDrivenPush(queueName: string) {
-    if (!this.eventDrivenQueues.has(queueName)) {
-      return;
-    }
-
-    try {
-      const queueInstance = this.queueService.getQueue(queueName);
-      if (queueInstance) {
-        const emitter = (queueInstance as any).messageAvailableEmitter;
-        if (emitter) {
-          // Remove all listeners for this queue
-          const subscribers = this.subscriptions.get(queueName);
-          if (subscribers) {
-            subscribers.forEach((sub) => {
-              if (sub.eventListener) {
-                emitter.removeListener('message-available', sub.eventListener);
-              }
-            });
-          }
-        }
-      }
-
-      this.eventDrivenQueues.delete(queueName);
-      logger.info({ queueName }, 'Stopped event-driven push');
-    } catch (error) {
-      logger.error({ queueName, error }, 'Failed to stop event-driven push');
-    }
-  }
-
-  private startQueuePoller(queueName: string) {
+  private startQueuePoller(queueName: string, intervalMs = 1000) {
     const interval = setInterval(async () => {
       await this.pollQueue(queueName);
-    }, 1000); // Poll every 1 second (fallback mode)
+    }, intervalMs);
 
     this.messagePollers.set(queueName, interval);
-    logger.info({ queueName }, 'Started queue poller (fallback mode)');
+    logger.info({ queueName, intervalMs }, 'Started queue poller');
   }
 
   private stopQueuePoller(queueName: string) {
@@ -387,6 +345,8 @@ export class WebSocketService {
       timestamp: new Date().toISOString(),
     });
 
+    metricsCollector.incrementWsMessagesPushed();
+
     // Auto-delete if acknowledgment not enabled
     if (!acknowledgmentEnabled && message.receipt_handle) {
       this.queueService
@@ -412,11 +372,6 @@ export class WebSocketService {
       clearInterval(interval);
     }
     this.messagePollers.clear();
-
-    // Stop all event-driven subscriptions
-    for (const queueName of this.eventDrivenQueues) {
-      this.stopEventDrivenPush(queueName);
-    }
 
     // Close all connections
     this.wss.clients.forEach((client) => {

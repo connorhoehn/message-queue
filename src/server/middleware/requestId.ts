@@ -2,7 +2,6 @@
 
 import { v4 as uuidv4 } from 'uuid';
 import type { Request, Response, NextFunction } from 'express';
-import type { IncomingMessage } from 'http';
 
 declare global {
   namespace Express {
@@ -12,11 +11,7 @@ declare global {
   }
 }
 
-declare module 'http' {
-  interface IncomingMessage {
-    requestId?: string;
-  }
-}
+// Request ID type extension for IncomingMessage if needed
 
 export function requestIdMiddleware(req: Request, res: Response, next: NextFunction): void {
   // Use existing X-Request-ID if present, otherwise generate new UUID

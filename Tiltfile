@@ -36,3 +36,36 @@ k8s_resource(
     'mq-message-queue-headless',
     labels=['message-queue'],
 )
+
+# Development testing buttons
+local_resource(
+    'scale-up',
+    cmd='kubectl scale statefulset mq-message-queue --replicas=5',
+    auto_init=False,
+    trigger_mode=TRIGGER_MODE_MANUAL,
+    labels=['dev-ops'],
+)
+
+local_resource(
+    'scale-down',
+    cmd='kubectl scale statefulset mq-message-queue --replicas=1',
+    auto_init=False,
+    trigger_mode=TRIGGER_MODE_MANUAL,
+    labels=['dev-ops'],
+)
+
+local_resource(
+    'trigger-failover',
+    cmd='kubectl delete pod mq-message-queue-0',
+    auto_init=False,
+    trigger_mode=TRIGGER_MODE_MANUAL,
+    labels=['dev-ops'],
+)
+
+local_resource(
+    'run-load-test',
+    cmd='npm run test:benchmarks',
+    auto_init=False,
+    trigger_mode=TRIGGER_MODE_MANUAL,
+    labels=['dev-ops'],
+)

@@ -173,7 +173,7 @@ describe('MetricsCollector', () => {
 
       // Each non-comment line should be a valid metric
       for (const line of lines) {
-        expect(line).toMatch(/^[a-z_]+(\{[^}]+\})?\s+\d+$/);
+        expect(line).toMatch(/^[a-z_]+(\{[^}]+\})?\s+[\d.]+$/);
       }
     });
   });

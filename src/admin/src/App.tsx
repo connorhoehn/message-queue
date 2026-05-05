@@ -8,6 +8,8 @@ import DLQManager from './components/DLQManager';
 import ConsumerGroupMonitor from './components/ConsumerGroupMonitor';
 import MetricsDashboard from './components/MetricsDashboard';
 import CreateQueueForm from './components/CreateQueueForm';
+import ClusterTopology from './components/ClusterTopology';
+import ReplicationStatus from './components/ReplicationStatus';
 import './App.css';
 
 function Dashboard() {
@@ -47,6 +49,11 @@ function Header() {
     status: 'unknown',
     lastChecked: new Date(),
   });
+  const [theme, setTheme] = useState<'light' | 'dark'>(() => {
+    const saved = localStorage.getItem('theme');
+    if (saved === 'light' || saved === 'dark') return saved;
+    return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  });
 
   useEffect(() => {
     const checkHealth = async () => {
@@ -63,21 +70,35 @@ function Header() {
     };
 
     checkHealth();
-    const interval = setInterval(checkHealth, 10000); // Check every 10 seconds
+    const interval = setInterval(checkHealth, 10000);
 
     return () => clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    localStorage.setItem('theme', theme);
+  }, [theme]);
+
+  const toggleTheme = () => {
+    setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));
+  };
 
   const statusClass = `status-indicator status-${serviceStatus.status}`;
 
   return (
     <header className="app-header">
       <h1>Message Queue Admin</h1>
-      <div className={statusClass}>
-        <span className="status-dot"></span>
-        {serviceStatus.status === 'healthy' && 'Service Online'}
-        {serviceStatus.status === 'unhealthy' && 'Service Offline'}
-        {serviceStatus.status === 'unknown' && 'Checking...'}
+      <div className="header-controls">
+        <button onClick={toggleTheme} className="theme-toggle" aria-label="Toggle theme">
+          {theme === 'light' ? '🌙' : '☀️'}
+        </button>
+        <div className={statusClass}>
+          <span className="status-dot"></span>
+          {serviceStatus.status === 'healthy' && 'Service Online'}
+          {serviceStatus.status === 'unhealthy' && 'Service Offline'}
+          {serviceStatus.status === 'unknown' && 'Checking...'}
+        </div>
       </div>
     </header>
   );
@@ -139,6 +160,14 @@ function Breadcrumbs() {
       return [{ label: 'Dashboard', path: '/' }, { label: 'Metrics' }];
     }
 
+    if (path === '/cluster') {
+      return [{ label: 'Dashboard', path: '/' }, { label: 'Cluster Topology' }];
+    }
+
+    if (path === '/replication') {
+      return [{ label: 'Dashboard', path: '/' }, { label: 'Replication Status' }];
+    }
+
     if (path === '/messages') {
       return [{ label: 'Dashboard', path: '/' }, { label: 'Messages' }];
     }
@@ -193,6 +222,8 @@ function AppContent() {
           <li><Link to="/dlq">DLQ</Link></li>
           <li><Link to="/consumers">Consumers</Link></li>
           <li><Link to="/metrics">Metrics</Link></li>
+          <li><Link to="/cluster">Cluster</Link></li>
+          <li><Link to="/replication">Replication</Link></li>
           <li><Link to="/settings">Settings</Link></li>
         </ul>
       </nav>
@@ -210,6 +241,8 @@ function AppContent() {
             <Route path="/dlq" element={<DLQManager />} />
             <Route path="/consumers" element={<ConsumerGroupMonitor />} />
             <Route path="/metrics" element={<MetricsDashboard />} />
+            <Route path="/cluster" element={<ClusterTopology />} />
+            <Route path="/replication" element={<ReplicationStatus />} />
             <Route path="/messages" element={<Messages />} />
             <Route path="/settings" element={<Settings />} />
           </Routes>

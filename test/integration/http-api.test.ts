@@ -342,6 +342,151 @@ describe('HTTP API Integration Tests', () => {
         .send({ target_queue_name: 'redrive-target', max_messages: 10 })
         .expect(200);
     });
+
+    test('should respect max_messages limit when DLQ has more messages than limit', async () => {
+      await request(app)
+        .post('/api/v1/queues')
+        .send({ queue_name: 'dlq-rate-source', configuration: {} })
+        .expect(201);
+      await request(app)
+        .post('/api/v1/queues')
+        .send({ queue_name: 'dlq-rate-target', configuration: {} })
+        .expect(201);
+
+      // Send 50 messages to source (simulating DLQ)
+      for (let i = 0; i < 50; i++) {
+        await request(app)
+          .post('/api/v1/queues/dlq-rate-source/messages')
+          .send({ message_body: `message-${i}` })
+          .expect(201);
+      }
+
+      // Redrive with max_messages=10
+      const response = await request(app)
+        .post('/api/v1/queues/dlq-rate-source/redrive')
+        .send({ target_queue_name: 'dlq-rate-target', max_messages: 10 })
+        .expect(200);
+
+      expect(response.body.messages_redriven).toBe(10);
+
+      // Verify 10 moved to target
+      const targetResponse = await request(app)
+        .post('/api/v1/queues/dlq-rate-target/messages/receive')
+        .send({ max_number_of_messages: 10 })
+        .expect(200);
+      expect(targetResponse.body.messages.length).toBe(10);
+
+      // Verify 40 remain in source
+      const sourceResponse = await request(app)
+        .get('/api/v1/queues/dlq-rate-source/attributes')
+        .expect(200);
+      expect(sourceResponse.body.attributes.approximate_number_of_messages).toBeGreaterThanOrEqual(40);
+    });
+
+    test('should handle max_messages greater than available messages', async () => {
+      await request(app)
+        .post('/api/v1/queues')
+        .send({ queue_name: 'dlq-small-source', configuration: {} })
+        .expect(201);
+      await request(app)
+        .post('/api/v1/queues')
+        .send({ queue_name: 'dlq-small-target', configuration: {} })
+        .expect(201);
+
+      // Send only 5 messages
+      for (let i = 0; i < 5; i++) {
+        await request(app)
+          .post('/api/v1/queues/dlq-small-source/messages')
+          .send({ message_body: `message-${i}` })
+          .expect(201);
+      }
+
+      // Redrive with max_messages=100 (more than available)
+      const response = await request(app)
+        .post('/api/v1/queues/dlq-small-source/redrive')
+        .send({ target_queue_name: 'dlq-small-target', max_messages: 100 })
+        .expect(200);
+
+      expect(response.body.messages_redriven).toBe(5);
+
+      // Verify all 5 moved
+      const targetResponse = await request(app)
+        .post('/api/v1/queues/dlq-small-target/messages/receive')
+        .send({ max_number_of_messages: 10 })
+        .expect(200);
+      expect(targetResponse.body.messages.length).toBe(5);
+
+      // Verify source is empty
+      const sourceResponse = await request(app)
+        .get('/api/v1/queues/dlq-small-source/attributes')
+        .expect(200);
+      expect(sourceResponse.body.attributes.approximate_number_of_messages).toBe(0);
+    });
+
+    test('should return 0 messages_redriven when DLQ is empty', async () => {
+      await request(app)
+        .post('/api/v1/queues')
+        .send({ queue_name: 'dlq-empty-source', configuration: {} })
+        .expect(201);
+      await request(app)
+        .post('/api/v1/queues')
+        .send({ queue_name: 'dlq-empty-target', configuration: {} })
+        .expect(201);
+
+      // Redrive from empty queue
+      const response = await request(app)
+        .post('/api/v1/queues/dlq-empty-source/redrive')
+        .send({ target_queue_name: 'dlq-empty-target', max_messages: 10 })
+        .expect(200);
+
+      expect(response.body.messages_redriven).toBe(0);
+    });
+
+    test('should handle concurrent redrive calls without duplicating messages', async () => {
+      await request(app)
+        .post('/api/v1/queues')
+        .send({ queue_name: 'dlq-concurrent-source', configuration: {} })
+        .expect(201);
+      await request(app)
+        .post('/api/v1/queues')
+        .send({ queue_name: 'dlq-concurrent-target', configuration: {} })
+        .expect(201);
+
+      // Send 20 messages
+      for (let i = 0; i < 20; i++) {
+        await request(app)
+          .post('/api/v1/queues/dlq-concurrent-source/messages')
+          .send({ message_body: `message-${i}` })
+          .expect(201);
+      }
+
+      // Fire 2 concurrent redrive calls (max_messages=15 each)
+      const [response1, response2] = await Promise.all([
+        request(app)
+          .post('/api/v1/queues/dlq-concurrent-source/redrive')
+          .send({ target_queue_name: 'dlq-concurrent-target', max_messages: 15 })
+          .expect(200),
+        request(app)
+          .post('/api/v1/queues/dlq-concurrent-source/redrive')
+          .send({ target_queue_name: 'dlq-concurrent-target', max_messages: 15 })
+          .expect(200),
+      ]);
+
+      const totalRedriven = response1.body.messages_redriven + response2.body.messages_redriven;
+      expect(totalRedriven).toBe(20); // Should be exactly 20, not 30
+
+      // Verify source is empty
+      const sourceResponse = await request(app)
+        .get('/api/v1/queues/dlq-concurrent-source/attributes')
+        .expect(200);
+      expect(sourceResponse.body.attributes.approximate_number_of_messages).toBe(0);
+
+      // Verify target has exactly 20 messages (no duplicates)
+      const targetResponse = await request(app)
+        .get('/api/v1/queues/dlq-concurrent-target/attributes')
+        .expect(200);
+      expect(targetResponse.body.attributes.approximate_number_of_messages).toBe(20);
+    });
   });
 
   describe('Delay queues', () => {

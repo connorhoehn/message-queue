@@ -3,7 +3,6 @@
 import { Router } from 'express';
 import type { QueueService } from '../services/QueueService.js';
 import type { QuotaEnforcer } from './quotaMiddleware.js';
-import type { EndpointRateLimiter } from './endpointRateLimiter.js';
 import type { AuthManager } from './authMiddleware.js';
 import {
   validateQueueName,
@@ -14,10 +13,8 @@ import {
   validateMaxMessages,
 } from './validation.js';
 import { metricsCollector } from './metrics.js';
-import { auditLog } from '../services/AuditLog.js';
-import logger from '../logger.js';
 
-export function createQueueRoutes(queueService: QueueService, quotaEnforcer: QuotaEnforcer, authManager: AuthManager, endpointRateLimiter: EndpointRateLimiter) {
+export function createQueueRoutes(queueService: QueueService, quotaEnforcer: QuotaEnforcer, authManager: AuthManager) {
   const router = Router();
 
   // Create queue
@@ -98,42 +95,8 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     }
   });
 
-  // Set queue schema
-  router.put('/queues/:queueName/schema', authManager.requireAdminPermission(), async (req, res, next) => {
-    try {
-      queueService.setQueueSchema(req.params.queueName, req.body);
-      res.json({ success: true });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Get queue schema
-  router.get('/queues/:queueName/schema', async (req, res, next) => {
-    try {
-      const schema = queueService.getQueueSchema(req.params.queueName);
-      if (!schema) {
-        res.status(404).json({ error: 'Schema not configured for this queue' });
-        return;
-      }
-      res.json({ schema });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Clear queue schema
-  router.delete('/queues/:queueName/schema', authManager.requireAdminPermission(), async (req, res, next) => {
-    try {
-      queueService.clearQueueSchema(req.params.queueName);
-      res.json({ success: true });
-    } catch (err) {
-      next(err);
-    }
-  });
-
   // Send message
-  router.post('/queues/:queueName/messages', endpointRateLimiter.limitSend(), authManager.requireSendPermission(), quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
+  router.post('/queues/:queueName/messages', authManager.requireSendPermission(), quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
       validateMessageBody(req.body.message_body);
@@ -152,7 +115,7 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
   });
 
   // Send message batch
-  router.post('/queues/:queueName/messages/batch', endpointRateLimiter.limitSend(), authManager.requireSendPermission(), quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
+  router.post('/queues/:queueName/messages/batch', authManager.requireSendPermission(), quotaEnforcer.sendQuotaCheck(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
       validateBatchSize(req.body.entries);
@@ -172,8 +135,65 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     }
   });
 
+  // Search messages in queue
+  router.get('/queues/:queueName/messages/search', async (req, res, next) => {
+    try {
+      validateQueueName(req.params.queueName);
+
+      const queue = queueService.getQueue(req.params.queueName);
+      if (!queue) {
+        res.status(404).json({ error: `Queue ${req.params.queueName} does not exist` });
+        return;
+      }
+
+      const searchTerm = (req.query.q as string || '').toLowerCase();
+      const attributeFilter = req.query.attr as string | undefined; // format: key=value
+      const limit = Math.min(parseInt(req.query.limit as string, 10) || 50, 100);
+      const offset = parseInt(req.query.offset as string, 10) || 0;
+
+      // Peek messages without consuming
+      const peeked = await queueService.receiveMessage({
+        queue_name: req.params.queueName,
+        max_number_of_messages: Math.min(limit * 2, 100),
+        visibility_timeout: 1, // Short timeout since we're just searching
+      });
+
+      let results = peeked.messages || [];
+
+      // Filter by message ID (exact match)
+      if (searchTerm && results.some(m => m.message_id.toLowerCase() === searchTerm)) {
+        results = results.filter(m => m.message_id.toLowerCase() === searchTerm);
+      }
+      // Filter by body content (substring match)
+      else if (searchTerm) {
+        results = results.filter(m => m.body.toLowerCase().includes(searchTerm));
+      }
+
+      // Filter by attribute (key=value)
+      if (attributeFilter && attributeFilter.includes('=')) {
+        const [key, value] = attributeFilter.split('=');
+        results = results.filter(m =>
+          m.attributes && m.attributes[key]?.toLowerCase() === value.toLowerCase()
+        );
+      }
+
+      // Pagination
+      const total = results.length;
+      results = results.slice(offset, offset + limit);
+
+      res.json({
+        messages: results,
+        total,
+        offset,
+        limit,
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Receive message
-  router.get('/queues/:queueName/messages', endpointRateLimiter.limitReceive(), authManager.requireReceivePermission(), quotaEnforcer.receiveQuotaCheck(), async (req, res, next) => {
+  router.get('/queues/:queueName/messages', authManager.requireReceivePermission(), quotaEnforcer.receiveQuotaCheck(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
 
@@ -255,101 +275,6 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
         max_messages: req.body.max_messages,
       });
       res.json(response);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Inspect DLQ messages
-  router.get('/queues/:queueName/dlq/inspect', async (req, res, next) => {
-    try {
-      const maxMessages = parseInt(req.query.max_messages as string) || 10;
-      const messages = await queueService.inspectDLQ(req.params.queueName, maxMessages);
-      res.json({ messages });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Purge DLQ
-  router.post('/queues/:queueName/dlq/purge', authManager.requireAdminPermission(), async (req, res, next) => {
-    try {
-      const count = await queueService.purgeDLQ(req.params.queueName);
-      res.json({ purged_count: count });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Redrive single message from DLQ
-  router.post('/queues/:queueName/dlq/redrive/:messageId', async (req, res, next) => {
-    try {
-      const success = await queueService.redriveMessageById(
-        req.params.queueName,
-        req.params.messageId
-      );
-      if (success) {
-        res.json({ success: true, message_id: req.params.messageId });
-      } else {
-        res.status(404).json({ error: 'Message not found in DLQ' });
-      }
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Replay messages from offset or timestamp
-  router.post('/queues/:queueName/replay', authManager.requireAdminPermission(), async (req, res, next) => {
-    try {
-      const response = await queueService.replayMessages({
-        queue_name: req.params.queueName,
-        from_offset: req.body.from_offset,
-        from_timestamp: req.body.from_timestamp,
-        target_queue_name: req.body.target_queue_name,
-      });
-      res.json(response);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Create webhook subscription
-  router.put('/queues/:queueName/webhooks', authManager.requireAdminPermission(), async (req, res, next) => {
-    try {
-      const webhookId = queueService.createWebhook(
-        req.params.queueName,
-        req.body.url,
-        req.body.events,
-        {
-          dlqThreshold: req.body.dlq_threshold,
-          queueDepthThreshold: req.body.queue_depth_threshold,
-        }
-      );
-      res.json({ webhook_id: webhookId });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Get webhook subscriptions
-  router.get('/queues/:queueName/webhooks', async (req, res, next) => {
-    try {
-      const webhooks = queueService.getWebhooks(req.params.queueName);
-      res.json({ webhooks });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Delete webhook subscription
-  router.delete('/queues/:queueName/webhooks/:webhookId', authManager.requireAdminPermission(), async (req, res, next) => {
-    try {
-      const success = queueService.deleteWebhook(req.params.queueName, req.params.webhookId);
-      if (success) {
-        res.json({ success: true });
-      } else {
-        res.status(404).json({ error: 'Webhook not found' });
-      }
     } catch (err) {
       next(err);
     }
@@ -460,7 +385,7 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
   });
 
   // Admin: Set queue ACL
-  router.put('/admin/acls/:queueName', endpointRateLimiter.limitAdmin(), async (req, res, next) => {
+  router.put('/admin/acls/:queueName', async (req, res, next) => {
     try {
       authManager.setQueueACL(req.params.queueName, req.body);
       res.json({ success: true });
@@ -503,89 +428,49 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     }
   });
 
-  // Admin: Get audit log
-  router.get('/admin/audit-log', async (req, res, next) => {
+  // Admin: Get cluster rebalance status
+  router.get('/api/v1/cluster/rebalance/status', async (_req, res, next) => {
     try {
-      const limit = parseInt(req.query.limit as string) || 100;
-      const offset = parseInt(req.query.offset as string) || 0;
-
-      const entries = auditLog.getEntries(limit, offset);
-      const total = auditLog.getCount();
-
+      const status = queueService.getRebalanceStatus();
       res.json({
-        entries,
-        total,
-        limit,
-        offset,
+        in_progress: status.inProgress,
+        last_completed_at: status.lastCompletedAt,
+        last_reason: status.lastReason,
+        total_transfers: status.totalTransfers,
       });
     } catch (err) {
       next(err);
     }
   });
 
-  // Cross-DC replication endpoint (receiving side)
-  router.post('/replicate', async (req, res, next) => {
+  // Cluster status with replication lag
+  router.get('/api/v1/cluster/status', async (_req, res, next) => {
     try {
-      const { mutation, mutations, source_cluster_id } = req.body;
-
-      // Validate replication secret if configured
-      const replicationSecret = process.env.REPLICATION_SECRET;
-      if (replicationSecret) {
-        const authHeader = req.headers.authorization;
-        if (!authHeader || authHeader !== `Bearer ${replicationSecret}`) {
-          res.status(401).json({ error: 'Invalid replication credentials' });
-          return;
-        }
-      }
-
-      if (!source_cluster_id) {
-        res.status(400).json({ error: 'Missing required field: source_cluster_id' });
-        return;
-      }
-
-      // Support both single mutation (legacy) and batch mutations
-      const mutationList = mutations || (mutation ? [{ remote: source_cluster_id, mutation }] : []);
-
-      if (mutationList.length === 0) {
-        res.status(400).json({ error: 'No mutations provided' });
-        return;
-      }
-
-      // TODO: apply mutations to local queue state once queue clustering is implemented
-      // For now, log and accept
-      metricsCollector.incrementCounter('replication_mutations_received', {
-        source: source_cluster_id,
-        count: mutationList.length,
-      });
-
-      logger.debug(
-        {
-          source: source_cluster_id,
-          mutationCount: mutationList.length,
-        },
-        'Received replication batch'
-      );
-
-      res.json({ success: true, applied: mutationList.length });
+      const clusterStatus = await queueService.getClusterStatus();
+      res.json(clusterStatus);
     } catch (err) {
       next(err);
     }
   });
 
-  // Cluster status endpoint
-  router.get('/cluster/status', async (_req, res, next) => {
+  // Cross-DC replication endpoint - receives mutations from remote cluster
+  router.post('/api/v1/replicate', async (req, res, next) => {
     try {
-      // TODO: wire ClusterManager once RaftNode access is resolved (#651, #646)
-      // For now, return basic node info
-      const nodeId = process.env.NODE_ID || 'node-0';
+      const { cluster_id, mutation, timestamp } = req.body;
+
+      if (!cluster_id || !mutation || !timestamp) {
+        res.status(400).json({ error: 'Missing required fields: cluster_id, mutation, timestamp' });
+        return;
+      }
+
+      // Extract queue operation from mutation and apply locally
+      // Last-write-wins conflict resolution based on timestamp
+      const applied = await queueService.applyReplicatedMutation(mutation, timestamp);
 
       res.json({
-        node_id: nodeId,
-        role: 'standalone', // will be 'leader' | 'follower' | 'candidate' once cluster is wired
-        term: 0,
-        peers: [],
-        shard_assignments: [],
-        uptime_seconds: Math.floor(process.uptime()),
+        success: true,
+        applied,
+        conflict: !applied, // Conflict if not applied (older mutation)
       });
     } catch (err) {
       next(err);

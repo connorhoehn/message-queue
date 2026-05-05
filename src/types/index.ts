@@ -13,7 +13,6 @@ export interface Message {
   message_group_id?: string;
   message_deduplication_id?: string;
   sequence_number?: string;
-  priority?: number; // Priority level (1-10, higher = more urgent)
 }
 
 export interface QueueConfiguration {
@@ -23,14 +22,11 @@ export interface QueueConfiguration {
   max_message_size_bytes: number;
   receive_wait_time_seconds: number;
   delay_seconds: number;
-  max_inflight_messages: number;
   redrive_policy?: RedrivePolicy;
   fifo_queue: boolean;
   content_based_deduplication: boolean;
   deduplication_scope?: 'queue' | 'messageGroup';
   fifo_throughput_limit?: 'perQueue' | 'perMessageGroupId';
-  message_schema?: object; // JSON Schema for message body validation
-  queue_type?: 'standard' | 'fifo' | 'priority'; // Queue type (defaults to 'standard')
 }
 
 export interface RedrivePolicy {
@@ -45,7 +41,8 @@ export interface SendMessageRequest {
   delay_seconds?: number;
   message_group_id?: string;
   message_deduplication_id?: string;
-  priority?: number; // Priority level (1-10, default 5, higher = more urgent)
+  producer_id?: string;
+  sequence_number?: number;
 }
 
 export interface MessageAttributeValue {
@@ -92,7 +89,6 @@ export interface ChangeMessageVisibilityRequest {
 
 export interface ChangeMessageVisibilityResponse {
   success: boolean;
-  new_receipt_handle?: string;
 }
 
 export interface CreateQueueRequest {
@@ -178,62 +174,4 @@ export interface RedriveMessageRequest {
 
 export interface RedriveMessageResponse {
   messages_redriven: number;
-}
-
-export interface ReplayMessageRequest {
-  queue_name: string;
-  from_offset?: number;
-  from_timestamp?: string; // ISO 8601 format
-  target_queue_name?: string; // Optional: defaults to source queue
-}
-
-export interface ReplayMessageResponse {
-  messages_replayed: number;
-}
-
-export interface WebhookSubscription {
-  id: string;
-  url: string;
-  events: WebhookEventType[];
-  enabled: boolean;
-  created_at: string;
-  dlq_threshold?: number; // Optional: threshold for dlq_threshold_exceeded event
-  queue_depth_threshold?: number; // Optional: threshold for queue_depth_exceeded event
-}
-
-export type WebhookEventType =
-  | 'dlq_threshold_exceeded'
-  | 'queue_depth_exceeded'
-  | 'consumer_group_rebalanced';
-
-export interface WebhookPayload {
-  event: WebhookEventType;
-  queue_name: string;
-  timestamp: string;
-  data: Record<string, any>;
-}
-
-export interface CreateWebhookRequest {
-  queue_name: string;
-  url: string;
-  events: WebhookEventType[];
-  dlq_threshold?: number;
-  queue_depth_threshold?: number;
-}
-
-export interface CreateWebhookResponse {
-  webhook_id: string;
-}
-
-export interface GetWebhooksResponse {
-  webhooks: WebhookSubscription[];
-}
-
-export interface DeleteWebhookRequest {
-  queue_name: string;
-  webhook_id: string;
-}
-
-export interface DeleteWebhookResponse {
-  success: boolean;
 }

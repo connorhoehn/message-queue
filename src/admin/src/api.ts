@@ -27,6 +27,24 @@ export async function fetchMessages(queueName: string, maxMessages = 10): Promis
   return res.json();
 }
 
+export async function searchMessages(
+  queueName: string,
+  searchTerm?: string,
+  attributeFilter?: string,
+  limit = 50,
+  offset = 0
+): Promise<{ messages: Message[]; total: number; offset: number; limit: number }> {
+  const params = new URLSearchParams();
+  if (searchTerm) params.set('q', searchTerm);
+  if (attributeFilter) params.set('attr', attributeFilter);
+  params.set('limit', limit.toString());
+  params.set('offset', offset.toString());
+
+  const res = await fetch(`${API_BASE}/queues/${queueName}/messages/search?${params.toString()}`);
+  if (!res.ok) throw new Error(`Failed to search messages: ${res.statusText}`);
+  return res.json();
+}
+
 export async function deleteQueue(queueName: string): Promise<void> {
   const res = await fetch(`${API_BASE}/queues/${queueName}`, { method: 'DELETE' });
   if (!res.ok) throw new Error(`Failed to delete queue: ${res.statusText}`);

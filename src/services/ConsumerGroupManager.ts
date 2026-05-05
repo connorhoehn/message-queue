@@ -5,28 +5,58 @@ import type {
   JoinResult,
   HeartbeatResult,
   Assignor,
-  ConsumerGroupRebalanceEvent,
+  RaftConsumerGroupNode,
+  ConsumerGroupCommand,
 } from 'distributed-core/dist/messaging/queue/index';
 import {
   InMemoryConsumerGroup,
+  RaftConsumerGroup,
+  ConsumerGroupStateMachine,
   RangeAssignor,
   RoundRobinAssignor,
   InMemoryOffsetStore,
 } from 'distributed-core/dist/messaging/queue/index';
+import type { Cluster } from 'distributed-core';
+import { MultiRaftCoordinator } from 'distributed-core';
+import type { RaftGroup } from 'distributed-core';
 import { loadConfig } from '../config.js';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
-import { webhookManager } from './WebhookManager.js';
 
 export interface PartitionAssignment {
   consumer_id: string;
   partitions: number[];
+  generation?: number; // Fencing token for detecting stale consumers
 }
 
 export type AssignmentStrategy = 'range' | 'round-robin';
 
-export interface RebalanceCallback {
-  (event: { generation: number; revokedPartitions: number[]; assignedPartitions: number[] }): Promise<void>;
+/**
+ * Adapter to bridge RaftGroup to RaftConsumerGroupNode interface
+ */
+class RaftGroupAdapter implements RaftConsumerGroupNode {
+  private readonly raftGroup: RaftGroup<ConsumerGroupCommand, unknown>;
+
+  constructor(raftGroup: RaftGroup<ConsumerGroupCommand, unknown>) {
+    this.raftGroup = raftGroup;
+  }
+
+  async propose(
+    command: ConsumerGroupCommand,
+    deadlineMs?: number
+  ): Promise<{ index: number; result: unknown }> {
+    // Propose through the RaftGroup directly
+    const result = await this.raftGroup.propose(command, deadlineMs);
+    return { index: result.index, result: result.result };
+  }
+
+  on(event: 'entry-applied', listener: (info: { index: number; result: unknown }) => void): void {
+    this.raftGroup.on(event, listener);
+  }
+
+  off(event: 'entry-applied', listener: (info: { index: number; result: unknown }) => void): void {
+    this.raftGroup.off(event, listener);
+  }
 }
 
 export class ConsumerGroupManager {
@@ -35,18 +65,11 @@ export class ConsumerGroupManager {
   // Shared offset store across all groups
   private readonly offsetStore = new InMemoryOffsetStore();
   private readonly sessionTimeoutMs = 30000; // 30 seconds
-  // Revoke callbacks per group + consumer
-  private readonly revokeCallbacks: Map<string, Map<string, RebalanceCallback>> = new Map();
-  // Track current generation per group
-  private readonly generations: Map<string, number> = new Map();
-  constructor() {
-    // Session timeout handled by distributed-core InMemoryConsumerGroup
-    // via sessionTimeoutMs config. Evictions detected via heartbeat() result.
-  }
-
-  shutdown(): void {
-    // No cleanup needed - distributed-core handles lifecycle
-  }
+  private cluster: Cluster | null = null;
+  // MultiRaftCoordinator for consumer group Raft groups
+  private multiRaftCoordinator: MultiRaftCoordinator | null = null;
+  // Raft groups per consumer group (one Raft group per consumer group)
+  private raftGroups: Map<string, RaftGroup<ConsumerGroupCommand, unknown>> = new Map();
 
   async joinGroup(
     groupId: string,
@@ -55,7 +78,7 @@ export class ConsumerGroupManager {
   ): Promise<PartitionAssignment[]> {
     let group = this.groups.get(groupId);
     if (!group) {
-      group = this.createGroup(groupId, strategy);
+      group = await this.createGroup(groupId, strategy);
       this.groups.set(groupId, group);
     }
 
@@ -64,122 +87,76 @@ export class ConsumerGroupManager {
     // Increment rebalance metric (join triggers rebalance in distributed-core)
     metricsCollector.incrementConsumerGroupRebalance();
 
-    // Update member count metric
-    const membership = group.current();
-    metricsCollector.setConsumerGroupMemberCount(groupId, membership.members.length);
-
     logger.info(
       { group_id: groupId, consumer_id: consumerId, partitions: result.partitions },
       'Consumer joined group'
     );
 
-    // Convert distributed-core format to our API format
+    // Convert distributed-core format to our API format, including generation for fencing
     return [
       {
         consumer_id: consumerId,
         partitions: result.partitions.map((p: string) => parseInt(p, 10)),
+        generation: result.generation, // Fencing token to detect stale consumers
       },
     ];
   }
 
-  private createGroup(groupId: string, strategy: AssignmentStrategy): ConsumerGroup {
+  private async createGroup(groupId: string, strategy: AssignmentStrategy): Promise<ConsumerGroup> {
     const assignor: Assignor =
       strategy === 'round-robin' ? new RoundRobinAssignor() : new RangeAssignor();
 
     const config = loadConfig();
     const partitions = Array.from({ length: config.consumerGroupPartitions }, (_, i) => String(i));
 
-    const group = new InMemoryConsumerGroup({
+    // Use RaftConsumerGroup if cluster is configured with MultiRaftCoordinator
+    if (this.cluster && this.multiRaftCoordinator) {
+      // Get cluster members for Raft config
+      const members = this.cluster.clusterManager.getAliveMembers().map((m) => m.id);
+
+      // Create state machine for this group (one per group)
+      const stateMachine = new ConsumerGroupStateMachine({ members });
+
+      logger.info({ groupId, strategy, clusterMembers: members.length }, 'Creating Raft-backed consumer group');
+
+      // Create a Raft group for this consumer group
+      const raftGroup = await this.multiRaftCoordinator.createGroup({
+        groupId: `consumer-group-${groupId}`,
+        members,
+        stateMachine,
+        getAliveMembers: () => this.cluster!.clusterManager.getAliveMembers().map((m) => m.id),
+      });
+
+      this.raftGroups.set(groupId, raftGroup);
+
+      // Create adapter to bridge RaftGroup to RaftConsumerGroupNode interface
+      const adapter = new RaftGroupAdapter(raftGroup);
+
+      return new RaftConsumerGroup(adapter, {
+        groupId,
+        assignor,
+        stateMachine,
+        partitions,
+        sessionTimeoutMs: this.sessionTimeoutMs,
+        offsetStore: this.offsetStore,
+      });
+    }
+
+    // Fallback to in-memory for single-node
+    logger.info({ groupId, strategy }, 'Creating in-memory consumer group (single-node mode)');
+
+    return new InMemoryConsumerGroup({
       groupId,
       assignor,
       partitions,
       sessionTimeoutMs: this.sessionTimeoutMs,
       offsetStore: this.offsetStore,
     });
-
-    // Track old assignments for revoke calculation
-    const groupOldAssignments = new Map<string, Set<string>>();
-
-    // Wire rebalance listener to invoke revoke callbacks
-    group.on('rebalance', async (event: ConsumerGroupRebalanceEvent) => {
-      const oldGeneration = this.generations.get(groupId) ?? 0;
-      this.generations.set(groupId, event.generation);
-
-      logger.info(
-        {
-          group_id: groupId,
-          generation: event.generation,
-          old_generation: oldGeneration,
-          assignment: event.assignment,
-        },
-        'Consumer group rebalance triggered'
-      );
-
-      // Trigger webhook for consumer group rebalance
-      await webhookManager.triggerEvent(groupId, 'consumer_group_rebalanced', {
-        generation: event.generation,
-        member_count: event.assignment.length,
-        assignment: event.assignment.map(([memberId, partitions]) => ({
-          member_id: memberId,
-          partition_count: partitions.length,
-        })),
-      });
-
-      // Call revoke callbacks for consumers that are losing partitions
-      const callbacks = this.revokeCallbacks.get(groupId);
-      if (callbacks) {
-        // For each consumer, determine revoked partitions based on old assignments
-        for (const [memberId, callback] of Array.from(callbacks.entries())) {
-          const oldPartitions = groupOldAssignments.get(memberId) || new Set<string>();
-          const newPartitions = new Set(
-            event.assignment
-              .find(([id]) => id === memberId)?.[1] || []
-          );
-
-          const revokedPartitions = Array.from(oldPartitions)
-            .filter(p => !newPartitions.has(p))
-            .map(p => parseInt(p, 10));
-
-          const assignedPartitions = Array.from(newPartitions)
-            .filter(p => !oldPartitions.has(p))
-            .map(p => parseInt(p, 10));
-
-          if (revokedPartitions.length > 0 || assignedPartitions.length > 0) {
-            try {
-              await callback({
-                generation: event.generation,
-                revokedPartitions,
-                assignedPartitions,
-              });
-            } catch (err) {
-              logger.error(
-                { err, group_id: groupId, consumer_id: memberId },
-                'Revoke callback failed'
-              );
-            }
-          }
-        }
-      }
-
-      // Update old assignments for next rebalance
-      groupOldAssignments.clear();
-      event.assignment.forEach(([memberId, partitions]) => {
-        groupOldAssignments.set(memberId, new Set(partitions));
-      });
-    });
-
-    return group;
   }
 
   async leaveGroup(groupId: string, consumerId: string): Promise<void> {
     const group = this.groups.get(groupId);
-    if (!group) {
-      logger.debug({ group_id: groupId, consumer_id: consumerId }, 'leaveGroup: group not found');
-      return;
-    }
-
-    // Unregister revoke callback
-    this.unregisterRevokeCallback(groupId, consumerId);
+    if (!group) return;
 
     await group.leave(consumerId);
 
@@ -190,14 +167,9 @@ export class ConsumerGroupManager {
 
     // Check if group is now empty and clean up
     const membership = group.current();
-    const memberCount = membership.members.length;
-    metricsCollector.setConsumerGroupMemberCount(groupId, memberCount);
-
-    if (memberCount === 0) {
+    if (membership.members.length === 0) {
       await group.drop();
       this.groups.delete(groupId);
-      this.revokeCallbacks.delete(groupId);
-      this.generations.delete(groupId);
     }
   }
 
@@ -206,30 +178,6 @@ export class ConsumerGroupManager {
     if (!group) return false;
 
     const result: HeartbeatResult = await group.heartbeat(consumerId);
-
-    // distributed-core InMemoryConsumerGroup checks for session timeouts on each heartbeat
-    // and returns evicted members in the result
-    if (result.evicted && result.evicted.length > 0) {
-      logger.warn(
-        {
-          group_id: groupId,
-          evicted: result.evicted,
-          generation: result.generation,
-        },
-        'Session timeout detected by distributed-core - members evicted'
-      );
-
-      // Clean up revoke callbacks for evicted members
-      for (const evictedMemberId of result.evicted) {
-        this.unregisterRevokeCallback(groupId, evictedMemberId);
-      }
-
-      // Trigger rebalance metric for evictions
-      if (result.evicted.length > 0) {
-        metricsCollector.incrementConsumerGroupRebalance();
-      }
-    }
-
     return result.ok;
   }
 
@@ -271,11 +219,93 @@ export class ConsumerGroupManager {
   // Expiration handled internally by InMemoryConsumerGroup's sessionTimeoutMs
   // No manual pruning needed
 
-  getGroupInfo(groupId: string): {
-    consumers: string[];
-    assignments: PartitionAssignment[];
-    generation?: number;
-  } {
+  async setCluster(cluster: Cluster): Promise<void> {
+    this.cluster = cluster;
+
+    // Access the RPC router from the cluster's registry
+    // @ts-expect-error - accessing internal raftNode from RaftEntityRegistry
+    const raftNode = cluster.registry?.raftNode;
+    if (!raftNode) {
+      logger.warn('Cluster registry does not expose raftNode - falling back to in-memory consumer groups');
+      return;
+    }
+
+    const rpcRouter = raftNode.rpcRouter;
+    if (!rpcRouter) {
+      logger.warn('RaftNode does not expose rpcRouter - falling back to in-memory consumer groups');
+      return;
+    }
+
+    // Access transport from cluster (private field _transport)
+    const transport = (cluster as any)._transport;
+    if (!transport) {
+      logger.warn('Cluster does not expose _transport - falling back to in-memory consumer groups');
+      return;
+    }
+
+    // Get node ID from cluster
+    const nodeId = cluster.clusterManager.localNodeId;
+
+    // Determine data directory - use from config if available, otherwise temp
+    const config = loadConfig();
+    const dataDir = config.cluster?.raftDataDir
+      ? `${config.cluster.raftDataDir}/consumer-groups`
+      : `/tmp/consumer-groups-${nodeId}`;
+
+    const snapshotThreshold = config.cluster?.raftSnapshotThreshold || 1000;
+
+    this.multiRaftCoordinator = new MultiRaftCoordinator(
+      nodeId,
+      transport,
+      cluster.clusterManager,
+      rpcRouter,
+      {
+        dataDir,
+        defaultRaftConfig: {
+          dataDir, // Will be overridden per group
+          snapshotThreshold,
+          maxBatchSize: 100,
+          preVoteEnabled: true,
+          leaseReadEnabled: false,
+          maxClockDriftMs: 500,
+          staleReadsAllowed: false,
+          proposalTimeoutMs: 5000,
+          timerConfig: {
+            electionTimeoutMinMs: 500,
+            electionTimeoutMaxMs: 1500,
+            heartbeatIntervalMs: 50,
+          },
+        },
+      }
+    );
+
+    await this.multiRaftCoordinator.start();
+    logger.info({ nodeId, dataDir }, 'ConsumerGroupManager wired to cluster with MultiRaftCoordinator - will create Raft-backed consumer groups');
+  }
+
+  async shutdown(): Promise<void> {
+    // Stop all consumer groups
+    for (const [groupId, group] of this.groups.entries()) {
+      try {
+        await group.drop();
+        logger.info({ groupId }, 'Consumer group dropped');
+      } catch (error) {
+        logger.error({ groupId, error }, 'Error dropping consumer group');
+      }
+    }
+    this.groups.clear();
+
+    // Stop MultiRaftCoordinator
+    if (this.multiRaftCoordinator) {
+      await this.multiRaftCoordinator.stop();
+      this.multiRaftCoordinator = null;
+      logger.info('MultiRaftCoordinator stopped');
+    }
+
+    this.raftGroups.clear();
+  }
+
+  getGroupInfo(groupId: string): { consumers: string[]; assignments: PartitionAssignment[] } {
     const group = this.groups.get(groupId);
     if (!group) {
       return { consumers: [], assignments: [] };
@@ -292,36 +322,7 @@ export class ConsumerGroupManager {
     return {
       consumers: Array.from(membership.members),
       assignments,
-      generation: this.generations.get(groupId),
     };
-  }
-
-  /**
-   * Register a callback to be invoked when a rebalance happens for this consumer.
-   * The callback receives the current generation and lists of revoked/assigned partitions.
-   * Use this to commit offsets before losing partitions.
-   */
-  registerRevokeCallback(groupId: string, consumerId: string, callback: RebalanceCallback): void {
-    if (!this.revokeCallbacks.has(groupId)) {
-      this.revokeCallbacks.set(groupId, new Map());
-    }
-    this.revokeCallbacks.get(groupId)!.set(consumerId, callback);
-
-    logger.debug({ group_id: groupId, consumer_id: consumerId }, 'Revoke callback registered');
-  }
-
-  /**
-   * Unregister a rebalance callback (typically called on leave).
-   */
-  unregisterRevokeCallback(groupId: string, consumerId: string): void {
-    this.revokeCallbacks.get(groupId)?.delete(consumerId);
-  }
-
-  /**
-   * Get the current generation number for a group (for fencing).
-   */
-  getGeneration(groupId: string): number | undefined {
-    return this.generations.get(groupId);
   }
 }
 
