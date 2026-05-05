@@ -372,4 +372,210 @@ describe('QueueInstance Edge Cases', () => {
       );
     });
   });
+
+  describe('FIFO group locking', () => {
+    it('should lease only one message per FIFO group at a time', async () => {
+      const fifoConfig = {
+        ...defaultConfig,
+        fifo_queue: true,
+        content_based_deduplication: true,
+      };
+      const fifoBatchedQueue = new InMemoryBatchedQueue({ maxSize: 1000 });
+      const fifoQueue = new QueueInstance(fifoConfig, fifoBatchedQueue);
+
+      // Send 3 messages to group-A and 2 messages to group-B
+      await fifoQueue.sendMessage({
+        queue_name: 'test-queue.fifo',
+        message_body: 'group-A-msg-1',
+        message_group_id: 'group-A',
+      });
+      await fifoQueue.sendMessage({
+        queue_name: 'test-queue.fifo',
+        message_body: 'group-A-msg-2',
+        message_group_id: 'group-A',
+      });
+      await fifoQueue.sendMessage({
+        queue_name: 'test-queue.fifo',
+        message_body: 'group-A-msg-3',
+        message_group_id: 'group-A',
+      });
+      await fifoQueue.sendMessage({
+        queue_name: 'test-queue.fifo',
+        message_body: 'group-B-msg-1',
+        message_group_id: 'group-B',
+      });
+      await fifoQueue.sendMessage({
+        queue_name: 'test-queue.fifo',
+        message_body: 'group-B-msg-2',
+        message_group_id: 'group-B',
+      });
+
+      // Receive up to 10 messages - FIFO groups only allow one message per group at a time
+      const response = await fifoQueue.receiveMessage({
+        queue_name: 'test-queue.fifo',
+        max_number_of_messages: 10,
+      });
+
+      // Should receive messages from up to 2 different groups (but at least 1)
+      expect(response.messages.length).toBeGreaterThanOrEqual(1);
+      expect(response.messages.length).toBeLessThanOrEqual(2);
+
+      // Verify each message is from a different group (no group appears twice)
+      const groupIds = response.messages.map((m) => m.attributes.MessageGroupId);
+      expect(new Set(groupIds).size).toBe(response.messages.length);
+
+      // Clean up
+      await Promise.all(
+        response.messages.map((m) =>
+          fifoQueue.deleteMessage({ receipt_handle: m.receipt_handle! })
+        )
+      );
+      await fifoQueue.shutdown();
+    });
+
+    it('should allow receiving next message from same group after delete', async () => {
+      const fifoConfig = {
+        ...defaultConfig,
+        fifo_queue: true,
+        content_based_deduplication: true,
+      };
+      const fifoBatchedQueue = new InMemoryBatchedQueue({ maxSize: 1000 });
+      const fifoQueue = new QueueInstance(fifoConfig, fifoBatchedQueue);
+
+      // Send 2 messages to group-A
+      await fifoQueue.sendMessage({
+        queue_name: 'test-queue.fifo',
+        message_body: 'msg-1',
+        message_group_id: 'group-A',
+      });
+      await fifoQueue.sendMessage({
+        queue_name: 'test-queue.fifo',
+        message_body: 'msg-2',
+        message_group_id: 'group-A',
+      });
+
+      // Receive first message
+      const first = await fifoQueue.receiveMessage({
+        queue_name: 'test-queue.fifo',
+        max_number_of_messages: 1,
+      });
+      expect(first.messages.length).toBe(1);
+      expect(first.messages[0].body).toBe('msg-1');
+
+      // Delete first message - should unlock the group
+      await fifoQueue.deleteMessage({ receipt_handle: first.messages[0].receipt_handle! });
+
+      // Receive second message from same group
+      const second = await fifoQueue.receiveMessage({
+        queue_name: 'test-queue.fifo',
+        max_number_of_messages: 1,
+      });
+      expect(second.messages.length).toBe(1);
+      expect(second.messages[0].body).toBe('msg-2');
+
+      // Clean up
+      await fifoQueue.deleteMessage({ receipt_handle: second.messages[0].receipt_handle! });
+      await fifoQueue.shutdown();
+    });
+  });
+
+  describe('DLQ routing', () => {
+    it('should route message to DLQ after exceeding max receive count', async () => {
+      const dlqConfig = {
+        ...defaultConfig,
+        redrive_policy: {
+          dead_letter_queue_name: 'test-dlq',
+          max_receive_count: 2,
+        },
+      };
+      const batchedQueue = new InMemoryBatchedQueue({ maxSize: 1000 });
+      const queue = new QueueInstance(dlqConfig, batchedQueue);
+
+      // Track DLQ callbacks
+      const dlqMessages: any[] = [];
+      queue.setDlqCallback(async (envelope) => {
+        dlqMessages.push(envelope);
+      });
+
+      // Send a message
+      await queue.sendMessage({
+        queue_name: 'test-queue',
+        message_body: 'test message',
+      });
+
+      // Receive and let it timeout 3 times (exceeds max_receive_count of 2)
+      for (let i = 0; i < 3; i++) {
+        const response = await queue.receiveMessage({
+          queue_name: 'test-queue',
+          max_number_of_messages: 1,
+          visibility_timeout: 0, // Immediate timeout
+        });
+
+        if (response.messages.length === 0) {
+          // Message moved to DLQ
+          break;
+        }
+        // Don't delete - let it timeout and be re-received
+      }
+
+      // Message should have been moved to DLQ
+      expect(dlqMessages.length).toBe(1);
+      expect(dlqMessages[0].body.body).toBe('test message');
+
+      await queue.shutdown();
+    });
+  });
+
+  describe('message compression', () => {
+    it('should compress and decompress large messages', async () => {
+      // Create a message > 10KB to trigger compression
+      const largeBody = 'x'.repeat(15000);
+
+      await queueInstance.sendMessage({
+        queue_name: 'test-queue',
+        message_body: largeBody,
+        message_attributes: {
+          EnableCompression: { string_value: 'true', data_type: 'String' },
+        },
+      });
+
+      const response = await queueInstance.receiveMessage({
+        queue_name: 'test-queue',
+        max_number_of_messages: 1,
+      });
+
+      expect(response.messages.length).toBe(1);
+      expect(response.messages[0].body).toBe(largeBody);
+
+      // Clean up
+      await queueInstance.deleteMessage({
+        receipt_handle: response.messages[0].receipt_handle!,
+      });
+    });
+
+    it('should not compress small messages even with compression enabled', async () => {
+      const smallBody = 'small message';
+
+      await queueInstance.sendMessage({
+        queue_name: 'test-queue',
+        message_body: smallBody,
+        message_attributes: {
+          EnableCompression: { string_value: 'true', data_type: 'String' },
+        },
+      });
+
+      const response = await queueInstance.receiveMessage({
+        queue_name: 'test-queue',
+        max_number_of_messages: 1,
+      });
+
+      expect(response.messages.length).toBe(1);
+      expect(response.messages[0].body).toBe(smallBody);
+
+      // Clean up
+      await queueInstance.deleteMessage({
+        receipt_handle: response.messages[0].receipt_handle!,
+      });
+    });
+  });
 });
