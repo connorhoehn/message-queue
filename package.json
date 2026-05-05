@@ -41,7 +41,7 @@
     "@types/ws": "^8.18.1",
     "commander": "^12.0.0",
     "cors": "^2.8.5",
-    "distributed-core": "github:connorhoehn/distributed-core#bd915e7",
+    "distributed-core": "github:connorhoehn/distributed-core#67a34a1",
     "express": "^4.19.2",
     "pino": "^9.0.0",
     "pino-http": "^10.0.0",
