@@ -74,6 +74,7 @@ export class QueueInstance {
   private fifoGroupLocks: Map<string, boolean> = new Map(); // group_id -> locked
   private dlqCallback?: (envelope: Envelope<InternalMessage>) => Promise<void>;
   private leaseExpirySweepInterval?: NodeJS.Timeout;
+  private isShuttingDown = false;
 
   constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>) {
     this.config = config;
@@ -110,6 +111,10 @@ export class QueueInstance {
   }
 
   async sendMessage(request: SendMessageRequest): Promise<SendMessageResponse> {
+    if (this.isShuttingDown) {
+      throw new Error('Queue is shutting down');
+    }
+
     const {
       message_body,
       message_attributes,
@@ -297,6 +302,10 @@ export class QueueInstance {
   }
 
   async receiveMessage(request: ReceiveMessageRequest): Promise<ReceiveMessageResponse> {
+    if (this.isShuttingDown) {
+      throw new Error('Queue is shutting down');
+    }
+
     const maxMessages = request.max_number_of_messages ?? 1;
     const visibilityTimeout =
       request.visibility_timeout ?? this.config.visibility_timeout_seconds;
@@ -433,6 +442,10 @@ export class QueueInstance {
   }
 
   async deleteMessage(request: DeleteMessageRequest): Promise<DeleteMessageResponse> {
+    if (this.isShuttingDown) {
+      throw new Error('Queue is shutting down');
+    }
+
     const { receipt_handle } = request;
 
     const entry = this.receiptHandles.get(receipt_handle);
@@ -469,6 +482,10 @@ export class QueueInstance {
   async changeMessageVisibility(
     request: ChangeMessageVisibilityRequest
   ): Promise<ChangeMessageVisibilityResponse> {
+    if (this.isShuttingDown) {
+      throw new Error('Queue is shutting down');
+    }
+
     const { receipt_handle, visibility_timeout } = request;
 
     const entry = this.receiptHandles.get(receipt_handle);
@@ -532,6 +549,10 @@ export class QueueInstance {
   }
 
   async purgeQueue(_request: PurgeQueueRequest): Promise<PurgeQueueResponse> {
+    if (this.isShuttingDown) {
+      throw new Error('Queue is shutting down');
+    }
+
     const now = Date.now();
     if (now - this.lastPurgeTimestamp < 60000) {
       throw new Error('Purge in progress');
@@ -573,6 +594,8 @@ export class QueueInstance {
   }
 
   async shutdown(): Promise<void> {
+    this.isShuttingDown = true;
+
     // Stop the delayed sweeper
     await this.delayedSweeper.stop();
 
