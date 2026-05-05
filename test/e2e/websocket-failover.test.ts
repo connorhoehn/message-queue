@@ -14,6 +14,7 @@ describe('WebSocket subscriptions survive node failover', () => {
   const baseWsPort = 25000 + Math.floor(Math.random() * 1000);
 
   beforeAll(async () => {
+    const clusterMembers = ['ws-failover-node-0', 'ws-failover-node-1', 'ws-failover-node-2'];
     // Start 3-node cluster
     for (let i = 0; i < 3; i++) {
       const nodeId = `ws-failover-node-${i}`;
@@ -40,6 +41,7 @@ describe('WebSocket subscriptions survive node failover', () => {
             maxClockDriftMs: 50,
             staleReadsAllowed: false,
             proposalTimeoutMs: 5000,
+            clusterMembers,
             timerConfig: {
               electionTimeoutMinMs: 500,
               electionTimeoutMaxMs: 1500,

@@ -12,6 +12,7 @@ describe('consumer group rebalance across cluster nodes', () => {
   const basePort = 22000 + Math.floor(Math.random() * 1000);
 
   beforeAll(async () => {
+    const clusterMembers = ['cg-node-0', 'cg-node-1', 'cg-node-2'];
     // Start 3 nodes
     for (let i = 0; i < 3; i++) {
       const nodeId = `cg-node-${i}`;
@@ -39,6 +40,7 @@ describe('consumer group rebalance across cluster nodes', () => {
             maxClockDriftMs: 50,
             staleReadsAllowed: false,
             proposalTimeoutMs: 5000,
+            clusterMembers,
             timerConfig: {
               electionTimeoutMinMs: 500,
               electionTimeoutMaxMs: 1500,

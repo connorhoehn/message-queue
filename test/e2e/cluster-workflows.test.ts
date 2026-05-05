@@ -12,6 +12,7 @@ describe('Cluster E2E Workflow Tests', () => {
   const basePort = 23000 + Math.floor(Math.random() * 1000);
 
   beforeAll(async () => {
+    const clusterMembers = ['e2e-node-0', 'e2e-node-1', 'e2e-node-2'];
     // Start 3-node cluster
     for (let i = 0; i < 3; i++) {
       const nodeId = `e2e-node-${i}`;
@@ -37,6 +38,7 @@ describe('Cluster E2E Workflow Tests', () => {
             maxClockDriftMs: 50,
             staleReadsAllowed: false,
             proposalTimeoutMs: 5000,
+            clusterMembers,
             timerConfig: {
               electionTimeoutMinMs: 500,
               electionTimeoutMaxMs: 1500,

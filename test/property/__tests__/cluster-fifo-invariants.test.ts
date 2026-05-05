@@ -35,6 +35,7 @@ describe('FIFO ordering invariants in clustered mode (property-based)', () => {
   }
 
   beforeAll(async () => {
+    const clusterMembers = ['prop-cluster-node-0', 'prop-cluster-node-1', 'prop-cluster-node-2'];
     // Start 3-node cluster
     for (let i = 0; i < 3; i++) {
       const nodeId = `prop-cluster-node-${i}`;
@@ -60,6 +61,7 @@ describe('FIFO ordering invariants in clustered mode (property-based)', () => {
             maxClockDriftMs: 50,
             staleReadsAllowed: false,
             proposalTimeoutMs: 5000,
+            clusterMembers,
             timerConfig: {
               electionTimeoutMinMs: 500,
               electionTimeoutMaxMs: 1500,

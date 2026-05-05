@@ -12,6 +12,7 @@ describe('Cluster Throughput Benchmark', () => {
   const basePort = 26000 + Math.floor(Math.random() * 1000);
 
   beforeAll(async () => {
+    const clusterMembers = ['benchmark-node-0', 'benchmark-node-1', 'benchmark-node-2'];
     // Start 3-node cluster
     for (let i = 0; i < 3; i++) {
       const nodeId = `benchmark-node-${i}`;
@@ -37,6 +38,7 @@ describe('Cluster Throughput Benchmark', () => {
             maxClockDriftMs: 50,
             staleReadsAllowed: false,
             proposalTimeoutMs: 5000,
+            clusterMembers,
             timerConfig: {
               electionTimeoutMinMs: 500,
               electionTimeoutMaxMs: 1500,

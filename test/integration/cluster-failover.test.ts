@@ -12,6 +12,7 @@ describe('node failure and automatic shard reassignment', () => {
   const basePort = 20000 + Math.floor(Math.random() * 1000);
 
   beforeAll(async () => {
+    const clusterMembers = ['failover-node-0', 'failover-node-1', 'failover-node-2'];
     // Start 3 nodes
     for (let i = 0; i < 3; i++) {
       const nodeId = `failover-node-${i}`;
@@ -39,6 +40,7 @@ describe('node failure and automatic shard reassignment', () => {
             maxClockDriftMs: 50,
             staleReadsAllowed: false,
             proposalTimeoutMs: 5000,
+            clusterMembers,
             timerConfig: {
               electionTimeoutMinMs: 500,
               electionTimeoutMaxMs: 1500,
@@ -213,6 +215,7 @@ describe('node failure and automatic shard reassignment', () => {
             maxClockDriftMs: 50,
             staleReadsAllowed: false,
             proposalTimeoutMs: 5000,
+            clusterMembers,
           timerConfig: {
             electionTimeoutMinMs: 500,
             electionTimeoutMaxMs: 1500,

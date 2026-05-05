@@ -12,6 +12,7 @@ describe('request forwarding to correct shard owner', () => {
   const basePort = 21000 + Math.floor(Math.random() * 1000);
 
   beforeAll(async () => {
+    const clusterMembers = ['forward-node-0', 'forward-node-1', 'forward-node-2'];
     // Start 3 nodes
     for (let i = 0; i < 3; i++) {
       const nodeId = `forward-node-${i}`;
@@ -39,6 +40,7 @@ describe('request forwarding to correct shard owner', () => {
             maxClockDriftMs: 50,
             staleReadsAllowed: false,
             proposalTimeoutMs: 5000,
+            clusterMembers,
             timerConfig: {
               electionTimeoutMinMs: 500,
               electionTimeoutMaxMs: 1500,

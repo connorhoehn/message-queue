@@ -14,6 +14,7 @@ describe('3-node cluster formation and queue replication', () => {
 
   beforeAll(async () => {
     const config = loadConfig();
+    const clusterMembers = ['test-node-0', 'test-node-1', 'test-node-2'];
 
     // Spin up 3 message-queue server instances in-process
     for (let i = 0; i < 3; i++) {
@@ -43,6 +44,7 @@ describe('3-node cluster formation and queue replication', () => {
             maxClockDriftMs: 50,
             staleReadsAllowed: false,
             proposalTimeoutMs: 5000,
+            clusterMembers, // All 3 node IDs
             timerConfig: {
               electionTimeoutMinMs: 500,
               electionTimeoutMaxMs: 1500,

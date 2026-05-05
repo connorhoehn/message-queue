@@ -15,6 +15,7 @@ describe('Chaos: Node failure during sustained load', () => {
     port: number;
   }> = [];
   const basePort = 27000 + Math.floor(Math.random() * 1000);
+  const clusterMembers = ['chaos-node-0', 'chaos-node-1', 'chaos-node-2'];
 
   const createNode = async (index: number): Promise<void> => {
     const nodeId = `chaos-node-${index}`;
@@ -40,6 +41,7 @@ describe('Chaos: Node failure during sustained load', () => {
           maxClockDriftMs: 50,
           staleReadsAllowed: false,
           proposalTimeoutMs: 5000,
+          clusterMembers,
           timerConfig: {
             electionTimeoutMinMs: 500,
             electionTimeoutMaxMs: 1500,
