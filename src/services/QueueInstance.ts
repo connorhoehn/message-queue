@@ -290,18 +290,8 @@ export class QueueInstance {
         inflight.delete(id);
         lease.envelope.attemptCount = (lease.envelope.attemptCount ?? 0) + 1;
         bq.pending.push(lease.envelope);
-        this.receiptHandles.forEach((entry, handle) => {
-          if (entry.lease.envelope.id === id) {
-            this.receiptHandles.delete(handle);
-          }
-        });
-      }
-    }
-
-    // Clean up expired receipt handles (audit for orphaned handles)
-    for (const [handle, entry] of this.receiptHandles) {
-      if (now > entry.expiresAtMs) {
-        this.receiptHandles.delete(handle);
+        // Keep receipt handle entry for expiry checking in delete/changeVisibility
+        // Don't delete it here - let the operation methods check expiry and clean up
       }
     }
   }
@@ -453,7 +443,7 @@ export class QueueInstance {
     // Check if handle has expired
     if (Date.now() > entry.expiresAtMs) {
       this.receiptHandles.delete(receipt_handle);
-      throw new Error('Receipt handle expired');
+      throw new Error('Receipt handle has expired');
     }
 
     const lease = entry.lease;
@@ -489,7 +479,7 @@ export class QueueInstance {
     // Check if handle has expired
     if (Date.now() > entry.expiresAtMs) {
       this.receiptHandles.delete(receipt_handle);
-      throw new Error('Receipt handle expired');
+      throw new Error('Receipt handle has expired');
     }
 
     const lease = entry.lease;
@@ -506,8 +496,9 @@ export class QueueInstance {
       nowMs: Date.now(),
     });
 
+    let newReceiptHandle: string | undefined;
     if (newLeases.length > 0) {
-      const newReceiptHandle = uuidv4();
+      newReceiptHandle = uuidv4();
       const expiresAtMs = Date.now() + visibility_timeout * 1000;
       this.receiptHandles.set(newReceiptHandle, { lease: newLeases[0], expiresAtMs });
     }
@@ -517,7 +508,7 @@ export class QueueInstance {
       'Visibility timeout changed'
     );
 
-    return { success: true };
+    return { success: true, new_receipt_handle: newReceiptHandle };
   }
 
   async getQueueAttributes(
