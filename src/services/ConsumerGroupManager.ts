@@ -70,6 +70,41 @@ export class ConsumerGroupManager {
   private multiRaftCoordinator: MultiRaftCoordinator | null = null;
   // Raft groups per consumer group (one Raft group per consumer group)
   private raftGroups: Map<string, RaftGroup<ConsumerGroupCommand, unknown>> = new Map();
+  // Track last heartbeat time for session timeout detection
+  private readonly heartbeatTracker = new Map<string, Map<string, number>>(); // groupId -> consumerId -> lastHeartbeatMs
+  private sessionTimeoutCheckInterval?: NodeJS.Timeout;
+
+  constructor() {
+    // Start periodic session timeout check
+    this.sessionTimeoutCheckInterval = setInterval(() => {
+      this.checkSessionTimeouts();
+    }, 5000); // Check every 5 seconds
+  }
+
+  private async checkSessionTimeouts(): Promise<void> {
+    const now = Date.now();
+
+    for (const [groupId, consumers] of this.heartbeatTracker) {
+      const group = this.groups.get(groupId);
+      if (!group) {
+        this.heartbeatTracker.delete(groupId);
+        continue;
+      }
+
+      for (const [consumerId, lastHeartbeat] of consumers) {
+        if (now - lastHeartbeat > this.sessionTimeoutMs) {
+          logger.warn(
+            { group_id: groupId, consumer_id: consumerId, timeout_ms: this.sessionTimeoutMs },
+            'Consumer session timeout - evicting from group'
+          );
+
+          // Evict the consumer
+          await this.leaveGroup(groupId, consumerId);
+          consumers.delete(consumerId);
+        }
+      }
+    }
+  }
 
   async joinGroup(
     groupId: string,
@@ -83,6 +118,12 @@ export class ConsumerGroupManager {
     }
 
     const result: JoinResult = await group.join({ memberId: consumerId });
+
+    // Track initial heartbeat
+    if (!this.heartbeatTracker.has(groupId)) {
+      this.heartbeatTracker.set(groupId, new Map());
+    }
+    this.heartbeatTracker.get(groupId)!.set(consumerId, Date.now());
 
     // Increment rebalance metric (join triggers rebalance in distributed-core)
     metricsCollector.incrementConsumerGroupRebalance();
@@ -160,6 +201,12 @@ export class ConsumerGroupManager {
 
     await group.leave(consumerId);
 
+    // Remove from heartbeat tracker
+    const consumers = this.heartbeatTracker.get(groupId);
+    if (consumers) {
+      consumers.delete(consumerId);
+    }
+
     // Increment rebalance metric (leave triggers rebalance in distributed-core)
     metricsCollector.incrementConsumerGroupRebalance();
 
@@ -170,6 +217,7 @@ export class ConsumerGroupManager {
     if (membership.members.length === 0) {
       await group.drop();
       this.groups.delete(groupId);
+      this.heartbeatTracker.delete(groupId);
     }
   }
 
@@ -178,6 +226,15 @@ export class ConsumerGroupManager {
     if (!group) return false;
 
     const result: HeartbeatResult = await group.heartbeat(consumerId);
+
+    // Update heartbeat timestamp
+    if (result.ok) {
+      if (!this.heartbeatTracker.has(groupId)) {
+        this.heartbeatTracker.set(groupId, new Map());
+      }
+      this.heartbeatTracker.get(groupId)!.set(consumerId, Date.now());
+    }
+
     return result.ok;
   }
 
@@ -284,6 +341,12 @@ export class ConsumerGroupManager {
   }
 
   async shutdown(): Promise<void> {
+    // Stop session timeout check interval
+    if (this.sessionTimeoutCheckInterval) {
+      clearInterval(this.sessionTimeoutCheckInterval);
+      this.sessionTimeoutCheckInterval = undefined;
+    }
+
     // Stop all consumer groups
     for (const [groupId, group] of this.groups.entries()) {
       try {
@@ -303,6 +366,7 @@ export class ConsumerGroupManager {
     }
 
     this.raftGroups.clear();
+    this.heartbeatTracker.clear();
   }
 
   getGroupInfo(groupId: string): { consumers: string[]; assignments: PartitionAssignment[] } {
