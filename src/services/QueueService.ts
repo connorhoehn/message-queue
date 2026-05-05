@@ -51,15 +51,36 @@ export class QueueService {
     logger.info('QueueService cluster integration enabled');
   }
 
-  private async claimQueue(queueName: string): Promise<void> {
+  /**
+   * Get the owner node ID for a queue from the Raft-backed entity registry.
+   * Returns null if cluster is not enabled or queue entity is not registered.
+   */
+  getQueueOwner(queueName: string): string | null {
+    if (!this.cluster) {
+      return null;
+    }
+    return this.cluster.registry.getEntityHost(queueName);
+  }
+
+  private async registerQueueEntity(queueName: string, config: QueueConfiguration): Promise<void> {
     if (!this.cluster) {
       return;
     }
     try {
+      // Register queue entity in Raft-backed registry for cluster-wide ownership tracking
+      await this.cluster.registry.proposeEntity(queueName, {
+        type: 'queue',
+        queueType: config.queue_type,
+        fifo: config.fifo_queue,
+        createdAt: Date.now(),
+      });
+      logger.debug({ queueName }, 'Registered queue entity in cluster registry');
+
+      // Also claim in router for consistent hash placement
       await this.cluster.router.claim(queueName);
-      logger.debug({ queueName }, 'Claimed queue ownership');
+      logger.debug({ queueName }, 'Claimed queue ownership in router');
     } catch (error) {
-      logger.warn({ queueName, error }, 'Failed to claim queue ownership');
+      logger.warn({ queueName, error }, 'Failed to register queue entity');
     }
   }
 
@@ -111,8 +132,8 @@ export class QueueService {
 
     this.queues.set(queue_name, queueInstance);
 
-    // Claim queue ownership in cluster
-    await this.claimQueue(queue_name);
+    // Register queue entity in cluster for distributed ownership tracking
+    await this.registerQueueEntity(queue_name, config);
 
     logger.info({ queue_name }, 'Queue created');
 
