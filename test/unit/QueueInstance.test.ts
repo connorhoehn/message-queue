@@ -578,4 +578,132 @@ describe('QueueInstance Edge Cases', () => {
       });
     });
   });
+
+  describe('sendMessageBatch', () => {
+    it('should successfully send all messages in batch', async () => {
+      const response = await queueInstance.sendMessageBatch({
+        queue_name: 'test-queue',
+        entries: [
+          { id: '1', message_body: 'message 1' },
+          { id: '2', message_body: 'message 2' },
+          { id: '3', message_body: 'message 3' },
+        ],
+      });
+
+      expect(response.successful.length).toBe(3);
+      expect(response.failed.length).toBe(0);
+      expect(response.successful[0].id).toBe('1');
+      expect(response.successful[1].id).toBe('2');
+      expect(response.successful[2].id).toBe('3');
+
+      // Verify messages are in queue
+      const receiveResponse = await queueInstance.receiveMessage({
+        queue_name: 'test-queue',
+        max_number_of_messages: 10,
+      });
+      expect(receiveResponse.messages.length).toBe(3);
+
+      // Clean up
+      await Promise.all(
+        receiveResponse.messages.map((m) =>
+          queueInstance.deleteMessage({ receipt_handle: m.receipt_handle! })
+        )
+      );
+    });
+
+    it('should handle partial batch failure', async () => {
+      const response = await queueInstance.sendMessageBatch({
+        queue_name: 'test-queue',
+        entries: [
+          { id: '1', message_body: 'message 1' },
+          { id: '2', message_body: 'x'.repeat(300000) }, // Exceeds max size
+          { id: '3', message_body: 'message 3' },
+        ],
+      });
+
+      expect(response.successful.length).toBe(2);
+      expect(response.failed.length).toBe(1);
+      expect(response.successful[0].id).toBe('1');
+      expect(response.successful[1].id).toBe('3');
+      expect(response.failed[0].id).toBe('2');
+      expect(response.failed[0].code).toBe('SendMessageFailed');
+
+      // Clean up successful messages
+      const receiveResponse = await queueInstance.receiveMessage({
+        queue_name: 'test-queue',
+        max_number_of_messages: 10,
+      });
+      await Promise.all(
+        receiveResponse.messages.map((m) =>
+          queueInstance.deleteMessage({ receipt_handle: m.receipt_handle! })
+        )
+      );
+    });
+
+    it('should handle all messages failing in batch', async () => {
+      const response = await queueInstance.sendMessageBatch({
+        queue_name: 'test-queue',
+        entries: [
+          { id: '1', message_body: 'x'.repeat(300000) },
+          { id: '2', message_body: 'x'.repeat(300000) },
+        ],
+      });
+
+      expect(response.successful.length).toBe(0);
+      expect(response.failed.length).toBe(2);
+      expect(response.failed[0].id).toBe('1');
+      expect(response.failed[1].id).toBe('2');
+    });
+
+    it('should handle max batch size (10 entries)', async () => {
+      const entries = Array.from({ length: 10 }, (_, i) => ({
+        id: String(i + 1),
+        message_body: `message ${i + 1}`,
+      }));
+
+      const response = await queueInstance.sendMessageBatch({
+        queue_name: 'test-queue',
+        entries,
+      });
+
+      expect(response.successful.length).toBe(10);
+      expect(response.failed.length).toBe(0);
+
+      // Clean up
+      const receiveResponse = await queueInstance.receiveMessage({
+        queue_name: 'test-queue',
+        max_number_of_messages: 10,
+      });
+      await Promise.all(
+        receiveResponse.messages.map((m) =>
+          queueInstance.deleteMessage({ receipt_handle: m.receipt_handle! })
+        )
+      );
+    });
+
+    it('should handle batch with FIFO messages', async () => {
+      const fifoConfig = {
+        ...defaultConfig,
+        fifo_queue: true,
+        content_based_deduplication: true,
+      };
+      const fifoBatchedQueue = new InMemoryBatchedQueue({ maxSize: 1000 });
+      const fifoQueue = new QueueInstance(fifoConfig, fifoBatchedQueue);
+
+      const response = await fifoQueue.sendMessageBatch({
+        queue_name: 'test-queue.fifo',
+        entries: [
+          { id: '1', message_body: 'msg 1', message_group_id: 'group-A' },
+          { id: '2', message_body: 'msg 2', message_group_id: 'group-B' },
+          { id: '3', message_body: 'msg 3', message_group_id: 'group-A' },
+        ],
+      });
+
+      expect(response.successful.length).toBe(3);
+      expect(response.failed.length).toBe(0);
+      expect(response.successful[0].sequence_number).toBeDefined();
+
+      await fifoQueue.shutdown();
+    });
+  });
 });
