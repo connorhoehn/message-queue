@@ -3,6 +3,7 @@
 
 import { beforeAll, afterAll, describe, it, expect } from '@jest/globals';
 import { waitForRaftLeader } from '../helpers/raft-helpers.js';
+import { allocatePortRange } from '../helpers/port-allocator.js';
 import { QueueService } from '../../src/services/QueueService.js';
 import { Cluster } from 'distributed-core';
 import { randomUUID } from 'crypto';
@@ -14,7 +15,7 @@ describe('Chaos: Node failure during sustained load', () => {
     nodeId: string;
     port: number;
   }> = [];
-  const basePort = 27000 + Math.floor(Math.random() * 1000);
+  const basePort = allocatePortRange('node-failure');
   const clusterMembers = ['chaos-node-0', 'chaos-node-1', 'chaos-node-2'];
 
   const createNode = async (index: number): Promise<void> => {
@@ -93,16 +94,31 @@ describe('Chaos: Node failure during sustained load', () => {
   }, 30000);
 
   afterAll(async () => {
-    await Promise.all(
-      nodes.map(async (node) => {
+    const cleanupPromises = nodes.map(async (node) => {
+      try {
         if (node.queueService) {
-          await node.queueService.shutdownAll(1000);
+          await Promise.race([
+            node.queueService.shutdownAll(1000),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('shutdown timeout')), 2000)),
+          ]);
         }
+      } catch (err) {
+        // Ignore shutdown errors
+      }
+
+      try {
         if (node.cluster) {
-          await node.cluster.stop();
+          await Promise.race([
+            node.cluster.stop(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('stop timeout')), 2000)),
+          ]);
         }
-      })
-    );
+      } catch (err) {
+        // Ignore stop errors
+      }
+    });
+
+    await Promise.allSettled(cleanupPromises);
   }, 15000);
 
   it('should survive random node failures with zero message loss', async () => {

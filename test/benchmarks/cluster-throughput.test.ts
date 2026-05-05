@@ -6,10 +6,11 @@ import { QueueService } from '../../src/services/QueueService.js';
 import { Cluster } from 'distributed-core';
 import { randomUUID } from 'crypto';
 import { waitForRaftLeader } from '../helpers/raft-helpers.js';
+import { allocatePortRange } from '../helpers/port-allocator.js';
 
 describe('Cluster Throughput Benchmark', () => {
   const nodes: Array<{ cluster: Cluster; queueService: QueueService; nodeId: string }> = [];
-  const basePort = 26000 + Math.floor(Math.random() * 1000);
+  const basePort = allocatePortRange('cluster-throughput');
 
   beforeAll(async () => {
     const clusterMembers = ['benchmark-node-0', 'benchmark-node-1', 'benchmark-node-2'];
@@ -68,12 +69,27 @@ describe('Cluster Throughput Benchmark', () => {
   }, 30000);
 
   afterAll(async () => {
-    await Promise.all(
-      nodes.map(async ({ cluster, queueService }) => {
-        await queueService.shutdownAll(1000);
-        await cluster.stop();
-      })
-    );
+    const cleanupPromises = nodes.map(async ({ cluster, queueService }) => {
+      try {
+        await Promise.race([
+          queueService.shutdownAll(1000),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("shutdown timeout")), 2000)),
+        ]);
+      } catch (err) {
+        // Ignore shutdown errors
+      }
+
+      try {
+        await Promise.race([
+          cluster.stop(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("stop timeout")), 2000)),
+        ]);
+      } catch (err) {
+        // Ignore stop errors
+      }
+    });
+
+    await Promise.allSettled(cleanupPromises);
   }, 15000);
 
   it('benchmark: sustained throughput with 10 producers and 5 consumers', async () => {

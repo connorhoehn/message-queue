@@ -7,7 +7,7 @@ import { Cluster } from 'distributed-core';
 
 describe('FIFO ordering invariants in clustered mode (property-based)', () => {
   let nodes: Array<{ cluster: Cluster; queueService: QueueService; nodeId: string }> = [];
-  const basePort = 28000 + Math.floor(Math.random() * 1000);
+  const basePort = allocatePortRange('cluster-fifo-invariants');
 
   // Helper function to wait for queue ownership to replicate across cluster
   async function waitForQueueOwnership(queueName: string, timeoutMs = 5000): Promise<void> {
@@ -103,13 +103,28 @@ describe('FIFO ordering invariants in clustered mode (property-based)', () => {
   }, 30000);
 
   afterAll(async () => {
-    await Promise.all(
-      nodes.map(async ({ cluster, queueService }) => {
-        await queueService.shutdownAll(1000);
-        await cluster.stop();
-      })
-    );
-  }, 30000);
+    const cleanupPromises = nodes.map(async ({ cluster, queueService }) => {
+      try {
+        await Promise.race([
+          queueService.shutdownAll(1000),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("shutdown timeout")), 2000)),
+        ]);
+      } catch (err) {
+        // Ignore shutdown errors
+      }
+
+      try {
+        await Promise.race([
+          cluster.stop(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error("stop timeout")), 2000)),
+        ]);
+      } catch (err) {
+        // Ignore stop errors
+      }
+    });
+
+    await Promise.allSettled(cleanupPromises);
+  }, 15000);
 
   test('FIFO ordering maintained within message group across nodes', async () => {
     // Wait for leader to be stable before test runs

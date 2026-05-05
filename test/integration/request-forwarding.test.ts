@@ -6,10 +6,11 @@ import { QueueService } from '../../src/services/QueueService.js';
 import { Cluster } from 'distributed-core';
 import { randomUUID } from 'crypto';
 import { waitForRaftLeader } from '../helpers/raft-helpers.js';
+import { allocatePortRange } from '../helpers/port-allocator.js';
 
 describe('request forwarding to correct shard owner', () => {
   const nodes: Array<{ cluster: Cluster; queueService: QueueService; nodeId: string }> = [];
-  const basePort = 21000 + Math.floor(Math.random() * 1000);
+  const basePort = allocatePortRange('request-forwarding');
 
   beforeAll(async () => {
     const clusterMembers = ['forward-node-0', 'forward-node-1', 'forward-node-2'];
@@ -74,12 +75,27 @@ describe('request forwarding to correct shard owner', () => {
   }, 30000);
 
   afterAll(async () => {
-    await Promise.all(
-      nodes.map(async ({ cluster, queueService }) => {
-        await queueService.shutdownAll(1000);
-        await cluster.stop();
-      })
-    );
+    const cleanupPromises = nodes.map(async ({ cluster, queueService }) => {
+      try {
+        await Promise.race([
+          queueService.shutdownAll(1000),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('shutdown timeout')), 2000)),
+        ]);
+      } catch (err) {
+        // Ignore shutdown errors
+      }
+
+      try {
+        await Promise.race([
+          cluster.stop(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('stop timeout')), 2000)),
+        ]);
+      } catch (err) {
+        // Ignore stop errors
+      }
+    });
+
+    await Promise.allSettled(cleanupPromises);
   }, 15000);
 
   it('should create queue via any node and make it accessible cluster-wide', async () => {

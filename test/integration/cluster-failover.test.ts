@@ -3,13 +3,14 @@
 
 import { beforeAll, afterAll, describe, it, expect } from '@jest/globals';
 import { waitForRaftLeader } from '../helpers/raft-helpers.js';
+import { allocatePortRange } from '../helpers/port-allocator.js';
 import { QueueService } from '../../src/services/QueueService.js';
 import { Cluster } from 'distributed-core';
 import { randomUUID } from 'crypto';
 
 describe('node failure and automatic shard reassignment', () => {
   const nodes: Array<{ cluster: Cluster; queueService: QueueService; nodeId: string }> = [];
-  const basePort = 20000 + Math.floor(Math.random() * 1000);
+  const basePort = allocatePortRange('cluster-failover');
 
   beforeAll(async () => {
     const clusterMembers = ['failover-node-0', 'failover-node-1', 'failover-node-2'];
@@ -73,17 +74,30 @@ describe('node failure and automatic shard reassignment', () => {
   }, 30000);
 
   afterAll(async () => {
-    // Clean up any remaining nodes
-    await Promise.all(
-      nodes.map(async ({ cluster, queueService }) => {
-        try {
-          await queueService.shutdownAll(1000);
-          await cluster.stop();
-        } catch {
-          // Node may already be stopped
-        }
-      })
-    );
+    // Clean up any remaining nodes with robust error handling
+    const cleanupPromises = nodes.map(async ({ cluster, queueService }) => {
+      try {
+        // Try graceful shutdown first
+        await Promise.race([
+          queueService.shutdownAll(1000),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('shutdown timeout')), 2000)),
+        ]);
+      } catch (err) {
+        // Ignore shutdown errors - node may already be stopped
+      }
+
+      try {
+        // Force cluster stop
+        await Promise.race([
+          cluster.stop(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('stop timeout')), 2000)),
+        ]);
+      } catch (err) {
+        // Ignore stop errors
+      }
+    });
+
+    await Promise.allSettled(cleanupPromises);
   }, 15000);
 
   it('should detect node loss within session timeout', async () => {

@@ -3,6 +3,7 @@
 
 import { beforeAll, afterAll, describe, it, expect } from '@jest/globals';
 import { waitForRaftLeader } from '../helpers/raft-helpers.js';
+import { allocatePortRange } from '../helpers/port-allocator.js';
 import { QueueService } from '../../src/services/QueueService.js';
 import { Cluster } from 'distributed-core';
 import { loadConfig } from '../../src/config.js';
@@ -10,7 +11,7 @@ import { randomUUID } from 'crypto';
 
 describe('3-node cluster formation and queue replication', () => {
   const nodes: Array<{ cluster: Cluster; queueService: QueueService; nodeId: string }> = [];
-  const basePort = 19000 + Math.floor(Math.random() * 1000); // Random port range to avoid conflicts
+  const basePort = allocatePortRange('cluster-formation'); // Random port range to avoid conflicts
 
   beforeAll(async () => {
     const config = loadConfig();
@@ -78,13 +79,28 @@ describe('3-node cluster formation and queue replication', () => {
   }, 30000);
 
   afterAll(async () => {
-    // Tear down all nodes
-    await Promise.all(
-      nodes.map(async ({ cluster, queueService }) => {
-        await queueService.shutdownAll(1000);
-        await cluster.stop();
-      })
-    );
+    // Tear down all nodes with robust error handling
+    const cleanupPromises = nodes.map(async ({ cluster, queueService }) => {
+      try {
+        await Promise.race([
+          queueService.shutdownAll(1000),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('shutdown timeout')), 2000)),
+        ]);
+      } catch (err) {
+        // Ignore shutdown errors
+      }
+
+      try {
+        await Promise.race([
+          cluster.stop(),
+          new Promise((_, reject) => setTimeout(() => reject(new Error('stop timeout')), 2000)),
+        ]);
+      } catch (err) {
+        // Ignore stop errors
+      }
+    });
+
+    await Promise.allSettled(cleanupPromises);
   }, 15000);
 
   it('should discover all 3 nodes via seed nodes', () => {

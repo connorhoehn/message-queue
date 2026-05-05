@@ -3,6 +3,8 @@ export default {
   testEnvironment: 'node',
   roots: ['<rootDir>/src', '<rootDir>/test'],
   testMatch: ['**/__tests__/**/*.ts', '**/?(*.)+(spec|test).ts'],
+  // Run tests sequentially to avoid port conflicts in cluster tests
+  maxWorkers: 1,
   transform: {
     '^.+\\.ts$': [
       'ts-jest',
