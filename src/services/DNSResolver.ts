@@ -83,7 +83,7 @@ export async function resolveSeedNodes(
   const opts = { ...DEFAULT_OPTIONS, ...options };
 
   if (seedNodes.length === 0) {
-    logger.warn('No seed nodes provided, cluster discovery may fail');
+    logger.warn({ seedNodesCount: 0 }, 'No seed nodes provided, cluster discovery may fail');
     return [];
   }
 
@@ -114,7 +114,7 @@ export async function resolveSeedNodes(
   }
 
   if (resolved.length === 0) {
-    logger.error('No seed nodes could be resolved, cluster formation will likely fail');
+    logger.error({ attempted: seedNodes.length, resolved: 0 }, 'No seed nodes could be resolved, cluster formation will likely fail');
   }
 
   logger.info({ resolved: resolved.length, failed: failed.length }, 'DNS resolution complete');

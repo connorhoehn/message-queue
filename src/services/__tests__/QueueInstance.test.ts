@@ -190,6 +190,15 @@ describe('QueueInstance', () => {
       const result = await queueInstance.purgeQueue({});
       expect(result.success).toBe(true);
     });
+
+    it('should enforce 60-second rate limit between purges', async () => {
+      // First purge should succeed
+      const result1 = await queueInstance.purgeQueue({});
+      expect(result1.success).toBe(true);
+
+      // Immediate second purge should fail with rate limit error
+      await expect(queueInstance.purgeQueue({})).rejects.toThrow('Purge in progress');
+    });
   });
 
   describe('getConfig', () => {

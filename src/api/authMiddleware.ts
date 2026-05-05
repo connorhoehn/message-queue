@@ -75,6 +75,13 @@ export class AuthManager {
       }
 
       const token = this.extractToken(req);
+      if (!token) {
+        res.status(401).json({
+          error: 'Unauthorized',
+          message: 'Authentication required.',
+        });
+        return;
+      }
 
       if (!acl.allowSend.includes(token)) {
         logger.warn({ queueName, token }, 'Send permission denied');
@@ -107,6 +114,13 @@ export class AuthManager {
       }
 
       const token = this.extractToken(req);
+      if (!token) {
+        res.status(401).json({
+          error: 'Unauthorized',
+          message: 'Authentication required.',
+        });
+        return;
+      }
 
       if (!acl.allowReceive.includes(token)) {
         logger.warn({ queueName, token }, 'Receive permission denied');
@@ -139,6 +153,13 @@ export class AuthManager {
       }
 
       const token = this.extractToken(req);
+      if (!token) {
+        res.status(401).json({
+          error: 'Unauthorized',
+          message: 'Authentication required.',
+        });
+        return;
+      }
 
       if (!acl.allowAdmin.includes(token)) {
         logger.warn({ queueName, token }, 'Admin permission denied');
@@ -171,7 +192,7 @@ export class AuthManager {
       return authHeader.substring(7);
     }
 
-    // Default to "anonymous" when no auth header present
+    // Default to 'anonymous' for unauthenticated requests
     return 'anonymous';
   }
 }

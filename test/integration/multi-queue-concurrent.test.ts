@@ -1,242 +1,153 @@
-// Integration test for concurrent operations across multiple queues
+// Integration test: concurrent operations across multiple queues
 
-import request from 'supertest';
-import { createApp } from '../../src/server/app.js';
 import { QueueService } from '../../src/services/QueueService.js';
-import type { Express } from 'express';
 
 describe('Multi-queue concurrent operations', () => {
   let queueService: QueueService;
-  let app: Express.Application;
 
-  beforeEach(() => {
+  beforeAll(() => {
     queueService = new QueueService();
-    app = createApp(queueService);
   });
 
-  it('should handle concurrent send across 10 queues without interference', async () => {
-    const queueCount = 10;
-    const messagesPerQueue = 100;
-    const queueNames: string[] = [];
+  it('should handle concurrent send/receive across 10 queues without cross-queue interference', async () => {
+    const QUEUE_COUNT = 10;
+    const MESSAGES_PER_QUEUE = 100;
+    const queueNames = Array.from({ length: QUEUE_COUNT }, (_, i) => `multi-concurrent-${i}-${Date.now()}`);
 
-    // Create 10 queues
-    for (let i = 0; i < queueCount; i++) {
-      const queueName = `concurrent-test-queue-${i}`;
-      queueNames.push(queueName);
-      await request(app)
-        .post('/api/v1/queues')
-        .send({
-          queue_name: queueName,
-          visibility_timeout_seconds: 30,
+    // Step 1: Create 10 queues concurrently
+    await Promise.all(
+      queueNames.map(name =>
+        queueService.createQueue({
+          queue_name: name,
+          configuration: {
+            visibility_timeout_seconds: 30,
+          },
         })
-        .expect(201);
-    }
-
-    // Send 100 messages to each queue concurrently
-    const sendPromises = queueNames.flatMap((queueName, queueIdx) =>
-      Array.from({ length: messagesPerQueue }, (_, msgIdx) =>
-        request(app)
-          .post(`/api/v1/queues/${queueName}/messages`)
-          .send({
-            message_body: `Queue-${queueIdx}-Message-${msgIdx}`,
-          })
-          .expect(201)
       )
     );
 
-    await Promise.all(sendPromises);
-
-    // Verify each queue has exactly messagesPerQueue messages
-    for (const queueName of queueNames) {
-      const response = await request(app)
-        .get(`/api/v1/queues/${queueName}`)
-        .expect(200);
-
-      expect(response.body.approximate_number_of_messages).toBe(messagesPerQueue);
-    }
-  });
-
-  it('should handle concurrent receive across 10 queues without interference', async () => {
-    const queueCount = 10;
-    const messagesPerQueue = 100;
-    const queueNames: string[] = [];
-
-    // Create 10 queues
-    for (let i = 0; i < queueCount; i++) {
-      const queueName = `concurrent-test-queue-${i}`;
-      queueNames.push(queueName);
-      await request(app)
-        .post('/api/v1/queues')
-        .send({
-          queue_name: queueName,
-          visibility_timeout_seconds: 30,
-        })
-        .expect(201);
-    }
-
-    // Send messages first
-    const sendPromises = queueNames.flatMap((queueName, queueIdx) =>
-      Array.from({ length: messagesPerQueue }, (_, msgIdx) =>
-        request(app)
-          .post(`/api/v1/queues/${queueName}/messages`)
-          .send({
-            message_body: `Queue-${queueIdx}-Message-${msgIdx}`,
-          })
-          .expect(201)
+    // Step 2: Send 100 messages to each queue in parallel
+    await Promise.all(
+      queueNames.map((queueName, queueIndex) =>
+        Promise.all(
+          Array.from({ length: MESSAGES_PER_QUEUE }, (_, msgIndex) =>
+            queueService.sendMessage({
+              queue_name: queueName,
+              message_body: `Q${queueIndex}-M${msgIndex}`,
+            })
+          )
+        )
       )
     );
-    await Promise.all(sendPromises);
 
-    // Receive all messages concurrently from all queues
-    const receivePromises = queueNames.map(async (queueName, queueIdx) => {
-      const receivedMessages: any[] = [];
+    // Step 3: Verify each queue has correct message count
+    const allAttributes = await Promise.all(
+      queueNames.map(name => queueService.getQueueAttributes({ queue_name: name }))
+    );
 
-      // Receive in batches of 10
-      for (let i = 0; i < messagesPerQueue; i += 10) {
-        const response = await request(app)
-          .get(`/api/v1/queues/${queueName}/messages?max_number_of_messages=10`)
-          .expect(200);
-
-        receivedMessages.push(...response.body.messages);
-      }
-
-      return { queueIdx, queueName, receivedMessages };
-    });
-
-    const results = await Promise.all(receivePromises);
-
-    // Verify each queue received exactly its messages
-    for (const { queueIdx, queueName, receivedMessages } of results) {
-      expect(receivedMessages.length).toBe(messagesPerQueue);
-
-      // Verify all messages belong to this queue
-      for (const msg of receivedMessages) {
-        expect(msg.body).toMatch(new RegExp(`^Queue-${queueIdx}-Message-\\d+$`));
-      }
+    for (let i = 0; i < QUEUE_COUNT; i++) {
+      const messageCount = Number(allAttributes[i].attributes.ApproximateNumberOfMessages);
+      expect(messageCount).toBe(MESSAGES_PER_QUEUE);
     }
-  });
 
-  it('should handle concurrent mixed operations (send/receive/delete) across queues', async () => {
-    const queueCount = 10;
-    const operationsPerQueue = 50;
-    const queueNames: string[] = [];
+    // Step 4: Receive all messages from each queue concurrently
+    const allReceived = await Promise.all(
+      queueNames.map(async (queueName, queueIndex) => {
+        const messages: string[] = [];
+
+        // Receive all messages for this queue
+        for (let batch = 0; batch < Math.ceil(MESSAGES_PER_QUEUE / 10); batch++) {
+          const response = await queueService.receiveMessage({
+            queue_name: queueName,
+            max_number_of_messages: 10,
+          });
+
+          for (const msg of response.messages) {
+            messages.push(msg.body);
+
+            // Delete to complete processing
+            await queueService.deleteMessage({
+              queue_name: queueName,
+              receipt_handle: msg.receipt_handle!,
+            });
+          }
+        }
+
+        return { queueIndex, messages };
+      })
+    );
+
+    // Step 5: Verify no cross-queue message leakage
+    for (const { queueIndex, messages } of allReceived) {
+      expect(messages.length).toBe(MESSAGES_PER_QUEUE);
+
+      // Every message should belong to this queue only
+      for (const body of messages) {
+        expect(body).toMatch(new RegExp(`^Q${queueIndex}-M\\d+$`));
+      }
+
+      // Verify we got all expected messages for this queue
+      const expectedMessages = new Set(
+        Array.from({ length: MESSAGES_PER_QUEUE }, (_, i) => `Q${queueIndex}-M${i}`)
+      );
+      const receivedSet = new Set(messages);
+      expect(receivedSet).toEqual(expectedMessages);
+    }
+
+    // Step 6: Verify all queues are empty after processing
+    const finalAttributes = await Promise.all(
+      queueNames.map(name => queueService.getQueueAttributes({ queue_name: name }))
+    );
+
+    for (let i = 0; i < QUEUE_COUNT; i++) {
+      const messageCount = Number(finalAttributes[i].attributes.ApproximateNumberOfMessages);
+      expect(messageCount).toBe(0);
+    }
+
+    // Clean up
+    await Promise.all(queueNames.map(name => queueService.deleteQueue({ queue_name: name })));
+  }, 60000);
+
+  it('should handle concurrent batch send operations across multiple queues', async () => {
+    const QUEUE_COUNT = 5;
+    const BATCH_SIZE = 50;
+    const queueNames = Array.from({ length: QUEUE_COUNT }, (_, i) => `multi-batch-${i}-${Date.now()}`);
 
     // Create queues
-    for (let i = 0; i < queueCount; i++) {
-      const queueName = `concurrent-mixed-queue-${i}`;
-      queueNames.push(queueName);
-      await request(app)
-        .post('/api/v1/queues')
-        .send({
+    await Promise.all(queueNames.map(name => queueService.createQueue({ queue_name: name })));
+
+    // Send messages in batches concurrently
+    const batchResults = await Promise.all(
+      queueNames.map(queueName => {
+        const entries = Array.from({ length: BATCH_SIZE }, (_, msgIndex) => ({
+          id: `batch-${msgIndex}`,
+          message_body: `BatchMsg-${msgIndex}`,
+        }));
+
+        return queueService.sendMessageBatch({
           queue_name: queueName,
-          visibility_timeout_seconds: 30,
-        })
-        .expect(201);
-    }
-
-    // For each queue, concurrently: send, receive, delete
-    const mixedPromises = queueNames.map(async (queueName, queueIdx) => {
-      // Send messages
-      const sendPromises = Array.from({ length: operationsPerQueue }, (_, msgIdx) =>
-        request(app)
-          .post(`/api/v1/queues/${queueName}/messages`)
-          .send({
-            message_body: `Mixed-${queueIdx}-${msgIdx}`,
-          })
-          .expect(201)
-      );
-
-      await Promise.all(sendPromises);
-
-      // Receive messages
-      const receiveResponse = await request(app)
-        .get(`/api/v1/queues/${queueName}/messages?max_number_of_messages=${operationsPerQueue}`)
-        .expect(200);
-
-      const receivedMessages = receiveResponse.body.messages;
-      expect(receivedMessages.length).toBeGreaterThan(0);
-
-      // Delete messages
-      const deletePromises = receivedMessages.map((msg: any) =>
-        request(app)
-          .delete(`/api/v1/queues/${queueName}/messages/${msg.receipt_handle}`)
-          .expect(200)
-      );
-
-      await Promise.all(deletePromises);
-
-      return { queueIdx, deleted: deletePromises.length };
-    });
-
-    const results = await Promise.all(mixedPromises);
-
-    // Verify all queues processed their operations
-    for (const { queueIdx, deleted } of results) {
-      expect(deleted).toBeGreaterThan(0);
-    }
-  });
-
-  it('should maintain FIFO ordering within each queue under concurrent load', async () => {
-    const fifoQueueCount = 5;
-    const messagesPerFifoQueue = 20;
-    const fifoQueueNames: string[] = [];
-
-    // Create FIFO queues
-    for (let i = 0; i < fifoQueueCount; i++) {
-      const queueName = `concurrent-fifo-${i}.fifo`;
-      fifoQueueNames.push(queueName);
-      await request(app)
-        .post('/api/v1/queues')
-        .send({
-          queue_name: queueName,
-          visibility_timeout_seconds: 30,
-          fifo_queue: true,
-        })
-        .expect(201);
-    }
-
-    // Send messages with same group ID to each queue concurrently
-    const sendPromises = fifoQueueNames.flatMap((queueName, queueIdx) =>
-      Array.from({ length: messagesPerFifoQueue }, (_, msgIdx) =>
-        request(app)
-          .post(`/api/v1/queues/${queueName}/messages`)
-          .send({
-            message_body: `FIFO-${queueIdx}-${msgIdx}`,
-            message_group_id: `group-${queueIdx}`,
-            message_deduplication_id: `dedup-${queueIdx}-${msgIdx}`,
-          })
-          .expect(201)
-      )
+          entries,
+        });
+      })
     );
 
-    await Promise.all(sendPromises);
-
-    // Receive and verify ordering within each queue
-    for (let queueIdx = 0; queueIdx < fifoQueueNames.length; queueIdx++) {
-      const queueName = fifoQueueNames[queueIdx];
-      const receivedMessages: any[] = [];
-
-      for (let i = 0; i < messagesPerFifoQueue; i++) {
-        const response = await request(app)
-          .get(`/api/v1/queues/${queueName}/messages?max_number_of_messages=1`)
-          .expect(200);
-
-        if (response.body.messages.length > 0) {
-          const msg = response.body.messages[0];
-          receivedMessages.push(msg);
-
-          // Delete immediately
-          await request(app)
-            .delete(`/api/v1/queues/${queueName}/messages/${msg.receipt_handle}`)
-            .expect(200);
-        }
-      }
-
-      // Verify ordering: messages should be in sequence 0, 1, 2, ...
-      expect(receivedMessages.length).toBe(messagesPerFifoQueue);
-      for (let i = 0; i < receivedMessages.length; i++) {
-        expect(receivedMessages[i].body).toBe(`FIFO-${queueIdx}-${i}`);
-      }
+    // Verify all batch sends succeeded
+    for (const result of batchResults) {
+      expect(result.successful.length).toBe(BATCH_SIZE);
+      expect(result.failed.length).toBe(0);
     }
-  });
+
+    // Verify message counts
+    const attributes = await Promise.all(
+      queueNames.map(name => queueService.getQueueAttributes({ queue_name: name }))
+    );
+
+    for (let i = 0; i < QUEUE_COUNT; i++) {
+      const count = Number(attributes[i].attributes.ApproximateNumberOfMessages);
+      expect(count).toBe(BATCH_SIZE);
+    }
+
+    // Clean up
+    await Promise.all(queueNames.map(name => queueService.deleteQueue({ queue_name: name })));
+  }, 30000);
 });

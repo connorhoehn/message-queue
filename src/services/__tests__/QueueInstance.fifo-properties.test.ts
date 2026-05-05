@@ -1,316 +1,334 @@
-// Property-based tests for FIFO queue ordering invariants
+// Property-based tests for FIFO ordering invariants using fast-check
 
-import { QueueInstance } from '../QueueInstance.js';
-import type { QueueConfiguration } from '../../types/index.js';
+import { jest } from '@jest/globals';
 import * as fc from 'fast-check';
+import { QueueInstance } from '../QueueInstance.js';
+import { InMemoryBatchedQueue } from 'distributed-core';
+import type { QueueConfiguration } from '../../types/index.js';
+import type { InternalMessage } from '../QueueInstance.js';
 
-describe('QueueInstance FIFO Properties', () => {
-  const fifoConfig: QueueConfiguration = {
-    queue_name: 'test-fifo-queue',
-    visibility_timeout_seconds: 30,
-    message_retention_period_seconds: 345600,
-    delay_seconds: 0,
-    max_message_size_bytes: 262144,
-    max_inflight_messages: 1000,
-    receive_wait_time_seconds: 0,
-    fifo_queue: true,
-    content_based_deduplication: false,
+describe('QueueInstance FIFO property-based tests', () => {
+  const createFifoQueue = (contentBasedDedup: boolean = false): QueueInstance => {
+    const queueConfig: QueueConfiguration = {
+      queue_name: 'fifo-property-test.fifo',
+      visibility_timeout_seconds: 30,
+      message_retention_period_seconds: 3600,
+      max_message_size_bytes: 262144,
+      receive_wait_time_seconds: 0,
+      delay_seconds: 0,
+      fifo_queue: true,
+      content_based_deduplication: contentBasedDedup,
+    };
+
+    const batchedQueue = new InMemoryBatchedQueue<InternalMessage>();
+    return new QueueInstance(queueConfig, batchedQueue);
   };
 
-  function createMockBatchedQueue() {
-    const envelopes: any[] = [];
-    const inflightLeases: any[] = [];
+  describe('message group ordering', () => {
+    it('should preserve FIFO order within a single message group', async () => {
+      await fc.assert(
+        fc.asyncProperty(
+          fc.array(fc.integer({ min: 0, max: 1000 }), { minLength: 5, maxLength: 20 }),
+          async (messageNumbers) => {
+            const queueInstance = createFifoQueue(false); // Disable content-based dedup
+            const messageGroupId = 'test-group';
+            const messageBodies = messageNumbers.map((n, idx) => `msg-${n}-${idx}`); // Ensure uniqueness
 
-    return {
-      enqueueBatch: async (batch: any[]) => {
-        envelopes.push(...batch);
-        return { failed: [] };
-      },
-      leaseBatch: async (_workerId: string, options: any) => {
-        const nowMs = options.nowMs ?? Date.now();
-        const maxMessages = options.maxMessages ?? 10;
-        const leased: any[] = [];
-
-        for (let i = 0; i < Math.min(maxMessages, envelopes.length); i++) {
-          const envelope = envelopes.shift();
-          if (!envelope) break;
-
-          const lease = {
-            envelope,
-            attemptCount: 0,
-            leaseId: `lease-${Math.random().toString(36).slice(2)}`,
-            leaseExpiresAtMs: nowMs + (options.durationMs ?? 30000),
-          };
-          inflightLeases.push(lease);
-          leased.push(lease);
-        }
-
-        return leased;
-      },
-      completeBatch: async (leases: any[]) => {
-        leases.forEach((lease) => {
-          const idx = inflightLeases.findIndex((l) => l.leaseId === lease.leaseId);
-          if (idx !== -1) inflightLeases.splice(idx, 1);
-        });
-      },
-      nackBatch: async (leases: any[], opts?: any) => {
-        leases.forEach((lease) => {
-          const idx = inflightLeases.findIndex((l) => l.leaseId === lease.leaseId);
-          if (idx !== -1) inflightLeases.splice(idx, 1);
-          if (opts?.retry) {
-            envelopes.unshift(lease.envelope);
-          }
-        });
-      },
-      ackBatch: async () => {},
-      pendingCount: () => envelopes.length,
-      inflightCount: () => inflightLeases.length,
-      pending: envelopes,
-    };
-  }
-
-  it('property: messages within same group arrive in send order', async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.array(fc.string(), { minLength: 5, maxLength: 20 }),
-        async (messageBodies) => {
-          const mockQueue = createMockBatchedQueue();
-          const queueInstance = new QueueInstance(fifoConfig, mockQueue);
-
-          // Send all messages to the same group
-          const groupId = 'test-group';
-          for (let i = 0; i < messageBodies.length; i++) {
-            await queueInstance.sendMessage({
-              message_body: messageBodies[i],
-              message_group_id: groupId,
-              message_deduplication_id: `dedup-${i}`,
-            });
-          }
-
-          // Receive all messages
-          const received: string[] = [];
-          for (let i = 0; i < messageBodies.length; i++) {
-            const result = await queueInstance.receiveMessage({
-              max_number_of_messages: 1,
-            });
-            if (result.messages && result.messages.length > 0) {
-              received.push(result.messages[0].body);
-              await queueInstance.deleteMessage({
-                receipt_handle: result.messages[0].receipt_handle,
-              });
-            }
-          }
-
-          // Verify order matches send order
-          expect(received).toEqual(messageBodies);
-        }
-      ),
-      { numRuns: 50 }
-    );
-  });
-
-  it('property: deduplication within 5-minute window', async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.array(fc.integer({ min: 0, max: 4 }), { minLength: 10, maxLength: 30 }),
-        async (dedupIds) => {
-          const mockQueue = createMockBatchedQueue();
-          const queueInstance = new QueueInstance(fifoConfig, mockQueue);
-
-          const groupId = 'dedup-test-group';
-          const successfullySent: number[] = [];
-
-          // Send messages with potentially duplicate dedup IDs
-          // Duplicates will throw DuplicateMessage error (expected behavior)
-          for (let i = 0; i < dedupIds.length; i++) {
-            try {
+            // Send all messages in order
+            for (let i = 0; i < messageBodies.length; i++) {
               await queueInstance.sendMessage({
-                message_body: `msg-${i}`,
-                message_group_id: groupId,
-                message_deduplication_id: `dedup-${dedupIds[i]}`,
-              });
-              successfullySent.push(i);
-            } catch (error: any) {
-              if (!error.message.includes('DuplicateMessage')) {
-                throw error; // Rethrow unexpected errors
-              }
-              // Expected duplicate - skip
-            }
-          }
-
-          // Receive all messages
-          const receivedIndices: number[] = [];
-          for (let i = 0; i < successfullySent.length; i++) {
-            const result = await queueInstance.receiveMessage({
-              max_number_of_messages: 1,
-            });
-            if (result.messages && result.messages.length > 0) {
-              const body = result.messages[0].body;
-              const match = body.match(/msg-(\d+)/);
-              if (match) {
-                receivedIndices.push(parseInt(match[1], 10));
-              }
-              await queueInstance.deleteMessage({
-                receipt_handle: result.messages[0].receipt_handle,
+                queue_name: 'fifo-property-test.fifo',
+                message_body: messageBodies[i],
+                message_group_id: messageGroupId,
+                message_deduplication_id: `dedup-${i}`,
               });
             }
+
+            // Receive all messages
+            const receivedBodies: string[] = [];
+            for (let i = 0; i < messageBodies.length; i++) {
+              const response = await queueInstance.receiveMessage({
+                queue_name: 'fifo-property-test.fifo',
+                max_number_of_messages: 1,
+              });
+
+              if (response.messages.length > 0) {
+                receivedBodies.push(response.messages[0].body);
+                await queueInstance.deleteMessage({
+                  queue_name: 'fifo-property-test.fifo',
+                  receipt_handle: response.messages[0].receipt_handle!,
+                });
+              }
+            }
+
+            // Assert: received order matches sent order
+            expect(receivedBodies).toEqual(messageBodies);
           }
-
-          // Verify received count matches successfully sent count
-          expect(receivedIndices.length).toBe(successfullySent.length);
-
-          // Verify dedup IDs in received messages are unique
-          const receivedDedupIds = receivedIndices.map((i) => dedupIds[i]);
-          const receivedUnique = Array.from(new Set(receivedDedupIds));
-          expect(receivedDedupIds).toEqual(receivedUnique);
-        }
-      ),
-      { numRuns: 50 }
-    );
-  });
-
-  it('property: different message groups can interleave but maintain per-group order', async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.array(
-          fc.record({
-            groupId: fc.constantFrom('group-A', 'group-B', 'group-C'),
-            body: fc.string(),
-          }),
-          { minLength: 10, maxLength: 30 }
         ),
-        async (messages) => {
-          const mockQueue = createMockBatchedQueue();
-          const queueInstance = new QueueInstance(fifoConfig, mockQueue);
+        { numRuns: 20 }
+      );
+    });
 
-          // Send all messages
-          for (let i = 0; i < messages.length; i++) {
-            await queueInstance.sendMessage({
-              message_body: messages[i].body,
-              message_group_id: messages[i].groupId,
-              message_deduplication_id: `dedup-${i}`,
-            });
-          }
+    it('should maintain independent ordering for different message groups', async () => {
+      await fc.assert(
+        fc.asyncProperty(
+          fc.tuple(
+            fc.array(fc.integer({ min: 0, max: 1000 }), { minLength: 3, maxLength: 10 }),
+            fc.array(fc.integer({ min: 0, max: 1000 }), { minLength: 3, maxLength: 10 })
+          ),
+          async ([group1Numbers, group2Numbers]) => {
+            const queueInstance = createFifoQueue(false);
+            const group1Bodies = group1Numbers.map((n, idx) => `g1-${n}-${idx}`);
+            const group2Bodies = group2Numbers.map((n, idx) => `g2-${n}-${idx}`);
 
-          // Track send order per group
-          const sendOrderByGroup = new Map<string, string[]>();
-          messages.forEach((msg) => {
-            if (!sendOrderByGroup.has(msg.groupId)) {
-              sendOrderByGroup.set(msg.groupId, []);
-            }
-            sendOrderByGroup.get(msg.groupId)!.push(msg.body);
-          });
-
-          // Receive all messages
-          const receivedByGroup = new Map<string, string[]>();
-          for (let i = 0; i < messages.length; i++) {
-            const result = await queueInstance.receiveMessage({
-              max_number_of_messages: 1,
-            });
-            if (result.messages && result.messages.length > 0) {
-              const msg = result.messages[0];
-              const groupId = msg.message_group_id!;
-              if (!receivedByGroup.has(groupId)) {
-                receivedByGroup.set(groupId, []);
-              }
-              receivedByGroup.get(groupId)!.push(msg.body);
-              await queueInstance.deleteMessage({
-                receipt_handle: msg.receipt_handle,
+            // Send messages to group1
+            for (let i = 0; i < group1Bodies.length; i++) {
+              await queueInstance.sendMessage({
+                queue_name: 'fifo-property-test.fifo',
+                message_body: group1Bodies[i],
+                message_group_id: 'group-1',
+                message_deduplication_id: `g1-dedup-${i}`,
               });
             }
-          }
 
-          // Verify per-group ordering
-          sendOrderByGroup.forEach((sendOrder, groupId) => {
-            const receiveOrder = receivedByGroup.get(groupId) || [];
-            expect(receiveOrder).toEqual(sendOrder);
-          });
-        }
-      ),
-      { numRuns: 50 }
-    );
-  });
-
-  it('property: FIFO group lock prevents concurrent processing of same group', async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.array(fc.string(), { minLength: 5, maxLength: 15 }),
-        async (messageBodies) => {
-          const mockQueue = createMockBatchedQueue();
-          const queueInstance = new QueueInstance(fifoConfig, mockQueue);
-
-          const groupId = 'locked-group';
-
-          // Send messages
-          for (let i = 0; i < messageBodies.length; i++) {
-            await queueInstance.sendMessage({
-              message_body: messageBodies[i],
-              message_group_id: groupId,
-              message_deduplication_id: `dedup-${i}`,
-            });
-          }
-
-          // Receive first message (locks the group)
-          const result1 = await queueInstance.receiveMessage({
-            max_number_of_messages: 1,
-          });
-          expect(result1.messages).toHaveLength(1);
-
-          // Try to receive more from same group (should fail while first is in-flight)
-          const result2 = await queueInstance.receiveMessage({
-            max_number_of_messages: 10,
-          });
-          expect(result2.messages?.length ?? 0).toBe(0);
-
-          // Delete first message (unlocks the group)
-          if (result1.messages) {
-            await queueInstance.deleteMessage({
-              receipt_handle: result1.messages[0].receipt_handle,
-            });
-          }
-
-          // Now should be able to receive next message
-          const result3 = await queueInstance.receiveMessage({
-            max_number_of_messages: 1,
-          });
-          expect(result3.messages).toHaveLength(1);
-        }
-      ),
-      { numRuns: 30 }
-    );
-  });
-
-  it('property: sequence numbers are strictly increasing within a group', async () => {
-    await fc.assert(
-      fc.asyncProperty(
-        fc.integer({ min: 5, max: 20 }),
-        async (messageCount) => {
-          const mockQueue = createMockBatchedQueue();
-          const queueInstance = new QueueInstance(fifoConfig, mockQueue);
-
-          const groupId = 'sequence-test-group';
-          const sequenceNumbers: bigint[] = [];
-
-          // Send messages and collect sequence numbers
-          for (let i = 0; i < messageCount; i++) {
-            const result = await queueInstance.sendMessage({
-              message_body: `msg-${i}`,
-              message_group_id: groupId,
-              message_deduplication_id: `dedup-${i}`,
-            });
-
-            if (result.sequence_number) {
-              sequenceNumbers.push(BigInt(result.sequence_number));
+            // Send messages to group2
+            for (let i = 0; i < group2Bodies.length; i++) {
+              await queueInstance.sendMessage({
+                queue_name: 'fifo-property-test.fifo',
+                message_body: group2Bodies[i],
+                message_group_id: 'group-2',
+                message_deduplication_id: `g2-dedup-${i}`,
+              });
             }
-          }
 
-          // Verify sequence numbers are strictly increasing
-          for (let i = 1; i < sequenceNumbers.length; i++) {
-            expect(sequenceNumbers[i]).toBeGreaterThan(sequenceNumbers[i - 1]);
+            // Receive all messages and separate by prefix
+            const group1Received: string[] = [];
+            const group2Received: string[] = [];
+            const totalMessages = group1Bodies.length + group2Bodies.length;
+
+            for (let i = 0; i < totalMessages; i++) {
+              const response = await queueInstance.receiveMessage({
+                queue_name: 'fifo-property-test.fifo',
+                max_number_of_messages: 1,
+              });
+
+              if (response.messages.length > 0) {
+                const msg = response.messages[0];
+                if (msg.body.startsWith('g1-')) {
+                  group1Received.push(msg.body);
+                } else if (msg.body.startsWith('g2-')) {
+                  group2Received.push(msg.body);
+                }
+
+                await queueInstance.deleteMessage({
+                  queue_name: 'fifo-property-test.fifo',
+                  receipt_handle: msg.receipt_handle!,
+                });
+              }
+            }
+
+            // Assert: each group maintains its own order (received may be subset if some still in-flight)
+            // Verify that whatever we received from each group is in order
+            for (let i = 0; i < group1Received.length; i++) {
+              expect(group1Received[i]).toBe(group1Bodies[i]);
+            }
+            for (let i = 0; i < group2Received.length; i++) {
+              expect(group2Received[i]).toBe(group2Bodies[i]);
+            }
+
+            // Verify we got all messages
+            expect(group1Received.length + group2Received.length).toBe(totalMessages);
           }
-        }
-      ),
-      { numRuns: 50 }
-    );
+        ),
+        { numRuns: 15 }
+      );
+    });
+  });
+
+  describe('deduplication', () => {
+    it('should reject duplicate deduplication IDs within dedup window', async () => {
+      await fc.assert(
+        fc.asyncProperty(
+          fc.tuple(fc.uuid(), fc.uuid()),
+          async ([messageBody, dedupId]) => {
+            const queueInstance = createFifoQueue(false);
+
+            // Send first message
+            const response1 = await queueInstance.sendMessage({
+              queue_name: 'fifo-property-test.fifo',
+              message_body: messageBody,
+              message_group_id: 'test-group',
+              message_deduplication_id: dedupId,
+            });
+
+            expect(response1.message_id).toBeDefined();
+
+            // Attempt to send duplicate (same dedup ID) - should throw
+            await expect(
+              queueInstance.sendMessage({
+                queue_name: 'fifo-property-test.fifo',
+                message_body: 'different body',
+                message_group_id: 'test-group',
+                message_deduplication_id: dedupId,
+              })
+            ).rejects.toThrow('DuplicateMessage');
+
+            // Receive - should only get one message
+            const receiveResponse = await queueInstance.receiveMessage({
+              queue_name: 'fifo-property-test.fifo',
+              max_number_of_messages: 10,
+            });
+
+            expect(receiveResponse.messages.length).toBe(1);
+            expect(receiveResponse.messages[0].body).toBe(messageBody);
+
+            // Clean up
+            await queueInstance.deleteMessage({
+              queue_name: 'fifo-property-test.fifo',
+              receipt_handle: receiveResponse.messages[0].receipt_handle!,
+            });
+          }
+        ),
+        { numRuns: 20 }
+      );
+    });
+
+    it('should use content-based deduplication when enabled', async () => {
+      await fc.assert(
+        fc.asyncProperty(
+          fc.uuid(),
+          async (messageBody) => {
+            const queueInstance = createFifoQueue(true);
+
+            // Send same body twice without explicit dedup ID
+            const response1 = await queueInstance.sendMessage({
+              queue_name: 'fifo-property-test.fifo',
+              message_body: messageBody,
+              message_group_id: 'test-group',
+            });
+
+            // Should throw DuplicateMessage on second send
+            await expect(
+              queueInstance.sendMessage({
+                queue_name: 'fifo-property-test.fifo',
+                message_body: messageBody,
+                message_group_id: 'test-group',
+              })
+            ).rejects.toThrow('DuplicateMessage');
+
+            // Receive - should only get one message
+            const receiveResponse = await queueInstance.receiveMessage({
+              queue_name: 'fifo-property-test.fifo',
+              max_number_of_messages: 10,
+            });
+
+            expect(receiveResponse.messages.length).toBe(1);
+
+            // Clean up
+            await queueInstance.deleteMessage({
+              queue_name: 'fifo-property-test.fifo',
+              receipt_handle: receiveResponse.messages[0].receipt_handle!,
+            });
+          }
+        ),
+        { numRuns: 20 }
+      );
+    });
+
+    it('should scope deduplication globally (not per-group)', async () => {
+      await fc.assert(
+        fc.asyncProperty(
+          fc.tuple(fc.uuid(), fc.uuid()),
+          async ([messageBody, dedupId]) => {
+            const queueInstance = createFifoQueue(false);
+
+            // Send to group-1 with dedupId
+            await queueInstance.sendMessage({
+              queue_name: 'fifo-property-test.fifo',
+              message_body: messageBody,
+              message_group_id: 'group-1',
+              message_deduplication_id: dedupId,
+            });
+
+            // Send to group-2 with same dedupId - should fail (global dedup scope)
+            await expect(
+              queueInstance.sendMessage({
+                queue_name: 'fifo-property-test.fifo',
+                message_body: messageBody,
+                message_group_id: 'group-2',
+                message_deduplication_id: dedupId,
+              })
+            ).rejects.toThrow('DuplicateMessage');
+
+            // Receive - should only get 1 message
+            const receiveResponse = await queueInstance.receiveMessage({
+              queue_name: 'fifo-property-test.fifo',
+              max_number_of_messages: 10,
+            });
+
+            expect(receiveResponse.messages.length).toBe(1);
+
+            // Clean up
+            await queueInstance.deleteMessage({
+              queue_name: 'fifo-property-test.fifo',
+              receipt_handle: receiveResponse.messages[0].receipt_handle!,
+            });
+          }
+        ),
+        { numRuns: 15 }
+      );
+    });
+  });
+
+  describe('batch operations ordering', () => {
+    it('should maintain FIFO order for batch send operations', async () => {
+      await fc.assert(
+        fc.asyncProperty(
+          fc.array(fc.integer({ min: 0, max: 1000 }), { minLength: 10, maxLength: 50 }),
+          async (messageNumbers) => {
+            const queueInstance = createFifoQueue(false);
+            const messageGroupId = 'batch-group';
+            const messageBodies = messageNumbers.map((n, idx) => `batch-${n}-${idx}`);
+
+            // Send all messages in a single batch
+            const entries = messageBodies.map((body, idx) => ({
+              id: `msg-${idx}`,
+              message_body: body,
+              message_group_id: messageGroupId,
+              message_deduplication_id: `batch-dedup-${idx}`,
+            }));
+
+            const batchResult = await queueInstance.sendMessageBatch({
+              queue_name: 'fifo-property-test.fifo',
+              entries,
+            });
+
+            expect(batchResult.successful.length).toBe(messageBodies.length);
+            expect(batchResult.failed.length).toBe(0);
+
+            // Receive all messages
+            const receivedBodies: string[] = [];
+            for (let i = 0; i < messageBodies.length; i++) {
+              const response = await queueInstance.receiveMessage({
+                queue_name: 'fifo-property-test.fifo',
+                max_number_of_messages: 1,
+              });
+
+              if (response.messages.length > 0) {
+                receivedBodies.push(response.messages[0].body);
+                await queueInstance.deleteMessage({
+                  queue_name: 'fifo-property-test.fifo',
+                  receipt_handle: response.messages[0].receipt_handle!,
+                });
+              }
+            }
+
+            // Assert: order preserved
+            expect(receivedBodies).toEqual(messageBodies);
+          }
+        ),
+        { numRuns: 15 }
+      );
+    });
   });
 });

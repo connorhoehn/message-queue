@@ -1,0 +1,183 @@
+// Unit tests for AuditLog service
+
+import { AuditLog } from '../AuditLog.js';
+
+describe('AuditLog', () => {
+  let auditLog: AuditLog;
+
+  beforeEach(() => {
+    auditLog = new AuditLog();
+  });
+
+  afterEach(() => {
+    auditLog.clear();
+  });
+
+  it('should log entries with timestamps', () => {
+    const beforeTimestamp = new Date().toISOString();
+
+    auditLog.log({
+      client_id: 'client-1',
+      operation: 'CREATE_QUEUE',
+      target_resource: 'test-queue',
+    });
+
+    const afterTimestamp = new Date().toISOString();
+    const entries = auditLog.getEntries();
+
+    expect(entries).toHaveLength(1);
+    expect(entries[0].client_id).toBe('client-1');
+    expect(entries[0].operation).toBe('CREATE_QUEUE');
+    expect(entries[0].target_resource).toBe('test-queue');
+    expect(entries[0].timestamp).toMatch(/^\d{4}-\d{2}-\d{2}T/);
+    expect(entries[0].timestamp >= beforeTimestamp).toBe(true);
+    expect(entries[0].timestamp <= afterTimestamp).toBe(true);
+  });
+
+  it('should enforce maxEntries limit and rotate oldest entries', () => {
+    const smallLog = new AuditLog({ maxEntries: 5 });
+
+    // Add 7 entries
+    for (let i = 1; i <= 7; i++) {
+      smallLog.log({
+        client_id: `client-${i}`,
+        operation: 'TEST_OP',
+        target_resource: `resource-${i}`,
+      });
+    }
+
+    // Should only keep the last 5 entries
+    const entries = smallLog.getEntries(10);
+    expect(entries).toHaveLength(5);
+
+    // Should have entries 3-7 (oldest 1-2 dropped)
+    expect(entries[0].client_id).toBe('client-7'); // Most recent first
+    expect(entries[1].client_id).toBe('client-6');
+    expect(entries[2].client_id).toBe('client-5');
+    expect(entries[3].client_id).toBe('client-4');
+    expect(entries[4].client_id).toBe('client-3');
+  });
+
+  it('should respect limit parameter in getEntries', () => {
+    // Add 10 entries
+    for (let i = 1; i <= 10; i++) {
+      auditLog.log({
+        client_id: `client-${i}`,
+        operation: 'TEST_OP',
+        target_resource: `resource-${i}`,
+      });
+    }
+
+    const entries = auditLog.getEntries(3);
+    expect(entries).toHaveLength(3);
+
+    // Should return 3 most recent entries in reverse chronological order
+    expect(entries[0].client_id).toBe('client-10');
+    expect(entries[1].client_id).toBe('client-9');
+    expect(entries[2].client_id).toBe('client-8');
+  });
+
+  it('should respect offset parameter in getEntries for pagination', () => {
+    // Add 10 entries
+    for (let i = 1; i <= 10; i++) {
+      auditLog.log({
+        client_id: `client-${i}`,
+        operation: 'TEST_OP',
+        target_resource: `resource-${i}`,
+      });
+    }
+
+    // Skip the 3 most recent, get next 3
+    const entries = auditLog.getEntries(3, 3);
+    expect(entries).toHaveLength(3);
+
+    // Should return entries 7, 6, 5 (skipping 10, 9, 8)
+    expect(entries[0].client_id).toBe('client-7');
+    expect(entries[1].client_id).toBe('client-6');
+    expect(entries[2].client_id).toBe('client-5');
+  });
+
+  it('should handle offset beyond available entries', () => {
+    auditLog.log({
+      client_id: 'client-1',
+      operation: 'TEST_OP',
+      target_resource: 'resource-1',
+    });
+
+    // Offset of 10 when only 1 entry exists
+    const entries = auditLog.getEntries(10, 10);
+    expect(entries).toHaveLength(0);
+  });
+
+  it('should return correct count via getCount', () => {
+    expect(auditLog.getCount()).toBe(0);
+
+    auditLog.log({
+      client_id: 'client-1',
+      operation: 'TEST_OP',
+      target_resource: 'resource-1',
+    });
+    expect(auditLog.getCount()).toBe(1);
+
+    auditLog.log({
+      client_id: 'client-2',
+      operation: 'TEST_OP',
+      target_resource: 'resource-2',
+    });
+    expect(auditLog.getCount()).toBe(2);
+  });
+
+  it('should clear all entries via clear', () => {
+    // Add entries
+    for (let i = 1; i <= 5; i++) {
+      auditLog.log({
+        client_id: `client-${i}`,
+        operation: 'TEST_OP',
+        target_resource: `resource-${i}`,
+      });
+    }
+
+    expect(auditLog.getCount()).toBe(5);
+
+    auditLog.clear();
+
+    expect(auditLog.getCount()).toBe(0);
+    expect(auditLog.getEntries()).toHaveLength(0);
+  });
+
+  it('should store old_value and new_value when provided', () => {
+    auditLog.log({
+      client_id: 'client-1',
+      operation: 'UPDATE_QUEUE',
+      target_resource: 'test-queue',
+      old_value: { visibility_timeout: 30 },
+      new_value: { visibility_timeout: 60 },
+    });
+
+    const entries = auditLog.getEntries();
+    expect(entries[0].old_value).toEqual({ visibility_timeout: 30 });
+    expect(entries[0].new_value).toEqual({ visibility_timeout: 60 });
+  });
+
+  it('should return entries in reverse chronological order (most recent first)', () => {
+    // Add entries with artificial delay to ensure timestamp ordering
+    for (let i = 1; i <= 5; i++) {
+      auditLog.log({
+        client_id: `client-${i}`,
+        operation: 'TEST_OP',
+        target_resource: `resource-${i}`,
+      });
+    }
+
+    const entries = auditLog.getEntries();
+
+    // Most recent (5) should be first
+    expect(entries[0].client_id).toBe('client-5');
+    expect(entries[4].client_id).toBe('client-1');
+
+    // Timestamps should be in descending order
+    for (let i = 0; i < entries.length - 1; i++) {
+      expect(entries[i].timestamp >= entries[i + 1].timestamp).toBe(true);
+    }
+  });
+});

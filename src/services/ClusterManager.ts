@@ -171,7 +171,7 @@ let clusterManager: ClusterManager | null = null;
 
 export function initClusterManager(config: ClusterConfig): ClusterManager {
   if (clusterManager) {
-    logger.warn('ClusterManager already initialized, returning existing instance');
+    logger.warn({ nodeId: config.nodeId }, 'ClusterManager already initialized, returning existing instance');
     return clusterManager;
   }
 
