@@ -2,6 +2,7 @@
 // Per task #759 requirements
 
 import { beforeAll, afterAll, describe, it, expect } from '@jest/globals';
+import { waitForRaftLeader } from '../helpers/raft-helpers.js';
 import { QueueService } from '../../src/services/QueueService.js';
 import { randomUUID } from 'crypto';
 

@@ -5,6 +5,7 @@ import { beforeAll, afterAll, describe, it, expect } from '@jest/globals';
 import { QueueService } from '../../src/services/QueueService.js';
 import { Cluster } from 'distributed-core';
 import { randomUUID } from 'crypto';
+import { waitForRaftLeader } from '../helpers/raft-helpers.js';
 
 describe('Cluster Throughput Benchmark', () => {
   const nodes: Array<{ cluster: Cluster; queueService: QueueService; nodeId: string }> = [];
@@ -52,6 +53,10 @@ describe('Cluster Throughput Benchmark', () => {
       if (members.length === 3) break;
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
+
+    // Wait for Raft leader election
+    // @ts-expect-error - accessing internal registry for test
+    await waitForRaftLeader(nodes[0].cluster.registry.raftNode, 10000);
   }, 30000);
 
   afterAll(async () => {

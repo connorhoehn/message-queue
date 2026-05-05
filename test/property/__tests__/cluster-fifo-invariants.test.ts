@@ -89,6 +89,9 @@ describe('FIFO ordering invariants in clustered mode (property-based)', () => {
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
+    // Wait for Raft leader election
+    // @ts-expect-error - accessing internal registry for test
+    await waitForRaftLeader(nodes[0].cluster.registry.raftNode, 10000);
   }, 30000);
 
   afterAll(async () => {

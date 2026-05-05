@@ -2,6 +2,7 @@
 // Verifies multi-node cluster discovery, Raft leader election, and cross-node queue visibility
 
 import { beforeAll, afterAll, describe, it, expect } from '@jest/globals';
+import { waitForRaftLeader } from '../helpers/raft-helpers.js';
 import { QueueService } from '../../src/services/QueueService.js';
 import { Cluster } from 'distributed-core';
 import { loadConfig } from '../../src/config.js';
@@ -55,26 +56,19 @@ describe('3-node cluster formation and queue replication', () => {
       nodes.push({ cluster, queueService, nodeId });
     }
 
-    // Wait for cluster formation and leader election (up to 5s)
+    // Wait for cluster formation
     const startTime = Date.now();
     while (Date.now() - startTime < 5000) {
       const members = nodes[0].cluster.clusterManager.getAliveMembers();
       if (members.length === 3) {
-        // Check if Raft has elected a leader
-        const hasLeader = nodes.some((node) => {
-          try {
-            // @ts-expect-error - accessing internal registry for test
-            return node.cluster.registry?.raftNode?.isLeader() === true;
-          } catch {
-            return false;
-          }
-        });
-        if (hasLeader) {
-          break;
-        }
+        break;
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
+
+    // Wait for Raft leader election
+    // @ts-expect-error - accessing internal registry for test
+    await waitForRaftLeader(nodes[0].cluster.registry.raftNode, 10000);
   }, 30000);
 
   afterAll(async () => {
