@@ -14,9 +14,13 @@ import {
 } from 'distributed-core';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
-import { EventEmitter } from 'events';
+import { gzip, gunzip } from 'zlib';
+import { promisify } from 'util';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
+
+const gzipAsync = promisify(gzip);
+const gunzipAsync = promisify(gunzip);
 import type {
   QueueConfiguration,
   Message,
@@ -52,17 +56,15 @@ export interface InternalMessage {
   sequence_number?: string;
 }
 
-interface ProducerState {
-  producerId: string;
-  highestSequence: number;
-  lastActiveMs: number;
-  messageIds: Map<number, string>; // sequence -> message_id
+interface ReceiptHandleEntry {
+  lease: BatchLease<InternalMessage>;
+  expiresAtMs: number;
 }
 
-export class QueueInstance extends EventEmitter {
+export class QueueInstance {
   private config: QueueConfiguration;
   private batchedQueue: BatchedQueue<InternalMessage>;
-  private receiptHandles: Map<string, BatchLease<InternalMessage>> = new Map(); // receipt_handle -> lease
+  private receiptHandles: Map<string, ReceiptHandleEntry> = new Map(); // receipt_handle -> {lease, expiresAtMs}
   private sequenceCounter = 0;
   private lastPurgeTimestamp = 0;
   private dedupStore: DedupStore;
@@ -71,13 +73,8 @@ export class QueueInstance extends EventEmitter {
   private deadLetterQueue?: DeadLetterQueue<InternalMessage>;
   private fifoGroupLocks: Map<string, boolean> = new Map(); // group_id -> locked
   private dlqCallback?: (envelope: Envelope<InternalMessage>) => Promise<void>;
-  private isShuttingDown = false;
-  private dedupCleanupTimer?: NodeJS.Timeout;
-  private producerStates: Map<string, ProducerState> = new Map(); // producer_id -> state
-  private producerCleanupTimer?: NodeJS.Timeout;
 
   constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>) {
-    super();
     this.config = config;
     this.batchedQueue = batchedQueue;
     this.dedupStore = new InMemoryDedupStore();
@@ -94,40 +91,6 @@ export class QueueInstance extends EventEmitter {
     // Start the sweeper
     this.delayedSweeper.start();
 
-    // Start dedup store cleanup sweep (runs every 60s)
-    // Calling size() triggers lazy expiry cleanup in InMemoryDedupStore
-    if (config.fifo_queue) {
-      this.dedupCleanupTimer = setInterval(() => {
-        const size = this.dedupStore.size();
-        logger.debug(
-          { queue: this.config.queue_name, dedupStoreSize: size },
-          'Dedup store cleanup sweep'
-        );
-      }, 60000);
-    }
-
-    // Start producer state cleanup (runs every 60s, expires after 5 minutes)
-    if (!config.fifo_queue) {
-      this.producerCleanupTimer = setInterval(() => {
-        const now = Date.now();
-        const expiredProducers: string[] = [];
-        for (const [producerId, state] of this.producerStates.entries()) {
-          if (now - state.lastActiveMs > 300000) { // 5 minutes
-            expiredProducers.push(producerId);
-          }
-        }
-        for (const producerId of expiredProducers) {
-          this.producerStates.delete(producerId);
-        }
-        if (expiredProducers.length > 0) {
-          logger.debug(
-            { queue: this.config.queue_name, expiredCount: expiredProducers.length },
-            'Expired producer states cleaned up'
-          );
-        }
-      }, 60000);
-    }
-
     // Initialize DLQ if redrive policy configured
     if (config.redrive_policy) {
       this.deadLetterQueue = new InMemoryDeadLetterQueue({
@@ -141,18 +104,12 @@ export class QueueInstance extends EventEmitter {
   }
 
   async sendMessage(request: SendMessageRequest): Promise<SendMessageResponse> {
-    if (this.isShuttingDown) {
-      throw new Error('Queue is shutting down');
-    }
-
     const {
       message_body,
       message_attributes,
       delay_seconds,
       message_group_id,
       message_deduplication_id,
-      producer_id,
-      sequence_number,
     } = request;
 
     // Validate message size
@@ -165,55 +122,8 @@ export class QueueInstance extends EventEmitter {
       throw new Error('message_group_id is required for FIFO queues');
     }
 
-    // Idempotent producer support (standard queues only)
-    if (!this.config.fifo_queue && producer_id !== undefined && sequence_number !== undefined) {
-      let producerState = this.producerStates.get(producer_id);
-
-      if (!producerState) {
-        // First message from this producer
-        producerState = {
-          producerId: producer_id,
-          highestSequence: sequence_number,
-          lastActiveMs: Date.now(),
-          messageIds: new Map([[sequence_number, uuidv4()]]),
-        };
-        this.producerStates.set(producer_id, producerState);
-      } else {
-        // Check sequence number
-        if (sequence_number <= producerState.highestSequence) {
-          // Duplicate or out-of-order
-          const existingMessageId = producerState.messageIds.get(sequence_number);
-          if (existingMessageId) {
-            // Return the original message ID for exact duplicate
-            logger.debug({ producer_id, sequence_number, message_id: existingMessageId }, 'Duplicate send detected');
-            return {
-              message_id: existingMessageId,
-              md5_of_message_body: crypto.createHash('md5').update(message_body).digest('hex'),
-            };
-          } else {
-            // Out-of-order or gap
-            throw new Error(`OutOfOrderSequenceException: sequence ${sequence_number} <= ${producerState.highestSequence}`);
-          }
-        }
-
-        // Accept new message
-        const newMessageId = uuidv4();
-        producerState.highestSequence = sequence_number;
-        producerState.lastActiveMs = Date.now();
-        producerState.messageIds.set(sequence_number, newMessageId);
-
-        // Prune old sequences (keep last 100)
-        if (producerState.messageIds.size > 100) {
-          const sortedSeqs = Array.from(producerState.messageIds.keys()).sort((a, b) => a - b);
-          for (let i = 0; i < sortedSeqs.length - 100; i++) {
-            producerState.messageIds.delete(sortedSeqs[i]);
-          }
-        }
-      }
-    }
-
     // Generate message ID
-    const message_id = this.producerStates.get(producer_id!)?.messageIds.get(sequence_number!) ?? uuidv4();
+    const message_id = uuidv4();
 
     // FIFO deduplication
     let dedup_id = message_deduplication_id;
@@ -231,12 +141,39 @@ export class QueueInstance extends EventEmitter {
       }
     }
 
+    // Check if compression requested (opt-in via message attribute)
+    const shouldCompress =
+      message_attributes?.EnableCompression?.string_value === 'true' ||
+      message_attributes?.EnableCompression?.string_value === '1';
+
+    let bodyToStore = message_body;
+    let compressed = false;
+    const originalSize = Buffer.byteLength(message_body, 'utf8');
+
+    // Compress if requested and body > 10KB
+    if (shouldCompress && originalSize > 10240) {
+      const compressed_buffer = await gzipAsync(Buffer.from(message_body, 'utf8'));
+      bodyToStore = compressed_buffer.toString('base64');
+      compressed = true;
+      const compressedSize = compressed_buffer.length;
+      const ratio = originalSize / compressedSize;
+
+      // Track compression metrics
+      metricsCollector.incrementCounter('mq_messages_compressed_total', 1);
+      metricsCollector.setGauge('mq_compression_ratio', ratio);
+
+      logger.debug(
+        { message_id, originalSize, compressedSize, ratio: ratio.toFixed(2) },
+        'Message compressed'
+      );
+    }
+
     const md5_of_body = crypto.createHash('md5').update(message_body).digest('hex');
     const sent_timestamp = new Date().toISOString();
 
     const internalMessage: InternalMessage = {
       message_id,
-      body: message_body,
+      body: bodyToStore,
       attributes: message_attributes
         ? Object.fromEntries(
             Object.entries(message_attributes).map(([k, v]) => [
@@ -248,6 +185,7 @@ export class QueueInstance extends EventEmitter {
       system_attributes: {
         SentTimestamp: Date.now().toString(),
         SenderId: 'system',
+        ...(compressed && { Compressed: 'true' }),
       },
       md5_of_body,
       sent_timestamp,
@@ -284,8 +222,6 @@ export class QueueInstance extends EventEmitter {
       if (result.failed.length > 0) {
         throw new Error(result.failed[0].reason);
       }
-      // Emit event for immediate availability
-      this.emit('messageAvailable');
     }
 
     logger.debug({ message_id, queue: this.config.queue_name }, 'Message sent');
@@ -300,140 +236,24 @@ export class QueueInstance extends EventEmitter {
   async sendMessageBatch(request: SendMessageBatchRequest): Promise<SendMessageBatchResponse> {
     const successful: SendMessageBatchResultEntry[] = [];
     const failed: BatchResultErrorEntry[] = [];
-    const envelopes: Array<Envelope<InternalMessage>> = [];
-    const delayedEnvelopes: Array<Envelope<InternalMessage>> = [];
-    const entryMetadata: Array<{ entryId: string; messageId: string; md5: string; sequenceNumber?: string }> = [];
 
-    // Pre-process all entries to build envelopes
     for (const entry of request.entries) {
       try {
-        const messageBody = entry.message_body;
-
-        // Validate message size
-        if (Buffer.byteLength(messageBody, 'utf8') > this.config.max_message_size_bytes) {
-          failed.push({
-            id: entry.id,
-            sender_fault: true,
-            code: 'MessageTooLarge',
-            message: 'Message body exceeds max size',
-          });
-          continue;
-        }
-
-        // Validate message schema if configured
-        if (this.schemaValidator) {
-          const validation = this.schemaValidator.validate(this.config.queue_name, messageBody);
-          if (!validation.valid) {
-            const errorMsg = validation.errors?.join('; ') || 'Schema validation failed';
-            failed.push({
-              id: entry.id,
-              sender_fault: true,
-              code: 'SchemaValidationError',
-              message: errorMsg,
-            });
-            continue;
-          }
-        }
-
-        // Validate FIFO requirements
-        if (this.config.fifo_queue && !entry.message_group_id) {
-          failed.push({
-            id: entry.id,
-            sender_fault: true,
-            code: 'InvalidParameterValue',
-            message: 'message_group_id is required for FIFO queues',
-          });
-          continue;
-        }
-
-        const message_id = uuidv4();
-        let dedup_id = entry.message_deduplication_id;
-
-        // FIFO deduplication
-        if (this.config.fifo_queue) {
-          if (!dedup_id && this.config.content_based_deduplication) {
-            dedup_id = crypto.createHash('md5').update(messageBody).digest('hex');
-          } else if (!dedup_id) {
-            failed.push({
-              id: entry.id,
-              sender_fault: true,
-              code: 'InvalidParameterValue',
-              message: 'message_deduplication_id required when content_based_deduplication is false',
-            });
-            continue;
-          }
-
-          const dedupResult = this.dedupStore.putIfAbsent(dedup_id, message_id, 300000);
-          if (!dedupResult.reserved) {
-            failed.push({
-              id: entry.id,
-              sender_fault: false,
-              code: 'DuplicateMessage',
-              message: 'Message is a duplicate',
-            });
-            continue;
-          }
-        }
-
-        const md5_of_body = crypto.createHash('md5').update(messageBody).digest('hex');
-        const sent_timestamp = new Date().toISOString();
-
-        const internalMessage: InternalMessage = {
-          message_id,
-          body: messageBody,
-          attributes: entry.message_attributes
-            ? Object.fromEntries(
-                Object.entries(entry.message_attributes).map(([k, v]) => [
-                  k,
-                  v.string_value ?? v.binary_value?.toString('base64') ?? '',
-                ])
-              )
-            : {},
-          system_attributes: {
-            SentTimestamp: Date.now().toString(),
-            SenderId: 'system',
-          },
-          md5_of_body,
-          sent_timestamp,
-          approximate_receive_count: 0,
+        const response = await this.sendMessage({
+          queue_name: request.queue_name,
+          message_body: entry.message_body,
+          message_attributes: entry.message_attributes,
+          delay_seconds: entry.delay_seconds,
           message_group_id: entry.message_group_id,
-          message_deduplication_id: dedup_id,
-        };
+          message_deduplication_id: entry.message_deduplication_id,
+        });
 
-        let sequenceNumber: string | undefined;
-        if (this.config.fifo_queue) {
-          sequenceNumber = (++this.sequenceCounter).toString();
-          internalMessage.sequence_number = sequenceNumber;
-        }
-
-        // Handle delay
-        const effectiveDelay = entry.delay_seconds ?? this.config.delay_seconds;
-        const delayUntilMs = effectiveDelay > 0 ? Date.now() + effectiveDelay * 1000 : undefined;
-
-        // Wrap in Envelope
-        const envelope: Envelope<InternalMessage> = {
-          id: message_id,
-          body: internalMessage,
-          attributes: internalMessage.attributes,
-          enqueuedAtMs: Date.now(),
-          attemptCount: 0,
-          groupId: entry.message_group_id,
-          dedupKey: dedup_id,
-          delayUntilMs,
-        };
-
-        // Route to delayed or immediate queue
-        if (delayUntilMs && delayUntilMs > Date.now()) {
-          delayedEnvelopes.push(envelope);
-        } else {
-          envelopes.push(envelope);
-        }
-
-        entryMetadata.push({
-          entryId: entry.id,
-          messageId: message_id,
-          md5: md5_of_body,
-          sequenceNumber,
+        successful.push({
+          id: entry.id,
+          message_id: response.message_id,
+          md5_of_message_body: response.md5_of_message_body,
+          md5_of_message_attributes: response.md5_of_message_attributes,
+          sequence_number: response.sequence_number,
         });
       } catch (err) {
         failed.push({
@@ -441,50 +261,6 @@ export class QueueInstance extends EventEmitter {
           sender_fault: true,
           code: 'SendMessageFailed',
           message: err instanceof Error ? err.message : 'Unknown error',
-        });
-      }
-    }
-
-    // Batch enqueue immediate messages
-    if (envelopes.length > 0) {
-      const result = await this.batchedQueue.enqueueBatch(envelopes);
-
-      // Map results back to entry IDs
-      for (const accepted of result.accepted) {
-        const metadata = entryMetadata[accepted.index];
-        if (metadata) {
-          successful.push({
-            id: metadata.entryId,
-            message_id: metadata.messageId,
-            md5_of_message_body: metadata.md5,
-            sequence_number: metadata.sequenceNumber,
-          });
-        }
-      }
-
-      for (const failedItem of result.failed) {
-        const metadata = entryMetadata[failedItem.index];
-        if (metadata) {
-          failed.push({
-            id: metadata.entryId,
-            sender_fault: true,
-            code: 'EnqueueFailed',
-            message: failedItem.reason,
-          });
-        }
-      }
-    }
-
-    // Add delayed messages to delayed store
-    for (const envelope of delayedEnvelopes) {
-      this.delayedStore.add(envelope);
-      const metadata = entryMetadata.find(m => m.messageId === envelope.id);
-      if (metadata) {
-        successful.push({
-          id: metadata.entryId,
-          message_id: metadata.messageId,
-          md5_of_message_body: metadata.md5,
-          sequence_number: metadata.sequenceNumber,
         });
       }
     }
@@ -508,11 +284,18 @@ export class QueueInstance extends EventEmitter {
         inflight.delete(id);
         lease.envelope.attemptCount = (lease.envelope.attemptCount ?? 0) + 1;
         bq.pending.push(lease.envelope);
-        this.receiptHandles.forEach((storedLease, handle) => {
-          if (storedLease.envelope.id === id) {
+        this.receiptHandles.forEach((entry, handle) => {
+          if (entry.lease.envelope.id === id) {
             this.receiptHandles.delete(handle);
           }
         });
+      }
+    }
+
+    // Clean up expired receipt handles (audit for orphaned handles)
+    for (const [handle, entry] of this.receiptHandles) {
+      if (now > entry.expiresAtMs) {
+        this.receiptHandles.delete(handle);
       }
     }
   }
@@ -567,12 +350,11 @@ export class QueueInstance extends EventEmitter {
         await this.batchedQueue.nackBatch([skipped[i]], { retry: true });
       }
     } else {
-      const batch = await this.batchedQueue.leaseBatch('worker', {
+      leases = await this.batchedQueue.leaseBatch('worker', {
         maxMessages,
         durationMs: visibilityTimeout * 1000,
         nowMs: Date.now(),
       });
-      leases = Array.from(batch);
     }
 
     for (const lease of leases) {
@@ -599,33 +381,12 @@ export class QueueInstance extends EventEmitter {
           'Message moved to DLQ (max receive count exceeded)'
         );
 
-        // Preserve original metadata in system_attributes
-        const enrichedMessage = {
-          ...internalMessage,
-          system_attributes: {
-            ...internalMessage.system_attributes,
-            SourceQueue: this.config.queue_name,
-            OriginalSentTimestamp: internalMessage.sent_timestamp,
-            OriginalMessageId: internalMessage.message_id,
-          },
-        };
-
-        const enrichedEnvelope = {
-          ...lease.envelope,
-          body: enrichedMessage,
-        };
-
         // Move to DLQ
         if (this.dlqCallback) {
-          await this.dlqCallback(enrichedEnvelope);
-        } else {
-          logger.warn(
-            { message_id: internalMessage.message_id, queue: this.config.queue_name },
-            'DLQ target queue not found, retaining in local DLQ'
-          );
+          await this.dlqCallback(lease.envelope);
         }
         if (this.deadLetterQueue) {
-          await this.deadLetterQueue.put(enrichedEnvelope, {
+          await this.deadLetterQueue.put(lease.envelope, {
             lastError: 'Max receive count exceeded',
             failedAtMs: Date.now(),
             totalAttempts: approximate_receive_count,
@@ -638,12 +399,30 @@ export class QueueInstance extends EventEmitter {
         continue;
       }
 
-      // Generate receipt handle
+      // Decompress message body if needed
+      let bodyToReturn = internalMessage.body;
+      if (internalMessage.system_attributes.Compressed === 'true') {
+        try {
+          const compressed_buffer = Buffer.from(internalMessage.body, 'base64');
+          const decompressed_buffer = await gunzipAsync(compressed_buffer);
+          bodyToReturn = decompressed_buffer.toString('utf8');
+        } catch (err) {
+          logger.error(
+            { message_id: internalMessage.message_id, error: err },
+            'Failed to decompress message'
+          );
+          throw new Error('Failed to decompress message');
+        }
+      }
+
+      // Generate receipt handle with expiry tracking
       const receipt_handle = uuidv4();
-      this.receiptHandles.set(receipt_handle, lease);
+      const expiresAtMs = Date.now() + visibilityTimeout * 1000;
+      this.receiptHandles.set(receipt_handle, { lease, expiresAtMs });
 
       messages.push({
         ...internalMessage,
+        body: bodyToReturn,
         approximate_receive_count,
         receipt_handle,
       });
@@ -660,11 +439,18 @@ export class QueueInstance extends EventEmitter {
   async deleteMessage(request: DeleteMessageRequest): Promise<DeleteMessageResponse> {
     const { receipt_handle } = request;
 
-    const lease = this.receiptHandles.get(receipt_handle);
-    if (!lease) {
+    const entry = this.receiptHandles.get(receipt_handle);
+    if (!entry) {
       throw new Error('Invalid receipt handle');
     }
 
+    // Check if handle has expired
+    if (Date.now() > entry.expiresAtMs) {
+      this.receiptHandles.delete(receipt_handle);
+      throw new Error('Receipt handle expired');
+    }
+
+    const lease = entry.lease;
     const internalMessage = lease.envelope.body;
 
     // Release FIFO group lock
@@ -689,10 +475,18 @@ export class QueueInstance extends EventEmitter {
   ): Promise<ChangeMessageVisibilityResponse> {
     const { receipt_handle, visibility_timeout } = request;
 
-    const lease = this.receiptHandles.get(receipt_handle);
-    if (!lease) {
+    const entry = this.receiptHandles.get(receipt_handle);
+    if (!entry) {
       throw new Error('Invalid receipt handle');
     }
+
+    // Check if handle has expired
+    if (Date.now() > entry.expiresAtMs) {
+      this.receiptHandles.delete(receipt_handle);
+      throw new Error('Receipt handle expired');
+    }
+
+    const lease = entry.lease;
 
     // BatchedQueue doesn't support changing visibility directly
     // We nack the message and re-lease it with new timeout
@@ -708,7 +502,8 @@ export class QueueInstance extends EventEmitter {
 
     if (newLeases.length > 0) {
       const newReceiptHandle = uuidv4();
-      this.receiptHandles.set(newReceiptHandle, newLeases[0]);
+      const expiresAtMs = Date.now() + visibility_timeout * 1000;
+      this.receiptHandles.set(newReceiptHandle, { lease: newLeases[0], expiresAtMs });
     }
 
     logger.debug(
@@ -780,61 +575,9 @@ export class QueueInstance extends EventEmitter {
     return 0;
   }
 
-  async shutdown(drainTimeoutMs: number = 30000): Promise<void> {
-    this.isShuttingDown = true;
-    logger.info({ queue: this.config.queue_name }, 'Queue shutdown initiated');
-
+  async shutdown(): Promise<void> {
     // Stop the delayed sweeper
     await this.delayedSweeper.stop();
-
-    // Stop dedup cleanup timer
-    if (this.dedupCleanupTimer) {
-      clearInterval(this.dedupCleanupTimer);
-      this.dedupCleanupTimer = undefined;
-    }
-
-    // Stop producer cleanup timer
-    if (this.producerCleanupTimer) {
-      clearInterval(this.producerCleanupTimer);
-      this.producerCleanupTimer = undefined;
-    }
-
-    // Wait for in-flight messages to complete or timeout
-    const startDrain = Date.now();
-    const batchedQueue = this.batchedQueue as any;
-    const inflightMap: Map<string, any> | undefined = batchedQueue.inflight;
-
-    if (inflightMap) {
-      while (inflightMap.size > 0 && Date.now() - startDrain < drainTimeoutMs) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-
-      // Nack remaining in-flight messages after timeout
-      if (inflightMap.size > 0) {
-        logger.warn(
-          { queue: this.config.queue_name, count: inflightMap.size },
-          'Nacking remaining in-flight messages after drain timeout'
-        );
-
-        const remainingLeases = Array.from(inflightMap.values());
-        try {
-          await this.batchedQueue.nackBatch(remainingLeases, { retry: true });
-        } catch (err) {
-          logger.error(
-            { queue: this.config.queue_name, error: err },
-            'Error nacking messages during shutdown'
-          );
-        }
-      }
-    }
-
-    // Clear receipt handles
-    this.receiptHandles.clear();
-
-    // Clear FIFO group locks
-    this.fifoGroupLocks.clear();
-
-    logger.info({ queue: this.config.queue_name }, 'Queue shutdown complete');
   }
 
   getDLQ(): DeadLetterQueue<InternalMessage> | undefined {

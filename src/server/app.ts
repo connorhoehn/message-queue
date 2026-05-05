@@ -11,21 +11,17 @@ import { createQueueRoutes } from '../api/routes.js';
 import { errorHandler } from '../api/errorHandler.js';
 import { metricsCollector } from '../api/metrics.js';
 import { QuotaEnforcer } from '../api/quotaMiddleware.js';
-import { EndpointRateLimiter } from '../api/endpointRateLimiter.js';
 import { AuthManager } from '../api/authMiddleware.js';
 import { swaggerSpec } from '../api/swagger.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
-import { latencyMetricsMiddleware } from './middleware/latencyMetrics.js';
+import type { ClusterManager } from '../services/ClusterManager.js';
 
-export function createApp(queueService: QueueService) {
+export function createApp(queueService: QueueService, clusterManager?: ClusterManager | null) {
   const app = express();
   const config = loadConfig();
 
   // Request ID middleware (must come first for tracing)
   app.use(requestIdMiddleware);
-
-  // Latency metrics middleware (after request ID, before logging)
-  app.use(latencyMetricsMiddleware);
 
   // Initialize quota enforcer
   const quotaEnforcer = new QuotaEnforcer({
@@ -41,17 +37,9 @@ export function createApp(queueService: QueueService) {
     enabled: config.authEnabled,
   });
 
-  // Initialize endpoint rate limiter
-  const endpointRateLimiter = new EndpointRateLimiter({
-    sendRateLimit: config.globalSendRateLimit,
-    receiveRateLimit: config.globalReceiveRateLimit,
-    adminRateLimit: config.globalAdminRateLimit,
-  });
-
-  // Expose quota enforcer, auth manager, and rate limiter for routes
+  // Expose quota enforcer and auth manager for admin routes
   app.locals.quotaEnforcer = quotaEnforcer;
   app.locals.authManager = authManager;
-  app.locals.endpointRateLimiter = endpointRateLimiter;
 
   // Middleware
   app.use(
@@ -88,32 +76,104 @@ export function createApp(queueService: QueueService) {
 
   // Health check
   app.get('/health', (_req, res) => {
-    res.json({ status: 'healthy' });
+    // Base health: always healthy if process is running
+    const health: {
+      status: 'healthy' | 'degraded' | 'unhealthy';
+      cluster?: {
+        node_id: string;
+        peer_count: number;
+        leader_id: string | null;
+        is_leader: boolean;
+        members: string[];
+        has_quorum: boolean;
+      };
+    } = { status: 'healthy' };
+
+    // If clustering disabled, return simple healthy
+    if (!clusterManager) {
+      return res.json(health);
+    }
+
+    // Cluster-aware health: report cluster status
+    const cluster = clusterManager.getCluster();
+    if (!cluster) {
+      health.status = 'unhealthy';
+      return res.status(503).json(health);
+    }
+
+    const members = cluster.clusterManager.membership.getAllMembers();
+    const aliveMembers = members.filter(m => m.state === 'ALIVE');
+
+    // Check if registry is RaftEntityRegistry (has isLeader/getLeaderId methods)
+    const registry = cluster.registry as any;
+    const isLeader = typeof registry.isLeader === 'function' ? registry.isLeader() : false;
+    const leaderId = typeof registry.getLeaderId === 'function' ? registry.getLeaderId() : null;
+
+    // Replication factor from config (default 3)
+    const replicationFactor = config.cluster?.raftConfig?.snapshotThreshold ? 3 : 1;
+    const hasQuorum = aliveMembers.length >= Math.floor(replicationFactor / 2) + 1;
+
+    health.cluster = {
+      node_id: config.cluster?.nodeId || 'unknown',
+      peer_count: aliveMembers.length,
+      leader_id: leaderId,
+      is_leader: isLeader,
+      members: aliveMembers.map(m => m.nodeId),
+      has_quorum: hasQuorum,
+    };
+
+    // Degrade if no leader or below quorum
+    if (!leaderId || !hasQuorum) {
+      health.status = 'degraded';
+    }
+
+    res.json(health);
   });
 
   // Readiness check
   app.get('/ready', (_req, res) => {
-    res.json({ status: 'ready' });
+    // If clustering is disabled, always ready
+    if (!clusterManager) {
+      return res.json({ status: 'ready' });
+    }
+
+    // Cluster-aware readiness: check cluster joined, peers discovered, Raft leader elected
+    const cluster = clusterManager.getCluster();
+    if (!cluster) {
+      return res.status(503).json({
+        status: 'not_ready',
+        reason: 'cluster not initialized'
+      });
+    }
+
+    // Check ClusterManager reports healthy members
+    const members = cluster.clusterManager.getMembers();
+    if (members.length === 0) {
+      return res.status(503).json({
+        status: 'not_ready',
+        reason: 'no peers discovered',
+      });
+    }
+
+    // Check Raft registry has elected a leader (entity registry must be operational)
+    // The registry is EntityRegistry interface, which doesn't expose Raft state directly.
+    // For now, we check that the cluster itself is started, which implies registry is ready.
+    // More detailed checks would require accessing the underlying RaftNode (not exposed).
+
+    // All checks pass
+    res.json({
+      status: 'ready',
+      cluster: {
+        node_id: config.cluster?.nodeId,
+        peer_count: members.length,
+      },
+    });
   });
 
   // Metrics endpoint
   app.get('/metrics', (_req, res) => {
-    // Collect queue depth snapshot
-    const queueDepthSnapshot = new Map<string, { pending: number; inflight: number }>();
-    for (const queueName of queueService.listQueues()) {
-      const queue = queueService.getQueue(queueName);
-      if (queue) {
-        const batchedQueue = (queue as any).batchedQueue;
-        if (batchedQueue) {
-          const pending = batchedQueue.pendingCount?.() ?? 0;
-          const inflight = batchedQueue.inflightCount?.() ?? 0;
-          queueDepthSnapshot.set(queueName, { pending, inflight });
-        }
-      }
-    }
-
     res.set('Content-Type', 'text/plain; version=0.0.4');
-    res.send(metricsCollector.toPrometheus(queueDepthSnapshot));
+    res.send(metricsCollector.toPrometheus());
   });
 
   // Swagger documentation
@@ -125,7 +185,7 @@ export function createApp(queueService: QueueService) {
   });
 
   // API routes
-  app.use('/api/v1', createQueueRoutes(queueService, quotaEnforcer, authManager, endpointRateLimiter));
+  app.use('/api/v1', createQueueRoutes(queueService, quotaEnforcer, authManager));
 
   // Error handler
   app.use(errorHandler);

@@ -44,7 +44,7 @@ async function main() {
   const retentionSweeper = new RetentionSweeper(queueService, 300); // 5 minutes
   retentionSweeper.start();
 
-  const app = createApp(queueService);
+  const app = createApp(queueService, clusterManager);
 
   const server = app.listen(config.port, config.host, () => {
     logger.info(
