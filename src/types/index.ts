@@ -101,6 +101,20 @@ export interface CreateQueueResponse {
   queue_arn: string;
 }
 
+/**
+ * Result of an idempotent ensure-queue call (Phase 4.1).
+ * - 'created': queue did not exist and was created with the requested config.
+ * - 'noop':    queue existed with config that matches the request (no change).
+ * - 'conflict': queue existed but the requested config differs; `conflicts`
+ *               lists per-field deltas so the caller can decide what to do.
+ */
+export interface EnsureQueueResponse {
+  status: 'created' | 'noop' | 'conflict';
+  queue_url?: string;
+  queue_arn?: string;
+  conflicts?: Array<{ field: string; current: unknown; requested: unknown }>;
+}
+
 export interface DeleteQueueRequest {
   queue_name: string;
 }

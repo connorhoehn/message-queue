@@ -6,6 +6,7 @@ import type {
   QueueConfiguration,
   CreateQueueRequest,
   CreateQueueResponse,
+  EnsureQueueResponse,
   DeleteQueueRequest,
   DeleteQueueResponse,
   SendMessageRequest,
@@ -195,6 +196,85 @@ export class QueueService {
       queue_url: `/queues/${queue_name}`,
       queue_arn: `arn:message-queue:queue:${queue_name}`,
     };
+  }
+
+  /**
+   * Phase 4.1 — idempotent queue ensure. Returns one of:
+   *   - 'created': queue did not exist; created with the requested config.
+   *   - 'noop':    queue existed with matching config.
+   *   - 'conflict': queue existed with differing config; `conflicts`
+   *                 lists per-field deltas. Caller is responsible for
+   *                 deciding how to react (delete-and-recreate, update,
+   *                 abort, etc).
+   *
+   * This is the load-bearing primitive that lets event-catalog's
+   * DurableTransport.ensureQueue() declare queue configuration
+   * idempotently at startup. Callable repeatedly across replicas without
+   * generating ConditionalCheck errors or surprise side effects.
+   */
+  async ensureQueue(request: CreateQueueRequest): Promise<EnsureQueueResponse> {
+    const { queue_name, configuration } = request;
+    const existing = this.queues.get(queue_name);
+    if (!existing) {
+      const result = await this.createQueue(request);
+      return {
+        status: 'created',
+        queue_url: result.queue_url,
+        queue_arn: result.queue_arn,
+      };
+    }
+    const conflicts = this.diffQueueConfig(existing.getConfig(), configuration ?? {});
+    if (conflicts.length === 0) {
+      return {
+        status: 'noop',
+        queue_url: `/queues/${queue_name}`,
+        queue_arn: `arn:message-queue:queue:${queue_name}`,
+      };
+    }
+    return {
+      status: 'conflict',
+      queue_url: `/queues/${queue_name}`,
+      queue_arn: `arn:message-queue:queue:${queue_name}`,
+      conflicts,
+    };
+  }
+
+  /**
+   * Compare an incoming partial configuration against an existing
+   * QueueConfiguration. Returns per-field deltas for fields the caller
+   * explicitly specified that differ from the stored value. Fields the
+   * caller omits are ignored (so a minimal PUT body doesn't conflict
+   * with defaults applied at creation time).
+   */
+  private diffQueueConfig(
+    current: Readonly<QueueConfiguration>,
+    requested: Partial<QueueConfiguration>,
+  ): Array<{ field: string; current: unknown; requested: unknown }> {
+    const diff: Array<{ field: string; current: unknown; requested: unknown }> = [];
+    const scalars: Array<keyof QueueConfiguration> = [
+      'visibility_timeout_seconds',
+      'message_retention_period_seconds',
+      'max_message_size_bytes',
+      'receive_wait_time_seconds',
+      'delay_seconds',
+      'fifo_queue',
+      'content_based_deduplication',
+      'deduplication_scope',
+      'fifo_throughput_limit',
+    ];
+    for (const f of scalars) {
+      if (requested[f] !== undefined && current[f] !== requested[f]) {
+        diff.push({ field: f, current: current[f], requested: requested[f] });
+      }
+    }
+    if (requested.redrive_policy !== undefined) {
+      const cur = current.redrive_policy;
+      const req = requested.redrive_policy;
+      if (JSON.stringify(cur) !== JSON.stringify(req)) {
+        diff.push({ field: 'redrive_policy', current: cur, requested: req });
+      }
+    }
+    return diff;
   }
 
   async deleteQueue(request: DeleteQueueRequest): Promise<DeleteQueueResponse> {

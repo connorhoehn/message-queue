@@ -28,6 +28,48 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     }
   });
 
+  // Idempotent create-or-noop-or-conflict (Phase 4.1). The url-path queue
+  // name takes precedence over any queue_name in the body so callers can
+  // safely retry the same PUT.
+  //
+  //   201 — queue did not exist; created with the requested config.
+  //   200 — queue existed with matching config (no change made).
+  //   409 — queue existed with differing config; body lists per-field
+  //         deltas under `conflicts`.
+  router.put('/queues/:queueName', async (req, res, next) => {
+    try {
+      const queueName = req.params.queueName;
+      validateQueueName(queueName);
+      const body = { ...(req.body ?? {}), queue_name: queueName };
+      const result = await queueService.ensureQueue(body);
+      if (result.status === 'created') {
+        res.status(201).json({
+          status: 'created',
+          queue_url: result.queue_url,
+          queue_arn: result.queue_arn,
+        });
+        return;
+      }
+      if (result.status === 'noop') {
+        res.status(200).json({
+          status: 'noop',
+          queue_url: result.queue_url,
+          queue_arn: result.queue_arn,
+        });
+        return;
+      }
+      res.status(409).json({
+        status: 'conflict',
+        error: 'configuration_conflict',
+        queue_url: result.queue_url,
+        queue_arn: result.queue_arn,
+        conflicts: result.conflicts ?? [],
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // List queues
   router.get('/queues', async (req, res) => {
     const prefix = req.query.prefix as string | undefined;

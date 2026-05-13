@@ -76,6 +76,15 @@ export class QueueInstance {
   private leaseExpirySweepInterval?: NodeJS.Timeout;
   private isShuttingDown = false;
 
+  /**
+   * Read-only access to this queue's configuration. Used by
+   * QueueService.ensureQueue() (Phase 4.1) to diff against an incoming
+   * idempotent PUT request.
+   */
+  getConfig(): Readonly<QueueConfiguration> {
+    return this.config;
+  }
+
   constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>) {
     this.config = config;
     this.batchedQueue = batchedQueue;
