@@ -52,6 +52,23 @@ stabilize single-node HTTP API and prepare for multi-node clustering (Phase 2).
 - **Build**: TypeScript compiler
 - **Linting**: ESLint, Prettier
 
+## Platform context (added 2026-05-13)
+
+message-queue is the **durable backbone (M2 platform milestone)** of the
+6-project platform. Every durable platform event ends up here. The four
+platform milestones are documented in audit memory at
+`~/.claude/projects/-Users-connorhoehn-Projects-websocket-gateway/memory/platform-milestones-m1-m4.md`.
+
+Consumer relationships:
+- `event-catalog`'s `DurableTransport` HTTP-calls this service.
+- `platform-api`'s outbox-drainer publishes durable events here.
+- Future: platform-api ingest source-of-truth flips here (M2 follow-on).
+- Future: pipeline-worker consumes from here (M4).
+
+**Phase 4** of `.planning/ROADMAP.md` adds the event-catalog binding —
+queues will be declarable via `EventDeclaration.queue`; queue config
+(FIFO, retention, etc.) derives from the schema declaration.
+
 ## Current phase
 
 **Phase 1: HTTP API + Service Foundation (COMPLETE)**
@@ -61,17 +78,28 @@ semantics (send, receive, delete, visibility timeout, DLQ, FIFO),
 consumer groups, CLI, and React admin UI. Integrated with distributed-core
 for queue primitives. 80%+ test coverage.
 
-**Phase 2: Clustering + Multi-Node Coordination (PREPARING)**
+**Phase 2: Clustering + Multi-Node Coordination (IN PROGRESS, ~70%)**
 
 Extend single-node service to multi-node cluster with Raft consensus,
 distributed queue ownership, partition migration, health/readiness probes,
-graceful shutdown. Prep work: stabilize existing features, add missing
-tests, improve observability.
+graceful shutdown. 14/34 cluster integration test suites currently failing
+(timing + queue routing).
 
-**Phase 3: Production Hardening**
+**Phase 3: Production Hardening (planned)**
 
 Cross-DC replication, WAL persistence, K8s deployment manifests,
-performance benchmarks, chaos testing, SLA monitoring.
+performance benchmarks (10k msgs/sec sustained), chaos testing, SLA monitoring.
+
+**Phase 4: Event-Catalog Binding (planned, added 2026-05-13)**
+
+Queue declarations bound to event-catalog `EventDeclaration.queue` field.
+Idempotent PUT for queue creation; advisory schemas; DLQ entries carry
+EventDeclaration reference; redrive contract for event-catalog admin UI.
+
+**Phase 5: Operational Excellence (planned)**
+
+Quotas enforcement, operator CLI stats, backpressure protocol, audit log
+durability, cluster-mode WebSocket admin updates.
 
 ## Self-driven backlog (Ranked)
 
