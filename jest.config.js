@@ -11,8 +11,8 @@ export default {
       {
         useESM: true,
         tsconfig: {
-          module: 'ES2022',
-          moduleResolution: 'node',
+          module: 'node16',
+          moduleResolution: 'node16',
         },
       },
     ],
@@ -20,6 +20,7 @@ export default {
   moduleNameMapper: {
     '^(\\.{1,2}/.*)\\.js$': '$1',
     '^distributed-core/dist/(.*)$': '<rootDir>/node_modules/distributed-core/dist/$1',
+    '^distributed-core/messaging-queue$': '<rootDir>/node_modules/distributed-core/dist/messaging-queue.js',
   },
   extensionsToTreatAsEsm: ['.ts'],
   testPathIgnorePatterns: [

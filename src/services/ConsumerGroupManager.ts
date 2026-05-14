@@ -14,12 +14,12 @@ import type {
   HeartbeatResult,
   Assignor,
   OffsetStore as DcOffsetStore,
-} from 'distributed-core/dist/messaging/queue/index';
+} from 'distributed-core/messaging-queue';
 import {
   InMemoryConsumerGroup,
   RangeAssignor,
   RoundRobinAssignor,
-} from 'distributed-core/dist/messaging/queue/index';
+} from 'distributed-core/messaging-queue';
 import { loadConfig } from '../config.js';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
