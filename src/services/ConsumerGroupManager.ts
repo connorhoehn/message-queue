@@ -13,16 +13,18 @@ import type {
   JoinResult,
   HeartbeatResult,
   Assignor,
+  OffsetStore as DcOffsetStore,
 } from 'distributed-core/dist/messaging/queue/index';
 import {
   InMemoryConsumerGroup,
   RangeAssignor,
   RoundRobinAssignor,
-  InMemoryOffsetStore,
 } from 'distributed-core/dist/messaging/queue/index';
 import { loadConfig } from '../config.js';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
+import type { ConsumerOffsetStore } from '../storage/ConsumerOffsetStore.js';
+import { InMemoryConsumerOffsetStore } from '../storage/InMemoryConsumerOffsetStore.js';
 
 export interface PartitionAssignment {
   consumer_id: string;
@@ -32,22 +34,112 @@ export interface PartitionAssignment {
 
 export type AssignmentStrategy = 'range' | 'round-robin';
 
+export interface ConsumerGroupManagerOptions {
+  /**
+   * Phase 6 — durable consumer-offset store. Defaults to
+   * InMemoryConsumerOffsetStore (process-local; identical to
+   * pre-Phase-6 behavior). When wired to DdbConsumerOffsetStore via
+   * the factory, committed offsets survive a restart.
+   */
+  consumerOffsets?: ConsumerOffsetStore;
+}
+
+/**
+ * Adapter bridging our ConsumerOffsetStore over the
+ * distributed-core OffsetStore contract that InMemoryConsumerGroup
+ * consumes. Lets us swap durable offsets in without InMemoryConsumerGroup
+ * needing to know about our DDB-backed store.
+ *
+ * Phase 6 implements the load-bearing subset (commit / fetch /
+ * listPartitionsForGroup); listGroups / reset / remove are stubbed
+ * because they're not exercised on MQ's consumer path today.
+ */
+class OffsetStoreAdapter implements DcOffsetStore {
+  constructor(private readonly inner: ConsumerOffsetStore) {}
+
+  async commit(groupId: string, partition: string, offset: number): Promise<void> {
+    await this.inner.commit(groupId, partition, offset);
+  }
+
+  async fetch(
+    groupId: string,
+    partition: string,
+  ): Promise<{ offset: number; committedAtMs: number } | null> {
+    const rec = await this.inner.fetch(groupId, partition);
+    if (!rec) return null;
+    return { offset: rec.offset, committedAtMs: rec.committedAtMs };
+  }
+
+  async listPartitionsForGroup(groupId: string): Promise<string[]> {
+    return this.inner.listPartitionsForGroup(groupId);
+  }
+
+  async listGroups(): Promise<ReadonlyArray<string>> {
+    // Not exercised by MQ today. A Scan-based impl would be straightforward
+    // but is intentionally deferred until a caller needs it.
+    return [];
+  }
+
+  async reset(
+    groupId: string,
+    partition: string,
+    target: 'earliest' | 'latest',
+  ): Promise<void> {
+    if (target === 'earliest') {
+      await this.inner.commit(groupId, partition, 0);
+      return;
+    }
+    // 'latest' requires a LatestOffsetResolver; MQ doesn't supply one
+    // today, so this is the documented throw path.
+    throw new Error(
+      "OffsetStore.reset(target='latest') requires a LatestOffsetResolver; not wired in MQ",
+    );
+  }
+
+  async remove(groupId: string, partition: string): Promise<boolean> {
+    const existing = await this.inner.fetch(groupId, partition);
+    if (!existing) return false;
+    // ConsumerOffsetStore exposes clearGroup but not per-partition delete;
+    // a single-partition delete would require an interface extension. For
+    // today the only caller of remove() is group teardown, which is
+    // covered by clearGroup at a higher level.
+    return false;
+  }
+}
+
 export class ConsumerGroupManager {
   // distributed-core ConsumerGroup instances keyed by groupId
   private groups: Map<string, ConsumerGroup> = new Map();
-  // Shared offset store across all groups (durable when DDB-wired
-  // in Phase 6 via ConsumerOffsetStore).
-  private readonly offsetStore = new InMemoryOffsetStore();
+  // Shared offset store across all groups (durable when DDB-wired).
+  // Not readonly so setConsumerOffsets() can hot-swap at boot.
+  private consumerOffsets: ConsumerOffsetStore;
+  private dcOffsetStore: DcOffsetStore;
   private readonly sessionTimeoutMs = 30000; // 30 seconds
   // Track last heartbeat time for session timeout detection
   private readonly heartbeatTracker = new Map<string, Map<string, number>>(); // groupId -> consumerId -> lastHeartbeatMs
   private sessionTimeoutCheckInterval?: NodeJS.Timeout;
 
-  constructor() {
+  constructor(opts: ConsumerGroupManagerOptions = {}) {
+    this.consumerOffsets = opts.consumerOffsets ?? new InMemoryConsumerOffsetStore();
+    this.dcOffsetStore = new OffsetStoreAdapter(this.consumerOffsets);
     // Start periodic session timeout check
     this.sessionTimeoutCheckInterval = setInterval(() => {
       this.checkSessionTimeouts();
     }, 5000); // Check every 5 seconds
+  }
+
+  /**
+   * Phase 6: hot-swap the ConsumerOffsetStore on the module-level
+   * singleton. Called from server startup once the factory has resolved
+   * the DDB-backed store. Not meant for unit-test isolation (use the
+   * constructor option for that).
+   */
+  setConsumerOffsets(store: ConsumerOffsetStore): void {
+    // Live group instances still hold a reference to the old
+    // dcOffsetStore — they get rebuilt when a consumer next joins, which
+    // for a fresh boot is always after this call.
+    this.consumerOffsets = store;
+    this.dcOffsetStore = new OffsetStoreAdapter(store);
   }
 
   private async checkSessionTimeouts(): Promise<void> {
@@ -126,7 +218,7 @@ export class ConsumerGroupManager {
       assignor,
       partitions,
       sessionTimeoutMs: this.sessionTimeoutMs,
-      offsetStore: this.offsetStore,
+      offsetStore: this.dcOffsetStore,
     });
   }
 
@@ -185,21 +277,21 @@ export class ConsumerGroupManager {
   }
 
   async commitOffset(groupId: string, partition: number, offset: number): Promise<void> {
-    await this.offsetStore.commit(groupId, String(partition), offset);
+    await this.dcOffsetStore.commit(groupId, String(partition), offset);
     logger.debug({ group_id: groupId, partition, offset }, 'Offset committed');
   }
 
   async fetchOffset(groupId: string, partition: number): Promise<number> {
-    const committed = await this.offsetStore.fetch(groupId, String(partition));
+    const committed = await this.dcOffsetStore.fetch(groupId, String(partition));
     return committed?.offset ?? 0;
   }
 
   async fetchOffsets(groupId: string): Promise<Map<number, number>> {
-    const partitionIds = await this.offsetStore.listPartitionsForGroup(groupId);
+    const partitionIds = await this.dcOffsetStore.listPartitionsForGroup(groupId);
     const result = new Map<number, number>();
 
     for (const partitionId of partitionIds) {
-      const committed = await this.offsetStore.fetch(groupId, partitionId);
+      const committed = await this.dcOffsetStore.fetch(groupId, partitionId);
       if (committed) {
         result.set(parseInt(partitionId, 10), committed.offset);
       }

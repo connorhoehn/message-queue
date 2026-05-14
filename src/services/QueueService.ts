@@ -39,6 +39,8 @@ import type { LeaseStore } from '../storage/LeaseStore.js';
 import { InMemoryLeaseStore } from '../storage/InMemoryLeaseStore.js';
 import type { DlqRecord, DlqStore, RedriveAuditRecord } from '../storage/DlqStore.js';
 import { InMemoryDlqStore } from '../storage/InMemoryDlqStore.js';
+import type { QueueMetadataStore } from '../storage/QueueMetadataStore.js';
+import { InMemoryQueueMetadataStore } from '../storage/InMemoryQueueMetadataStore.js';
 
 /** Best-effort JSON stringify with circular-reference fallback. */
 function safeStringify(value: unknown): string {
@@ -74,6 +76,15 @@ export interface QueueServiceOptions {
    * operator visibility + min-age-filtered redrive.
    */
   dlqStore?: DlqStore;
+  /**
+   * Pluggable durable queue-metadata store (MQ-Phase 6). Defaults to
+   * InMemoryQueueMetadataStore. Mirrors createQueue / deleteQueue
+   * writes into the durable backbone so a restarted MQ replica can
+   * rehydrate without depending on the MessageStore's embedded config
+   * row (the two stores share the same DDB partition; either path
+   * works).
+   */
+  queueMetadataStore?: QueueMetadataStore;
 }
 
 export class QueueService {
@@ -82,16 +93,26 @@ export class QueueService {
   private readonly messageStore: MessageStore;
   private readonly leaseStore: LeaseStore;
   private readonly dlqStore: DlqStore;
+  private readonly queueMetadataStore: QueueMetadataStore;
   private readonly useDurableStore: boolean;
+  private readonly useDurableMetadata: boolean;
 
   constructor(opts: QueueServiceOptions = {}) {
     this.messageStore = opts.messageStore ?? new InMemoryMessageStore();
     this.leaseStore = opts.leaseStore ?? new InMemoryLeaseStore();
     this.dlqStore = opts.dlqStore ?? new InMemoryDlqStore();
+    this.queueMetadataStore =
+      opts.queueMetadataStore ?? new InMemoryQueueMetadataStore();
     // The InMemoryMessageStore is a no-op so we can skip the durable
     // wrapper entirely when it's selected — keeps the hot path
     // byte-identical for backwards-compat.
     this.useDurableStore = !(this.messageStore instanceof InMemoryMessageStore);
+    // The InMemoryQueueMetadataStore is also a no-op so skip the dual
+    // write when it's wired (it would just shadow the existing
+    // messageStore.putQueueConfig path).
+    this.useDurableMetadata = !(
+      this.queueMetadataStore instanceof InMemoryQueueMetadataStore
+    );
   }
 
   /** Phase 3: expose the DLQ store for direct list/admin endpoints. */
@@ -193,6 +214,14 @@ export class QueueService {
       } catch (err) {
         logger.warn({ queue_name, err }, 'Durable DLQ clearDlqRecords failed (peer path); TTL will reap');
       }
+      // Phase 6: clear durable metadata row.
+      if (this.useDurableMetadata) {
+        try {
+          await this.queueMetadataStore.delete(queue_name);
+        } catch (err) {
+          logger.warn({ queue_name, err }, 'QueueMetadataStore delete failed (peer path; non-fatal)');
+        }
+      }
       logger.info({ queue_name }, 'Queue deleted');
       return { success: true };
     });
@@ -279,6 +308,20 @@ export class QueueService {
     // Persist queue config to durable store (no-op for memory mode).
     if (this.useDurableStore) {
       await this.messageStore.putQueueConfig(config);
+    }
+    // Phase 6: also write through the dedicated metadata store. The
+    // schema is identical (PK = queue#<name>, SK = config) so both
+    // writers land on the same row; the metadata store additionally
+    // tracks created_at / updated_at + denormalized scalars.
+    if (this.useDurableMetadata) {
+      try {
+        await this.queueMetadataStore.put(config);
+      } catch (err) {
+        logger.warn(
+          { queue_name, err },
+          'QueueMetadataStore put failed (non-fatal)',
+        );
+      }
     }
 
     // Claim queue ownership in cluster
@@ -448,6 +491,15 @@ export class QueueService {
           await this.dlqStore.clearDlqRecords(queue_name);
         } catch (err) {
           logger.warn({ queue_name, err }, 'Durable DLQ clearDlqRecords failed; TTL will reap');
+        }
+
+        // Phase 6: clear durable metadata row.
+        if (this.useDurableMetadata) {
+          try {
+            await this.queueMetadataStore.delete(queue_name);
+          } catch (err) {
+            logger.warn({ queue_name, err }, 'QueueMetadataStore delete failed (non-fatal)');
+          }
         }
 
         logger.info({ queue_name }, 'Queue deleted');

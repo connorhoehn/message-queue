@@ -8,7 +8,13 @@ import { RetentionSweeper } from '../services/RetentionSweeper.js';
 import { WebSocketService } from '../services/WebSocketService.js';
 import { initClusterManager } from '../services/ClusterManager.js';
 import { consumerGroupManager } from '../services/ConsumerGroupManager.js';
-import { createMessageStore } from '../storage/QueueStorageFactory.js';
+import {
+  createConsumerOffsetStore,
+  createDlqStore,
+  createLeaseStore,
+  createMessageStore,
+  createQueueMetadataStore,
+} from '../storage/QueueStorageFactory.js';
 import { createApp } from './app.js';
 
 async function main() {
@@ -30,11 +36,27 @@ async function main() {
     logger.info('Cluster mode disabled, running in single-node mode');
   }
 
-  // MQ-Phase 1: pluggable MessageStore (default memory; MESSAGE_QUEUE_STORE=ddb
-  // activates the DDB-backed durability floor).
+  // MQ-Phase 1/2/3/6: pluggable storage adapters (default memory;
+  // MESSAGE_QUEUE_STORE=ddb activates the DDB-backed durability floor
+  // for all stores together — payloads + leases + DLQ + queue metadata
+  // + consumer offsets).
   const messageStore = await createMessageStore();
-  const queueService = new QueueService({ messageStore });
+  const leaseStore = await createLeaseStore();
+  const dlqStore = await createDlqStore();
+  const queueMetadataStore = await createQueueMetadataStore();
+  const consumerOffsetStore = await createConsumerOffsetStore();
+
+  const queueService = new QueueService({
+    messageStore,
+    leaseStore,
+    dlqStore,
+    queueMetadataStore,
+  });
   await queueService.hydrateFromStore();
+
+  // Phase 6: hot-swap the consumer-offset store onto the module-level
+  // singleton so committed offsets land durably.
+  consumerGroupManager.setConsumerOffsets(consumerOffsetStore);
 
   // Wire cluster facade to QueueService (peer handlers + ResourceRouter
   // forwarding). Wave 3: consumer-group coordination is single-node;
