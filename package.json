@@ -49,7 +49,7 @@
     "ajv-formats": "^3.0.1",
     "commander": "^12.0.0",
     "cors": "^2.8.5",
-    "distributed-core": "github:connorhoehn/distributed-core#v0.18.1",
+    "distributed-core": "github:connorhoehn/distributed-core#v0.19.1",
     "express": "^4.19.2",
     "pino": "^9.0.0",
     "pino-http": "^10.0.0",
