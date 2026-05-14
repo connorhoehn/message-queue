@@ -1,6 +1,6 @@
 // QueueService — core orchestrator wrapping distributed-core primitives
 
-import { InMemoryBatchedQueue, type Cluster } from 'distributed-core';
+import { InMemoryBatchedQueue, type BatchedQueue, type Cluster } from 'distributed-core';
 import logger from '../logger.js';
 import type {
   QueueConfiguration,
@@ -32,10 +32,32 @@ import {
   type AssignmentStrategy,
   type PartitionAssignment,
 } from './ConsumerGroupManager.js';
+import type { MessageStore } from '../storage/MessageStore.js';
+import { InMemoryMessageStore } from '../storage/InMemoryMessageStore.js';
+import { DurableBackedBatchedQueue } from '../storage/DurableBackedBatchedQueue.js';
+
+export interface QueueServiceOptions {
+  /**
+   * Pluggable durable persistence floor (MQ-Phase 1). Defaults to a
+   * no-op InMemoryMessageStore so existing tests + single-node dev
+   * behavior remain byte-identical.
+   */
+  messageStore?: MessageStore;
+}
 
 export class QueueService {
   private queues: Map<string, QueueInstance> = new Map();
   private cluster: Cluster | null = null;
+  private readonly messageStore: MessageStore;
+  private readonly useDurableStore: boolean;
+
+  constructor(opts: QueueServiceOptions = {}) {
+    this.messageStore = opts.messageStore ?? new InMemoryMessageStore();
+    // The InMemoryMessageStore is a no-op so we can skip the durable
+    // wrapper entirely when it's selected — keeps the hot path
+    // byte-identical for backwards-compat.
+    this.useDurableStore = !(this.messageStore instanceof InMemoryMessageStore);
+  }
 
   setCluster(cluster: Cluster) {
     this.cluster = cluster;
@@ -112,6 +134,13 @@ export class QueueService {
         throw new Error(`Queue ${queue_name} does not exist`);
       }
       this.queues.delete(queue_name);
+      if (this.useDurableStore) {
+        try {
+          await this.messageStore.deleteQueue(queue_name);
+        } catch (err) {
+          logger.warn({ queue_name, err }, 'Durable deleteQueue failed (peer path); TTL will reap');
+        }
+      }
       logger.info({ queue_name }, 'Queue deleted');
       return { success: true };
     });
@@ -171,7 +200,12 @@ export class QueueService {
       ...configuration,
     };
 
-    const batchedQueue = new InMemoryBatchedQueue<InternalMessage>();
+    const batchedQueue: BatchedQueue<InternalMessage> = this.useDurableStore
+      ? new DurableBackedBatchedQueue<InternalMessage>({
+          store: this.messageStore,
+          queueName: queue_name,
+        })
+      : new InMemoryBatchedQueue<InternalMessage>();
     const queueInstance = new QueueInstance(config, batchedQueue);
 
     if (config.redrive_policy) {
@@ -187,6 +221,11 @@ export class QueueService {
 
     this.queues.set(queue_name, queueInstance);
 
+    // Persist queue config to durable store (no-op for memory mode).
+    if (this.useDurableStore) {
+      await this.messageStore.putQueueConfig(config);
+    }
+
     // Claim queue ownership in cluster
     await this.claimQueue(queue_name);
 
@@ -196,6 +235,46 @@ export class QueueService {
       queue_url: `/queues/${queue_name}`,
       queue_arn: `arn:message-queue:queue:${queue_name}`,
     };
+  }
+
+  /**
+   * Re-hydrate queues from the durable MessageStore. Called once at boot
+   * after the QueueService is constructed. Safe to call multiple times
+   * (idempotent — already-loaded queues are skipped). No-op when the
+   * store is InMemoryMessageStore.
+   */
+  async hydrateFromStore(): Promise<{ queues: number; messages: number }> {
+    if (!this.useDurableStore) return { queues: 0, messages: 0 };
+    const names = await this.messageStore.listQueueNames();
+    let messageTotal = 0;
+    for (const queue_name of names) {
+      if (this.queues.has(queue_name)) continue;
+      const config = await this.messageStore.getQueueConfig(queue_name);
+      if (!config) continue;
+      const batchedQueue = new DurableBackedBatchedQueue<InternalMessage>({
+        store: this.messageStore,
+        queueName: queue_name,
+      });
+      const queueInstance = new QueueInstance(config, batchedQueue);
+      if (config.redrive_policy) {
+        const dlqArn = config.redrive_policy.dead_letter_target_arn;
+        const dlqQueueName = dlqArn.split(':').pop()!;
+        queueInstance.setDlqCallback(async (envelope) => {
+          const dlqQueue = this.queues.get(dlqQueueName);
+          if (dlqQueue) {
+            await dlqQueue.enqueueRaw(envelope);
+          }
+        });
+      }
+      this.queues.set(queue_name, queueInstance);
+      const count = await batchedQueue.hydrateFromStore();
+      messageTotal += count;
+    }
+    logger.info(
+      { queues: names.length, messages: messageTotal },
+      'QueueService hydrated from durable store',
+    );
+    return { queues: names.length, messages: messageTotal };
   }
 
   /**
@@ -291,6 +370,15 @@ export class QueueService {
         }
 
         this.queues.delete(queue_name);
+
+        // Best-effort durable cleanup: remove config + all messages.
+        if (this.useDurableStore) {
+          try {
+            await this.messageStore.deleteQueue(queue_name);
+          } catch (err) {
+            logger.warn({ queue_name, err }, 'Durable deleteQueue failed; TTL will reap');
+          }
+        }
 
         logger.info({ queue_name }, 'Queue deleted');
 

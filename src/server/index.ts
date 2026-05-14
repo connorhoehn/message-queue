@@ -8,6 +8,7 @@ import { RetentionSweeper } from '../services/RetentionSweeper.js';
 import { WebSocketService } from '../services/WebSocketService.js';
 import { initClusterManager } from '../services/ClusterManager.js';
 import { consumerGroupManager } from '../services/ConsumerGroupManager.js';
+import { createMessageStore } from '../storage/QueueStorageFactory.js';
 import { createApp } from './app.js';
 
 async function main() {
@@ -29,7 +30,11 @@ async function main() {
     logger.info('Cluster mode disabled, running in single-node mode');
   }
 
-  const queueService = new QueueService();
+  // MQ-Phase 1: pluggable MessageStore (default memory; MESSAGE_QUEUE_STORE=ddb
+  // activates the DDB-backed durability floor).
+  const messageStore = await createMessageStore();
+  const queueService = new QueueService({ messageStore });
+  await queueService.hydrateFromStore();
 
   // Wire cluster to QueueService and ConsumerGroupManager
   if (clusterManager) {
