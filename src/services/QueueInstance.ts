@@ -1,9 +1,35 @@
 // QueueInstance — per-queue state wrapper around BatchedQueue
+//
+// =============================================================================
+// Phase 4 (wave9-e): Consumer-Group Scaffold
+// =============================================================================
+// Consumer groups provide Kafka-style fan-out: multiple groups each see the
+// same messages independently. Within a group, concurrent callers compete
+// (competing-consumer semantics). Without a consumerGroupId, legacy single-
+// stream competing-consumer behavior is preserved unchanged.
+//
+// Implementation: lazy per-group shadow queues (InMemoryBatchedQueue). When a
+// message is enqueued into the main queue, it is also fanned out to every
+// registered group's shadow queue. Groups register lazily on first receive.
+//
+// DEFERRED to future waves:
+//   - DDB-backed per-group offset persistence (cross-restart resume). Today
+//     groups are purely in-memory; a restart loses unconsumed group messages.
+//   - Cross-node group coordination. Today groups are single-node-
+//     authoritative; multi-node requires a distributed offset store or a
+//     designated group coordinator node.
+//   - Per-group DLQ semantics. Today max_receive_count is tracked globally
+//     and only the main queue has a configured DLQ.
+//   - Historical replay for late-registering groups. A group created after
+//     messages were sent will not receive those messages; only messages
+//     enqueued after group registration are fan-out'd.
+// =============================================================================
 
 import {
   type BatchedQueue,
   type Envelope,
   type BatchLease,
+  InMemoryBatchedQueue,
   InMemoryDedupStore,
   type DedupStore,
   InMemoryDelayedStore,
@@ -87,6 +113,15 @@ export class QueueInstance {
   private leaseExpirySweepInterval?: NodeJS.Timeout;
   private isShuttingDown = false;
   private readonly leaseStore: LeaseStore;
+
+  // Phase 4 (wave9-e): per-group shadow queues for fan-out semantics.
+  // Keyed by consumerGroupId. Created lazily on first receive call with a
+  // given group id. Messages are fanned out to all registered groups at
+  // enqueue time (see fanOutToGroups).
+  private readonly groupQueues = new Map<string, BatchedQueue<InternalMessage>>();
+  // Per-group receipt handles, kept separate so group-A's handle space
+  // doesn't collide with group-B's or the legacy (no-group) handle space.
+  private readonly groupReceiptHandles = new Map<string, Map<string, ReceiptHandleEntry>>();
   /**
    * Long-poll wake-ups. Listeners registered by `receiveMessage` when
    * the queue is empty and `wait_time_seconds > 0`. Emitted by
@@ -279,6 +314,8 @@ export class QueueInstance {
       if (result.failed.length > 0) {
         throw new Error(result.failed[0].reason);
       }
+      // Phase 4: fan-out to per-group shadow queues (no-op when empty).
+      await this.fanOutToGroups(envelope);
       // Wake any long-poll waiters parked in receiveMessage().
       this.waitEmitter.emit('message-available');
     }
@@ -406,6 +443,21 @@ export class QueueInstance {
     const visibilityTimeout =
       request.visibility_timeout ?? this.config.visibility_timeout_seconds;
 
+    // Phase 4: consumer-group fan-out path.
+    // When a consumerGroupId is provided, register the group (idempotent)
+    // and serve from its shadow queue. Long-poll is NOT wired for the
+    // group path in this scaffold (deferred — group queues need their own
+    // waitEmitter or a shared one).
+    if (request.consumer_group_id) {
+      const groupId = request.consumer_group_id;
+      // Ensure the shadow queue exists so future enqueues fan-out to it.
+      this.ensureGroupQueue(groupId);
+      const msgs = await this.tryReceiveBatchForGroup(groupId, maxMessages, visibilityTimeout);
+      return { messages: msgs };
+    }
+
+    // Legacy (no consumer group) path — unchanged.
+
     // First attempt: do the normal lease cycle. If we get messages,
     // return immediately — matches `wait_time_seconds = 0` semantics
     // and is the hot-path for busy queues.
@@ -463,6 +515,125 @@ export class QueueInstance {
       this.waitEmitter.once('message-available', onMessage);
     });
   }
+
+  // ---------------------------------------------------------------------------
+  // Phase 4 helpers — consumer-group fan-out
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Register a consumer group, creating its shadow queue if necessary.
+   * Idempotent: calling with an already-registered groupId is a no-op.
+   * Returns the group's BatchedQueue.
+   */
+  private ensureGroupQueue(groupId: string): BatchedQueue<InternalMessage> {
+    let gq = this.groupQueues.get(groupId);
+    if (!gq) {
+      gq = new InMemoryBatchedQueue<InternalMessage>();
+      this.groupQueues.set(groupId, gq);
+      this.groupReceiptHandles.set(groupId, new Map());
+      logger.debug(
+        { queue: this.config.queue_name, groupId },
+        'Consumer group shadow queue created',
+      );
+    }
+    return gq;
+  }
+
+  /**
+   * Fan a newly-enqueued envelope out to every registered group shadow queue.
+   * Called by sendMessage after the main-queue enqueue succeeds.
+   * Fire-and-forget failures are logged; a dropped fan-out means that group
+   * misses the message (acceptable for scaffold — see deferred items at top).
+   */
+  private async fanOutToGroups(envelope: Envelope<InternalMessage>): Promise<void> {
+    if (this.groupQueues.size === 0) return;
+    const copy = { ...envelope, attemptCount: 0 };
+    for (const [groupId, gq] of this.groupQueues) {
+      try {
+        const result = await gq.enqueueBatch([copy]);
+        if (result.failed.length > 0) {
+          logger.warn(
+            { queue: this.config.queue_name, groupId, reason: result.failed[0].reason },
+            'Consumer-group fan-out enqueue failed',
+          );
+        }
+      } catch (err) {
+        logger.warn(
+          { queue: this.config.queue_name, groupId, err },
+          'Consumer-group fan-out threw (non-fatal)',
+        );
+      }
+    }
+  }
+
+  /**
+   * Lease-and-format one batch from a group shadow queue. Mirrors
+   * tryReceiveBatch but operates on the group's dedicated BatchedQueue and
+   * receipt-handle map. DLQ routing is intentionally omitted (deferred —
+   * see Phase 4 deferred items at top of file).
+   */
+  private async tryReceiveBatchForGroup(
+    groupId: string,
+    maxMessages: number,
+    visibilityTimeout: number,
+  ): Promise<Message[]> {
+    const gq = this.ensureGroupQueue(groupId);
+    const handles = this.groupReceiptHandles.get(groupId)!;
+    const messages: Message[] = [];
+
+    const leases = await gq.leaseBatch('worker', {
+      maxMessages,
+      durationMs: visibilityTimeout * 1000,
+      nowMs: Date.now(),
+    });
+
+    for (const lease of leases) {
+      const internalMessage = lease.envelope.body;
+      const approximate_receive_count = (lease.attemptCount ?? 0) + 1;
+
+      if (!internalMessage.first_receive_timestamp) {
+        internalMessage.first_receive_timestamp = new Date().toISOString();
+      }
+
+      // Decompress if needed
+      let bodyToReturn = internalMessage.body;
+      if (internalMessage.system_attributes.Compressed === 'true') {
+        try {
+          const compressed_buffer = Buffer.from(internalMessage.body, 'base64');
+          const decompressed_buffer = await gunzipAsync(compressed_buffer);
+          bodyToReturn = decompressed_buffer.toString('utf8');
+        } catch (err) {
+          logger.error(
+            { message_id: internalMessage.message_id, groupId, error: err },
+            'Failed to decompress message (group path)',
+          );
+          throw new Error('Failed to decompress message');
+        }
+      }
+
+      const receipt_handle = `grp:${groupId}:${uuidv4()}`;
+      const expiresAtMs = Date.now() + visibilityTimeout * 1000;
+      handles.set(receipt_handle, { lease, expiresAtMs });
+
+      messages.push({
+        ...internalMessage,
+        body: bodyToReturn,
+        approximate_receive_count,
+        receipt_handle,
+      });
+
+      logger.debug(
+        { message_id: internalMessage.message_id, queue: this.config.queue_name, groupId },
+        'Message received (consumer-group path)',
+      );
+    }
+
+    return messages;
+  }
+
+  // ---------------------------------------------------------------------------
+  // End Phase 4 helpers
+  // ---------------------------------------------------------------------------
 
   /**
    * Lease-and-format one batch. Extracted so `receiveMessage` can call

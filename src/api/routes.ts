@@ -311,6 +311,12 @@ export function createQueueRoutes(
         validateVisibilityTimeout(visibilityTimeout);
       }
 
+      // Phase 4 (wave9-e): optional consumer_group_id for fan-out semantics.
+      const consumerGroupId =
+        typeof req.query.consumerGroupId === 'string' && req.query.consumerGroupId.length > 0
+          ? req.query.consumerGroupId
+          : undefined;
+
       const response = await queueService.receiveMessage({
         queue_name: req.params.queueName,
         max_number_of_messages: maxMessages,
@@ -318,6 +324,7 @@ export function createQueueRoutes(
         wait_time_seconds: req.query.waitTimeSeconds
           ? parseInt(req.query.waitTimeSeconds as string, 10)
           : undefined,
+        consumer_group_id: consumerGroupId,
       });
       res.json(response);
     } catch (err) {

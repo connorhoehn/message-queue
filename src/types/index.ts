@@ -73,6 +73,24 @@ export interface ReceiveMessageRequest {
   attribute_names?: string[];
   message_attribute_names?: string[];
   receive_request_attempt_id?: string;
+  /**
+   * Phase 4 (wave9-e): consumer-group id for fan-out semantics.
+   *
+   * When set, messages are delivered independently to each group — group-A
+   * and group-B both receive the same message (fan-out). Within a single
+   * group, multiple concurrent callers compete for messages (competing-
+   * consumer semantics), exactly as in Kafka consumer groups.
+   *
+   * When omitted, legacy single-group competing-consumer behavior is
+   * preserved unchanged.
+   *
+   * DEFERRED (future waves):
+   *   - DDB-backed per-group offset persistence (cross-restart resume).
+   *   - Cross-node group coordination (today: single-node-authoritative).
+   *   - Per-group DLQ semantics.
+   *   - Historical message replay for groups registered after messages sent.
+   */
+  consumer_group_id?: string;
 }
 
 export interface ReceiveMessageResponse {
