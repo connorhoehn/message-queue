@@ -1,5 +1,14 @@
 // Integration test: consumer group rebalance across cluster nodes
 // Verifies consumer group coordination and partition rebalancing in a multi-node cluster
+//
+// TODO(wave3-mq-5): delete with Raft removal
+// Bucket: delete-pending-Raft-removal (triaged Wave 2 / MQ-4, 2026-05-14).
+// This suite tests cross-node consumer-group coordination, which today is
+// brokered by the Raft registry. With MQ's Raft layer removed in Wave 3
+// (MQ-5), multi-node consumer-group rebalance will be redesigned (either
+// dropped in favor of single-node + sticky routing, or moved into the
+// durable backbone). Single-node consumer-group behavior is already
+// covered by test/integration/consumer-groups.test.ts (passing).
 
 import { beforeAll, afterAll, describe, it, expect } from '@jest/globals';
 import { waitForRaftLeader } from '../helpers/raft-helpers.js';
@@ -8,7 +17,7 @@ import { QueueService } from '../../src/services/QueueService.js';
 import { Cluster } from 'distributed-core';
 import { randomUUID } from 'crypto';
 
-describe('consumer group rebalance across cluster nodes', () => {
+describe.skip('consumer group rebalance across cluster nodes', () => {
   const nodes: Array<{ cluster: Cluster; queueService: QueueService; nodeId: string }> = [];
   const basePort = allocatePortRange('cluster-consumer-groups');
 

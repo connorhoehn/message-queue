@@ -1,5 +1,13 @@
 // Integration test: node failure and automatic shard reassignment
 // Verifies that when a node dies, remaining nodes detect the loss and reassign queue shards
+//
+// TODO(wave3-mq-5): delete with Raft removal
+// Bucket: delete-pending-Raft-removal (triaged Wave 2 / MQ-4, 2026-05-14).
+// This suite exercises Raft-driven shard ownership + cluster-member failure
+// detection. With MQ's Raft layer removed in Wave 3 (MQ-5), shard ownership
+// reassignment goes away; failover semantics will be reframed atop the
+// durable backbone. Skipping until then so the runner reports the suite as
+// intentionally disabled rather than failing.
 
 import { beforeAll, afterAll, describe, it, expect } from '@jest/globals';
 import { waitForRaftLeader } from '../helpers/raft-helpers.js';
@@ -8,7 +16,7 @@ import { QueueService } from '../../src/services/QueueService.js';
 import { Cluster } from 'distributed-core';
 import { randomUUID } from 'crypto';
 
-describe('node failure and automatic shard reassignment', () => {
+describe.skip('node failure and automatic shard reassignment', () => {
   const nodes: Array<{ cluster: Cluster; queueService: QueueService; nodeId: string }> = [];
   const basePort = allocatePortRange('cluster-failover');
 

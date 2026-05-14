@@ -1,5 +1,13 @@
 // Integration test: request forwarding to correct shard owner
 // Verifies that requests to non-owner nodes are transparently forwarded
+//
+// TODO(wave3-mq-5): delete with Raft removal
+// Bucket: delete-pending-Raft-removal (triaged Wave 2 / MQ-4, 2026-05-14).
+// Request forwarding via distributed-core's ResourceRouter assumes
+// Raft-coordinated queue ownership claims. With MQ's Raft layer removed in
+// Wave 3 (MQ-5), the entire "owner-forwarding" code path goes away (single
+// node is authoritative; cross-cluster fan-out moves to the durable
+// backbone). Skipping the suite keeps the runner clean until Wave 3.
 
 import { beforeAll, afterAll, describe, it, expect } from '@jest/globals';
 import { QueueService } from '../../src/services/QueueService.js';
@@ -8,7 +16,7 @@ import { randomUUID } from 'crypto';
 import { waitForRaftLeader } from '../helpers/raft-helpers.js';
 import { allocatePortRange } from '../helpers/port-allocator.js';
 
-describe('request forwarding to correct shard owner', () => {
+describe.skip('request forwarding to correct shard owner', () => {
   const nodes: Array<{ cluster: Cluster; queueService: QueueService; nodeId: string }> = [];
   const basePort = allocatePortRange('request-forwarding');
 

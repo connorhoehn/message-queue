@@ -1,4 +1,13 @@
 // Integration tests for cross-DC replication
+//
+// Triage note (Wave 2 / MQ-4, 2026-05-14):
+//   The outer suite (config plumbing) passes today and is NOT Raft-related —
+//   cross-DC replication is HTTP-based and survives the Wave-3 Raft removal.
+//   The nested describe('Message replication (requires remote apply
+//   implementation)') block is skipped because its 3 tests assume both an
+//   in-process source service AND a reachable remote /api/v1/replicate
+//   endpoint, but the test setup never stands one up. See
+//   .agent/CLUSTER_TEST_BUGS.md (CDC-1..CDC-3) for the open bug entries.
 
 import { QueueService } from '../../src/services/QueueService.js';
 import { CrossDCReplicationService } from '../../src/services/CrossDCReplication.js';
@@ -146,6 +155,11 @@ describe('Cross-DC Replication Integration Tests', () => {
     );
   });
 
+  // Genuine bugs — see .agent/CLUSTER_TEST_BUGS.md (CDC-1..CDC-3).
+  // Left failing intentionally per Wave 2 / MQ-4 triage: cross-DC replication
+  // is NOT Raft-coupled and the bugs are real (missing targetBaseUrl in test
+  // config, no in-process two-cluster harness, replication apply path
+  // expects a reachable remote /api/v1/replicate). Fixing is follow-up work.
   describe('Message replication (requires remote apply implementation)', () => {
     beforeEach(async () => {
       await sourceQueueService.createQueue({ queue_name: 'repl-messages' });

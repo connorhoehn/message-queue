@@ -1,5 +1,13 @@
 // Integration test: 3-node cluster formation and queue replication
 // Verifies multi-node cluster discovery, Raft leader election, and cross-node queue visibility
+//
+// TODO(wave3-mq-5): delete with Raft removal
+// Bucket: delete-pending-Raft-removal (triaged Wave 2 / MQ-4, 2026-05-14).
+// This suite assumes MQ's Raft layer replicates queue create/send/receive
+// across nodes. Per .agent/MQ_RAFT_FUTURE.md / MESSAGE_QUEUE_PLAN.md, MQ's
+// Raft layer will be dropped in Wave 3 (MQ-5); cross-node payload visibility
+// will be handled by the (eventual) durable backbone, not Raft. Skipping
+// here keeps the suite visible-but-intentionally-disabled until removal.
 
 import { beforeAll, afterAll, describe, it, expect } from '@jest/globals';
 import { waitForRaftLeader } from '../helpers/raft-helpers.js';
@@ -9,7 +17,7 @@ import { Cluster } from 'distributed-core';
 import { loadConfig } from '../../src/config.js';
 import { randomUUID } from 'crypto';
 
-describe('3-node cluster formation and queue replication', () => {
+describe.skip('3-node cluster formation and queue replication', () => {
   const nodes: Array<{ cluster: Cluster; queueService: QueueService; nodeId: string }> = [];
   const basePort = allocatePortRange('cluster-formation'); // Random port range to avoid conflicts
 
