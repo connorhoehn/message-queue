@@ -308,15 +308,67 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
     }
   });
 
-  // Redrive messages from DLQ
+  // Redrive messages from DLQ. Phase 3: accepts optional
+  // `min_age_seconds` filter so callers can avoid replaying still-failing
+  // messages, and writes an audit row with the caller identity.
   router.post('/queues/:sourceName/redrive', async (req, res, next) => {
     try {
+      // Best-effort actor extraction. AuthMiddleware (if active) sets
+      // `req.auth?.clientId`; default to remote IP otherwise.
+      const reqAuth = (req as unknown as { auth?: { clientId?: string } }).auth;
+      const actor =
+        req.body.actor ??
+        reqAuth?.clientId ??
+        req.ip ??
+        'anonymous';
       const response = await queueService.redriveMessages({
         source_queue_name: req.params.sourceName,
         target_queue_name: req.body.target_queue_name,
         max_messages: req.body.max_messages,
+        min_age_seconds: req.body.min_age_seconds,
+        actor,
       });
       res.json(response);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Phase 3: list DLQ records (structured failure rows) for a queue.
+  // Supports `min_age_seconds` filter + `limit`. Returns the durable
+  // observability rows recorded each time a message was DLQ'd; the
+  // underlying message bodies live in the DLQ queue's normal message
+  // store and are still polled via `GET /queues/<dlq>/messages`.
+  router.get('/queues/:queueName/dlq', async (req, res, next) => {
+    try {
+      validateQueueName(req.params.queueName);
+      const minAge =
+        req.query.min_age_seconds === undefined
+          ? undefined
+          : Number(req.query.min_age_seconds);
+      const limit =
+        req.query.limit === undefined ? undefined : Number(req.query.limit);
+      const records = await queueService.listDlqRecords(req.params.queueName, {
+        min_age_seconds: minAge,
+        limit,
+      });
+      res.json({ records });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Phase 3: list redrive audit entries for a source queue.
+  router.get('/queues/:sourceName/redrive/audit', async (req, res, next) => {
+    try {
+      validateQueueName(req.params.sourceName);
+      const limit =
+        req.query.limit === undefined ? 50 : Number(req.query.limit);
+      const records = await queueService.listRedriveAudit(
+        req.params.sourceName,
+        limit,
+      );
+      res.json({ records });
     } catch (err) {
       next(err);
     }

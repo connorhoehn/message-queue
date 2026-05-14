@@ -184,8 +184,14 @@ export interface RedriveMessageRequest {
   source_queue_name: string;
   target_queue_name: string;
   max_messages?: number;
+  /** MQ-Phase 3: skip messages younger than N seconds (default 0). */
+  min_age_seconds?: number;
+  /** MQ-Phase 3: best-effort caller identifier for the audit log. */
+  actor?: string;
 }
 
 export interface RedriveMessageResponse {
   messages_redriven: number;
+  /** MQ-Phase 3: audit row id written to the redrive log. */
+  audit_id?: string;
 }

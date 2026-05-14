@@ -37,6 +37,23 @@ import { InMemoryMessageStore } from '../storage/InMemoryMessageStore.js';
 import { DurableBackedBatchedQueue } from '../storage/DurableBackedBatchedQueue.js';
 import type { LeaseStore } from '../storage/LeaseStore.js';
 import { InMemoryLeaseStore } from '../storage/InMemoryLeaseStore.js';
+import type { DlqRecord, DlqStore, RedriveAuditRecord } from '../storage/DlqStore.js';
+import { InMemoryDlqStore } from '../storage/InMemoryDlqStore.js';
+
+/** Best-effort JSON stringify with circular-reference fallback. */
+function safeStringify(value: unknown): string {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    try {
+      return JSON.stringify(value, (_k, v) =>
+        typeof v === 'bigint' ? v.toString() : v,
+      );
+    } catch {
+      return String(value);
+    }
+  }
+}
 
 export interface QueueServiceOptions {
   /**
@@ -51,6 +68,12 @@ export interface QueueServiceOptions {
    * pre-Phase-2 behavior).
    */
   leaseStore?: LeaseStore;
+  /**
+   * Pluggable durable DLQ store (MQ-Phase 3). Defaults to
+   * InMemoryDlqStore. Persists DLQ records + redrive audit log for
+   * operator visibility + min-age-filtered redrive.
+   */
+  dlqStore?: DlqStore;
 }
 
 export class QueueService {
@@ -58,15 +81,22 @@ export class QueueService {
   private cluster: Cluster | null = null;
   private readonly messageStore: MessageStore;
   private readonly leaseStore: LeaseStore;
+  private readonly dlqStore: DlqStore;
   private readonly useDurableStore: boolean;
 
   constructor(opts: QueueServiceOptions = {}) {
     this.messageStore = opts.messageStore ?? new InMemoryMessageStore();
     this.leaseStore = opts.leaseStore ?? new InMemoryLeaseStore();
+    this.dlqStore = opts.dlqStore ?? new InMemoryDlqStore();
     // The InMemoryMessageStore is a no-op so we can skip the durable
     // wrapper entirely when it's selected — keeps the hot path
     // byte-identical for backwards-compat.
     this.useDurableStore = !(this.messageStore instanceof InMemoryMessageStore);
+  }
+
+  /** Phase 3: expose the DLQ store for direct list/admin endpoints. */
+  getDlqStore(): DlqStore {
+    return this.dlqStore;
   }
 
   setCluster(cluster: Cluster) {
@@ -157,6 +187,12 @@ export class QueueService {
       } catch (err) {
         logger.warn({ queue_name, err }, 'Durable lease clearQueue failed (peer path); TTL will reap');
       }
+      // Phase 3: clear durable DLQ rows for the deleted queue.
+      try {
+        await this.dlqStore.clearDlqRecords(queue_name);
+      } catch (err) {
+        logger.warn({ queue_name, err }, 'Durable DLQ clearDlqRecords failed (peer path); TTL will reap');
+      }
       logger.info({ queue_name }, 'Queue deleted');
       return { success: true };
     });
@@ -232,6 +268,9 @@ export class QueueService {
         if (dlqQueue) {
           await dlqQueue.enqueueRaw(envelope);
         }
+        // Phase 3: also record a structured DLQ row (durable when
+        // ddbStore is on; in-memory observability otherwise).
+        await this.recordDlqEntry(queue_name, dlqQueueName, envelope);
       });
     }
 
@@ -280,6 +319,7 @@ export class QueueService {
           if (dlqQueue) {
             await dlqQueue.enqueueRaw(envelope);
           }
+          await this.recordDlqEntry(queue_name, dlqQueueName, envelope);
         });
       }
       this.queues.set(queue_name, queueInstance);
@@ -401,6 +441,13 @@ export class QueueService {
           await this.leaseStore.clearQueue(queue_name);
         } catch (err) {
           logger.warn({ queue_name, err }, 'Durable lease clearQueue failed; TTL will reap');
+        }
+
+        // Phase 3: clear durable DLQ rows for the deleted queue.
+        try {
+          await this.dlqStore.clearDlqRecords(queue_name);
+        } catch (err) {
+          logger.warn({ queue_name, err }, 'Durable DLQ clearDlqRecords failed; TTL will reap');
         }
 
         logger.info({ queue_name }, 'Queue deleted');
@@ -576,7 +623,10 @@ export class QueueService {
     }
 
     const maxMessages = request.max_messages ?? 100;
+    const minAgeMs = (request.min_age_seconds ?? 0) * 1000;
     let redrivenCount = 0;
+    /** Receipt handles we received but won't redrive (too young). */
+    const tooYoungHandles: string[] = [];
 
     for (let i = 0; i < maxMessages; i++) {
       const receiveResponse = await sourceQueue.receiveMessage({
@@ -587,6 +637,17 @@ export class QueueService {
       if (receiveResponse.messages.length === 0) break;
 
       const message = receiveResponse.messages[0];
+
+      // Phase 3 min-age filter: if the message is too young, change its
+      // visibility back to 0 (effectively releasing the lease) so the
+      // next redrive run can pick it up. The sent_timestamp is ISO.
+      if (minAgeMs > 0) {
+        const sentMs = Date.parse(message.sent_timestamp);
+        if (!Number.isNaN(sentMs) && Date.now() - sentMs < minAgeMs) {
+          tooYoungHandles.push(message.receipt_handle);
+          continue;
+        }
+      }
 
       // Convert attributes back to message_attributes format
       const messageAttributes: Record<string, { string_value?: string; data_type: string }> = {};
@@ -611,7 +672,52 @@ export class QueueService {
         receipt_handle: message.receipt_handle,
       });
 
+      // Phase 3: drop the corresponding DLQ record if it exists. The
+      // record's deadAtMs isn't tracked in `Message`; we let the TTL
+      // sweep + the InMemoryDlqStore.messageId index handle cleanup by
+      // calling deleteDlqRecord with deadAtMs=0 (DDB impl uses messageId
+      // for its key but ignores the timestamp — see below).
+      // For the inline source-queue redrive path (legacy), the DLQ
+      // record cleanup is best-effort.
+      try {
+        await this.deleteDlqRecordForMessage(request.source_queue_name, message.message_id);
+      } catch (err) {
+        logger.debug({ messageId: message.message_id, err }, 'DLQ record cleanup failed');
+      }
+
       redrivenCount++;
+    }
+
+    // Release the too-young leases by changing visibility to 0 so they
+    // become immediately available again.
+    for (const handle of tooYoungHandles) {
+      try {
+        await sourceQueue.changeMessageVisibility({
+          queue_name: request.source_queue_name,
+          receipt_handle: handle,
+          visibility_timeout: 0,
+        });
+      } catch (err) {
+        logger.debug({ handle, err }, 'changeMessageVisibility(0) failed for too-young message');
+      }
+    }
+
+    // Phase 3: write an audit row.
+    const auditId = `audit-${Date.now()}-${Math.floor(Math.random() * 1e9).toString(36)}`;
+    const audit: RedriveAuditRecord = {
+      auditId,
+      sourceQueue: request.source_queue_name,
+      targetQueue: request.target_queue_name,
+      actor: request.actor ?? 'anonymous',
+      requestedMax: maxMessages,
+      redrivenCount,
+      minAgeSeconds: request.min_age_seconds,
+      auditAtMs: Date.now(),
+    };
+    try {
+      await this.dlqStore.putAuditRecord(audit);
+    } catch (err) {
+      logger.warn({ err, audit }, 'Redrive audit write failed (non-fatal)');
     }
 
     logger.info(
@@ -619,11 +725,84 @@ export class QueueService {
         source: request.source_queue_name,
         target: request.target_queue_name,
         count: redrivenCount,
+        too_young: tooYoungHandles.length,
+        audit_id: auditId,
+        actor: audit.actor,
       },
       'Messages redriven'
     );
 
-    return { messages_redriven: redrivenCount };
+    return { messages_redriven: redrivenCount, audit_id: auditId };
+  }
+
+  /**
+   * Phase 3 — record a DLQ entry whenever the per-queue DLQ callback
+   * fires. Captures failure context (error, attempts, deadAt) for
+   * operator observability and feeds the min-age-filtered redrive path.
+   */
+  private async recordDlqEntry(
+    sourceQueueName: string,
+    dlqQueueName: string,
+    envelope: { id: string; body?: unknown; attemptCount?: number },
+  ): Promise<void> {
+    const record: DlqRecord = {
+      messageId: envelope.id,
+      queueName: dlqQueueName,
+      sourceQueue: sourceQueueName,
+      payload: safeStringify(envelope),
+      error: 'Max receive count exceeded',
+      attempts: Number(envelope.attemptCount ?? 0),
+      deadAtMs: Date.now(),
+    };
+    try {
+      await this.dlqStore.putDlqRecord(record);
+    } catch (err) {
+      logger.warn(
+        { sourceQueueName, dlqQueueName, messageId: record.messageId, err },
+        'DLQ record persistence failed (non-fatal)',
+      );
+    }
+  }
+
+  /**
+   * Phase 3 — list DLQ records for a queue. Filter by min-age + limit.
+   * Direct DlqStore read; the underlying DLQ queue's message bodies are
+   * separately drained when the consumer calls
+   * `GET /queues/:name/messages` (DLQs are normal queues).
+   */
+  async listDlqRecords(
+    queueName: string,
+    opts: { min_age_seconds?: number; limit?: number } = {},
+  ): Promise<DlqRecord[]> {
+    return this.dlqStore.listDlqRecords(queueName, {
+      minAgeSeconds: opts.min_age_seconds,
+      limit: opts.limit,
+    });
+  }
+
+  /**
+   * Phase 3 — list recent redrive audit entries for a source queue.
+   */
+  async listRedriveAudit(
+    sourceQueue: string,
+    limit: number = 50,
+  ): Promise<RedriveAuditRecord[]> {
+    return this.dlqStore.listAuditRecords(sourceQueue, limit);
+  }
+
+  /**
+   * Best-effort cleanup. The DlqStore key is (queueName, messageId,
+   * deadAtMs); we don't know deadAtMs at this call site, so we scan via
+   * listDlqRecords for the messageId. Falls back to a no-op silently.
+   */
+  private async deleteDlqRecordForMessage(
+    queueName: string,
+    messageId: string,
+  ): Promise<void> {
+    const recent = await this.dlqStore.listDlqRecords(queueName, { limit: 500 });
+    const found = recent.find((r) => r.messageId === messageId);
+    if (!found) return;
+    await this.dlqStore.deleteDlqRecord(queueName, messageId, found.deadAtMs);
   }
 
   // Consumer group operations

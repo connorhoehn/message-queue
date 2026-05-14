@@ -10,10 +10,13 @@
 // DDB clients. Tests can pass `forceNew: true` for isolation.
 
 import logger from '../logger.js';
+import { DdbDlqStore, type DdbDlqStoreOptions } from './DdbDlqStore.js';
 import { DdbLeaseStore, type DdbLeaseStoreOptions } from './DdbLeaseStore.js';
 import { DdbMessageStore, type DdbMessageStoreOptions } from './DdbMessageStore.js';
+import { InMemoryDlqStore } from './InMemoryDlqStore.js';
 import { InMemoryLeaseStore } from './InMemoryLeaseStore.js';
 import { InMemoryMessageStore } from './InMemoryMessageStore.js';
+import type { DlqStore } from './DlqStore.js';
 import type { LeaseStore } from './LeaseStore.js';
 import type { MessageStore } from './MessageStore.js';
 
@@ -31,8 +34,15 @@ export interface CreateLeaseStoreOptions {
   forceNew?: boolean;
 }
 
+export interface CreateDlqStoreOptions {
+  kind?: MessageStoreKind;
+  ddb?: DdbDlqStoreOptions;
+  forceNew?: boolean;
+}
+
 let cached: MessageStore | null = null;
 let cachedLease: LeaseStore | null = null;
+let cachedDlq: DlqStore | null = null;
 
 export function resolveMessageStoreKind(
   override?: MessageStoreKind,
@@ -83,8 +93,31 @@ export async function createLeaseStore(
   return store;
 }
 
+/**
+ * MQ-Phase 3 — durable DLQ store. Same env-var gate as MessageStore +
+ * LeaseStore. Persists DLQ rows + redrive audit log in the same DDB
+ * table.
+ */
+export async function createDlqStore(
+  opts: CreateDlqStoreOptions = {},
+): Promise<DlqStore> {
+  if (cachedDlq && !opts.forceNew) return cachedDlq;
+  const kind = resolveMessageStoreKind(opts.kind);
+  let store: DlqStore;
+  if (kind === 'ddb') {
+    store = new DdbDlqStore(opts.ddb);
+  } else {
+    store = new InMemoryDlqStore();
+  }
+  await store.init();
+  logger.info({ kind }, 'DlqStore initialized');
+  if (!opts.forceNew) cachedDlq = store;
+  return store;
+}
+
 /** Test-only: clear the cached singleton. */
 export function _resetMessageStoreCache(): void {
   cached = null;
   cachedLease = null;
+  cachedDlq = null;
 }
