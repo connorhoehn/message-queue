@@ -16,10 +16,19 @@ import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import { gzip, gunzip } from 'zlib';
 import { promisify } from 'util';
+import { EventEmitter } from 'events';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
 import { InMemoryLeaseStore } from '../storage/InMemoryLeaseStore.js';
 import type { LeaseRecord, LeaseStore } from '../storage/LeaseStore.js';
+
+/**
+ * Max long-poll wait time. Matches AWS SQS' 20s ceiling so consumers can
+ * port their tuning unchanged. Anything larger is clamped silently — we
+ * don't want a poorly-configured client to pin a server-side timer for
+ * minutes.
+ */
+const MAX_WAIT_TIME_SECONDS = 20;
 
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
@@ -78,6 +87,17 @@ export class QueueInstance {
   private leaseExpirySweepInterval?: NodeJS.Timeout;
   private isShuttingDown = false;
   private readonly leaseStore: LeaseStore;
+  /**
+   * Long-poll wake-ups. Listeners registered by `receiveMessage` when
+   * the queue is empty and `wait_time_seconds > 0`. Emitted by
+   * `sendMessage` after a non-delayed enqueue, and by the
+   * `DelayedSweeper.onPromote` callback after a delayed message ages
+   * into the main queue. The 'message-available' channel is the only
+   * one we fire. We set a high `maxListeners` ceiling because each
+   * concurrent long-poll request adds a listener — a busy gateway can
+   * trivially have >10 in flight at once.
+   */
+  private readonly waitEmitter: EventEmitter = new EventEmitter();
 
   /**
    * Read-only access to this queue's configuration. Used by
@@ -98,11 +118,17 @@ export class QueueInstance {
     this.leaseStore = leaseStore ?? new InMemoryLeaseStore();
     this.dedupStore = new InMemoryDedupStore();
     this.delayedStore = new InMemoryDelayedStore();
+    // Long-poll listeners are pooled per QueueInstance; the default
+    // 10-listener ceiling would emit warnings under any real fan-out.
+    this.waitEmitter.setMaxListeners(0);
     this.delayedSweeper = new DelayedSweeper({
       store: this.delayedStore,
       onPromote: async (env: Envelope<InternalMessage>) => {
         // Promote to main queue
         await this.batchedQueue.enqueueBatch([env]);
+        // Wake any long-poll waiters — the promoted message is now
+        // visible to leaseBatch.
+        this.waitEmitter.emit('message-available');
       },
       intervalMs: 1000, // Check every second
       batchSize: 100,
@@ -245,11 +271,16 @@ export class QueueInstance {
     // Route to delayed store or main queue
     if (delayUntilMs && delayUntilMs > Date.now()) {
       this.delayedStore.add(envelope);
+      // Delayed messages don't wake long-poll waiters yet — the
+      // DelayedSweeper.onPromote callback emits 'message-available'
+      // when the delay elapses and the message lands in the main queue.
     } else {
       const result = await this.batchedQueue.enqueueBatch([envelope]);
       if (result.failed.length > 0) {
         throw new Error(result.failed[0].reason);
       }
+      // Wake any long-poll waiters parked in receiveMessage().
+      this.waitEmitter.emit('message-available');
     }
 
     logger.debug({ message_id, queue: this.config.queue_name }, 'Message sent');
@@ -375,6 +406,74 @@ export class QueueInstance {
     const visibilityTimeout =
       request.visibility_timeout ?? this.config.visibility_timeout_seconds;
 
+    // First attempt: do the normal lease cycle. If we get messages,
+    // return immediately — matches `wait_time_seconds = 0` semantics
+    // and is the hot-path for busy queues.
+    const first = await this.tryReceiveBatch(maxMessages, visibilityTimeout);
+    if (first.length > 0) {
+      return { messages: first };
+    }
+
+    // Long-poll path: queue was empty. Park up to MAX_WAIT_TIME_SECONDS
+    // (clamped) waiting for `sendMessage` or the delayed-sweeper to
+    // signal that a message is available, then retry the lease once.
+    const requestedWait = request.wait_time_seconds ?? 0;
+    if (requestedWait <= 0) {
+      return { messages: [] };
+    }
+    const clampedWait = Math.min(requestedWait, MAX_WAIT_TIME_SECONDS);
+    await this.waitForMessage(clampedWait * 1000);
+
+    if (this.isShuttingDown) {
+      // Don't lease against a shutting-down queue — the test/teardown
+      // path expects shutdown to drain cleanly.
+      return { messages: [] };
+    }
+
+    const second = await this.tryReceiveBatch(maxMessages, visibilityTimeout);
+    return { messages: second };
+  }
+
+  /**
+   * Park the caller for up to `timeoutMs` ms, returning early if a
+   * 'message-available' event fires. Always resolves — never throws —
+   * because callers will simply retry the lease and tolerate an empty
+   * response. The listener is registered with `once()` so we don't have
+   * to clean it up on the happy path; on timeout we explicitly remove it
+   * to avoid a slow leak when many polls expire empty.
+   */
+  private waitForMessage(timeoutMs: number): Promise<void> {
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const onMessage = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        this.waitEmitter.off('message-available', onMessage);
+        resolve();
+      }, timeoutMs);
+      // Don't keep the event loop alive solely on this timer — long
+      // polls should never block process exit.
+      if (typeof timer.unref === 'function') timer.unref();
+      this.waitEmitter.once('message-available', onMessage);
+    });
+  }
+
+  /**
+   * Lease-and-format one batch. Extracted so `receiveMessage` can call
+   * it twice: once for the immediate (wait=0) path and once after a
+   * long-poll wake-up. All FIFO group locking, DLQ routing, receipt
+   * handle minting and durable-lease persistence live here.
+   */
+  private async tryReceiveBatch(
+    maxMessages: number,
+    visibilityTimeout: number,
+  ): Promise<Message[]> {
     const messages: Message[] = [];
 
     // Recover expired leases (visibility timeout expiry)
@@ -525,7 +624,7 @@ export class QueueInstance {
       );
     }
 
-    return { messages };
+    return messages;
   }
 
   async deleteMessage(request: DeleteMessageRequest): Promise<DeleteMessageResponse> {
@@ -760,6 +859,12 @@ export class QueueInstance {
       clearInterval(this.leaseExpirySweepInterval);
       this.leaseExpirySweepInterval = undefined;
     }
+
+    // Wake any long-poll waiters so they observe `isShuttingDown` and
+    // resolve with an empty response instead of hanging until their
+    // timer fires.
+    this.waitEmitter.emit('message-available');
+    this.waitEmitter.removeAllListeners();
   }
 
   getDLQ(): DeadLetterQueue<InternalMessage> | undefined {

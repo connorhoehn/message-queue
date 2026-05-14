@@ -139,6 +139,28 @@ describe('Long Polling', () => {
     expect(elapsedMs).toBeLessThan(3000);
   });
 
+  it('should resolve quickly with [] when shutdown is called mid-wait', async () => {
+    const startTime = Date.now();
+
+    // Start long poll with a generous wait
+    const receivePromise = queue.receiveMessage({
+      queue_name: 'test-long-poll',
+      wait_time_seconds: 5,
+    });
+
+    // Trigger shutdown after 200ms — well before the 5s timeout
+    setTimeout(async () => {
+      await queue.shutdown();
+    }, 200);
+
+    const result = await receivePromise;
+    const elapsedMs = Date.now() - startTime;
+
+    expect(result.messages).toHaveLength(0);
+    // Should resolve well before the full 5s wait — shutdown wakes the listener
+    expect(elapsedMs).toBeLessThan(1000);
+  }, 8000);
+
   it('should handle multiple concurrent long polls', async () => {
     // Send 3 messages first
     await queue.sendMessage({ queue_name: 'test-long-poll', message_body: 'msg1' });
