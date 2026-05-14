@@ -1,4 +1,13 @@
 // ClusterManager — initializes and manages distributed-core cluster
+//
+// Wave 3 (MQ-5/MQ-7): Raft is gone. Queue payloads, leases, DLQ rows,
+// queue metadata, and consumer offsets all live in DDB (see
+// .agent/MQ_RAFT_FUTURE.md). The Cluster facade is retained for cluster
+// membership + the HashPlacement-driven ResourceRouter that single-node
+// deployments ignore and multi-node deployments use for stateless HTTP
+// forwarding to the queue owner.
+//
+// Registry: `memory` (single source of truth is DDB). No raftConfig.
 
 import { Cluster, HashPlacement } from 'distributed-core';
 import type { ClusterConfig } from '../config.js';
@@ -63,24 +72,10 @@ export class ClusterManager {
       pubsub: {
         type: 'memory', // Use in-memory pubsub for now (TODO: Redis for prod)
       },
-      registry: {
-        type: 'raft', // Raft-backed entity registry
-        raftConfig: {
-          dataDir: this.config.raftDataDir,
-          snapshotThreshold: this.config.raftSnapshotThreshold,
-          maxBatchSize: 100,
-          preVoteEnabled: true,
-          leaseReadEnabled: false,
-          maxClockDriftMs: 500,
-          staleReadsAllowed: false,
-          proposalTimeoutMs: 5000,
-          timerConfig: {
-            electionTimeoutMinMs: 1000,
-            electionTimeoutMaxMs: 3000,
-            heartbeatIntervalMs: 100,
-          },
-        },
-      },
+      // Wave 3: Raft removed. State of record is DDB. The `memory` registry
+      // provides per-process ownership claims that the ResourceRouter +
+      // HashPlacement use for stateless forwarding.
+      registry: { type: 'memory' },
       placement: new HashPlacement(100), // 100 virtual nodes per physical node for balanced distribution
       logger: {
         debug: (obj: unknown, msg?: string) => logger.debug(obj, msg),
@@ -93,47 +88,7 @@ export class ClusterManager {
     // Start cluster (wires all subsystems)
     await this.cluster.start();
 
-    // Subscribe to cluster events for structured logging
-    this.subscribeToClusterEvents();
-
     logger.info({ nodeId: this.config.nodeId }, 'Cluster started successfully');
-  }
-
-  private subscribeToClusterEvents(): void {
-    if (!this.cluster) return;
-
-    // TODO: wire these events once ClusterManager exposes the event emitter
-    // distributed-core's Cluster should emit: memberJoined, memberLeft, leaderChanged, partitionsRebalanced
-    // For now, add the subscription scaffolding
-
-    // Example structure (will be implemented once event API is available):
-    // this.cluster.on('memberJoined', (event) => {
-    //   logger.info({
-    //     event_type: 'member_joined',
-    //     node_id: this.config.nodeId,
-    //     peer_id: event.peerId,
-    //   }, 'Cluster member joined');
-    // });
-
-    // this.cluster.on('memberLeft', (event) => {
-    //   logger.info({
-    //     event_type: 'member_left',
-    //     node_id: this.config.nodeId,
-    //     peer_id: event.peerId,
-    //   }, 'Cluster member left');
-    // });
-
-    // this.cluster.on('leaderChanged', (event) => {
-    //   logger.info({
-    //     event_type: 'leader_changed',
-    //     node_id: this.config.nodeId,
-    //     new_leader: event.newLeader,
-    //     old_leader: event.oldLeader,
-    //     term: event.term,
-    //   }, 'Cluster leader changed');
-    // });
-
-    logger.debug({ nodeId: this.config.nodeId }, 'Cluster event subscriptions initialized');
   }
 
   async stop(): Promise<void> {

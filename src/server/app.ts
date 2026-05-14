@@ -106,26 +106,23 @@ export function createApp(queueService: QueueService, clusterManager?: ClusterMa
     const members = cluster.clusterManager.membership.getAllMembers();
     const aliveMembers = members.filter(m => m.state === 'ALIVE');
 
-    // Check if registry is RaftEntityRegistry (has isLeader/getLeaderId methods)
-    const registry = cluster.registry as any;
-    const isLeader = typeof registry.isLeader === 'function' ? registry.isLeader() : false;
-    const leaderId = typeof registry.getLeaderId === 'function' ? registry.getLeaderId() : null;
-
-    // Replication factor from config (default 3)
-    const replicationFactor = config.cluster?.raftConfig?.snapshotThreshold ? 3 : 1;
+    // Wave 3: Raft removed. There is no leader/follower distinction in
+    // the in-memory registry; durability is delegated to DDB. Cluster
+    // health reduces to "peer membership reachable and replicationFactor
+    // satisfied."
+    const replicationFactor = config.cluster?.replicationFactor ?? 1;
     const hasQuorum = aliveMembers.length >= Math.floor(replicationFactor / 2) + 1;
 
     health.cluster = {
       node_id: config.cluster?.nodeId || 'unknown',
       peer_count: aliveMembers.length,
-      leader_id: leaderId,
-      is_leader: isLeader,
+      leader_id: null,
+      is_leader: false,
       members: aliveMembers.map(m => m.nodeId),
       has_quorum: hasQuorum,
     };
 
-    // Degrade if no leader or below quorum
-    if (!leaderId || !hasQuorum) {
+    if (!hasQuorum) {
       health.status = 'degraded';
     }
 
@@ -139,7 +136,9 @@ export function createApp(queueService: QueueService, clusterManager?: ClusterMa
       return res.json({ status: 'ready' });
     }
 
-    // Cluster-aware readiness: check cluster joined, peers discovered, Raft leader elected
+    // Cluster-aware readiness: cluster joined + peers discovered.
+    // Wave 3: no Raft leader to wait for — the in-memory registry is
+    // ready as soon as the cluster facade is started.
     const cluster = clusterManager.getCluster();
     if (!cluster) {
       return res.status(503).json({
@@ -156,11 +155,6 @@ export function createApp(queueService: QueueService, clusterManager?: ClusterMa
         reason: 'no peers discovered',
       });
     }
-
-    // Check Raft registry has elected a leader (entity registry must be operational)
-    // The registry is EntityRegistry interface, which doesn't expose Raft state directly.
-    // For now, we check that the cluster itself is started, which implies registry is ready.
-    // More detailed checks would require accessing the underlying RaftNode (not exposed).
 
     // All checks pass
     res.json({

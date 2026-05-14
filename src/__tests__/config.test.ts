@@ -188,8 +188,6 @@ describe('config', () => {
       process.env.SEED_NODES = 'node-1:9090,node-2:9090';
       process.env.CLUSTER_BASE_PORT = '9090';
       process.env.CLUSTER_TRANSPORT = 'tcp';
-      process.env.RAFT_DATA_DIR = '/data/raft';
-      process.env.RAFT_SNAPSHOT_THRESHOLD = '5000';
       process.env.REPLICATION_FACTOR = '3';
 
       const config = loadConfig();
@@ -200,8 +198,6 @@ describe('config', () => {
       expect(config.cluster!.seedNodes).toEqual(['node-1:9090', 'node-2:9090']);
       expect(config.cluster!.clusterBasePort).toBe(9090);
       expect(config.cluster!.clusterTransport).toBe('tcp');
-      expect(config.cluster!.raftDataDir).toBe('/data/raft');
-      expect(config.cluster!.raftSnapshotThreshold).toBe(5000);
       expect(config.cluster!.replicationFactor).toBe(3);
     });
 
@@ -215,8 +211,6 @@ describe('config', () => {
       expect(config.cluster!.seedNodes).toEqual([]);
       expect(config.cluster!.clusterBasePort).toBe(9090);
       expect(config.cluster!.clusterTransport).toBe('tcp');
-      expect(config.cluster!.raftDataDir).toBe('./data/raft');
-      expect(config.cluster!.raftSnapshotThreshold).toBe(1000);
       expect(config.cluster!.replicationFactor).toBe(3);
     });
   });

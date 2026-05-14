@@ -36,12 +36,15 @@ async function main() {
   const queueService = new QueueService({ messageStore });
   await queueService.hydrateFromStore();
 
-  // Wire cluster to QueueService and ConsumerGroupManager
+  // Wire cluster facade to QueueService (peer handlers + ResourceRouter
+  // forwarding). Wave 3: consumer-group coordination is single-node;
+  // multi-node deployments rely on HashPlacement + HTTP forwarding to
+  // pin a queue's consumer group to its owner.
   if (clusterManager) {
     const cluster = clusterManager.getCluster();
     if (cluster) {
       await queueService.setCluster(cluster);
-      logger.info('Cluster wired to QueueService and ConsumerGroupManager');
+      logger.info('Cluster wired to QueueService');
     }
   }
 

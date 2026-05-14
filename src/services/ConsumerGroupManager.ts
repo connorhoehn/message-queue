@@ -1,24 +1,25 @@
 // Consumer group coordination
+//
+// Wave 3 (MQ-5/MQ-7): Raft-replicated consumer groups removed. Each MQ
+// node manages its own consumer-group membership in-process; durable
+// committed offsets live in DDB (ConsumerOffsetStore, Phase 6) so a
+// restarted consumer can resume from the last commit. Cross-node
+// rebalance is out of scope; multi-node deploys route a queue's
+// consumer-group traffic to one owner via the ResourceRouter +
+// HashPlacement so membership stays single-node-authoritative.
 
 import type {
   ConsumerGroup,
   JoinResult,
   HeartbeatResult,
   Assignor,
-  RaftConsumerGroupNode,
-  ConsumerGroupCommand,
 } from 'distributed-core/dist/messaging/queue/index';
 import {
   InMemoryConsumerGroup,
-  RaftConsumerGroup,
-  ConsumerGroupStateMachine,
   RangeAssignor,
   RoundRobinAssignor,
   InMemoryOffsetStore,
 } from 'distributed-core/dist/messaging/queue/index';
-import type { Cluster } from 'distributed-core';
-import { MultiRaftCoordinator } from 'distributed-core';
-import type { RaftGroup } from 'distributed-core';
 import { loadConfig } from '../config.js';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
@@ -31,45 +32,13 @@ export interface PartitionAssignment {
 
 export type AssignmentStrategy = 'range' | 'round-robin';
 
-/**
- * Adapter to bridge RaftGroup to RaftConsumerGroupNode interface
- */
-class RaftGroupAdapter implements RaftConsumerGroupNode {
-  private readonly raftGroup: RaftGroup<ConsumerGroupCommand, unknown>;
-
-  constructor(raftGroup: RaftGroup<ConsumerGroupCommand, unknown>) {
-    this.raftGroup = raftGroup;
-  }
-
-  async propose(
-    command: ConsumerGroupCommand,
-    deadlineMs?: number
-  ): Promise<{ index: number; result: unknown }> {
-    // Propose through the RaftGroup directly
-    const result = await this.raftGroup.propose(command, deadlineMs);
-    return { index: result.index, result: result.result };
-  }
-
-  on(event: 'entry-applied', listener: (info: { index: number; result: unknown }) => void): void {
-    this.raftGroup.on(event, listener);
-  }
-
-  off(event: 'entry-applied', listener: (info: { index: number; result: unknown }) => void): void {
-    this.raftGroup.off(event, listener);
-  }
-}
-
 export class ConsumerGroupManager {
   // distributed-core ConsumerGroup instances keyed by groupId
   private groups: Map<string, ConsumerGroup> = new Map();
-  // Shared offset store across all groups
+  // Shared offset store across all groups (durable when DDB-wired
+  // in Phase 6 via ConsumerOffsetStore).
   private readonly offsetStore = new InMemoryOffsetStore();
   private readonly sessionTimeoutMs = 30000; // 30 seconds
-  private cluster: Cluster | null = null;
-  // MultiRaftCoordinator for consumer group Raft groups
-  private multiRaftCoordinator: MultiRaftCoordinator | null = null;
-  // Raft groups per consumer group (one Raft group per consumer group)
-  private raftGroups: Map<string, RaftGroup<ConsumerGroupCommand, unknown>> = new Map();
   // Track last heartbeat time for session timeout detection
   private readonly heartbeatTracker = new Map<string, Map<string, number>>(); // groupId -> consumerId -> lastHeartbeatMs
   private sessionTimeoutCheckInterval?: NodeJS.Timeout;
@@ -113,7 +82,7 @@ export class ConsumerGroupManager {
   ): Promise<PartitionAssignment[]> {
     let group = this.groups.get(groupId);
     if (!group) {
-      group = await this.createGroup(groupId, strategy);
+      group = this.createGroup(groupId, strategy);
       this.groups.set(groupId, group);
     }
 
@@ -143,48 +112,14 @@ export class ConsumerGroupManager {
     ];
   }
 
-  private async createGroup(groupId: string, strategy: AssignmentStrategy): Promise<ConsumerGroup> {
+  private createGroup(groupId: string, strategy: AssignmentStrategy): ConsumerGroup {
     const assignor: Assignor =
       strategy === 'round-robin' ? new RoundRobinAssignor() : new RangeAssignor();
 
     const config = loadConfig();
     const partitions = Array.from({ length: config.consumerGroupPartitions }, (_, i) => String(i));
 
-    // Use RaftConsumerGroup if cluster is configured with MultiRaftCoordinator
-    if (this.cluster && this.multiRaftCoordinator) {
-      // Get cluster members for Raft config
-      const members = this.cluster.clusterManager.getAliveMembers().map((m) => m.id);
-
-      // Create state machine for this group (one per group)
-      const stateMachine = new ConsumerGroupStateMachine({ members });
-
-      logger.info({ groupId, strategy, clusterMembers: members.length }, 'Creating Raft-backed consumer group');
-
-      // Create a Raft group for this consumer group
-      const raftGroup = await this.multiRaftCoordinator.createGroup({
-        groupId: `consumer-group-${groupId}`,
-        members,
-        stateMachine,
-        getAliveMembers: () => this.cluster!.clusterManager.getAliveMembers().map((m) => m.id),
-      });
-
-      this.raftGroups.set(groupId, raftGroup);
-
-      // Create adapter to bridge RaftGroup to RaftConsumerGroupNode interface
-      const adapter = new RaftGroupAdapter(raftGroup);
-
-      return new RaftConsumerGroup(adapter, {
-        groupId,
-        assignor,
-        stateMachine,
-        partitions,
-        sessionTimeoutMs: this.sessionTimeoutMs,
-        offsetStore: this.offsetStore,
-      });
-    }
-
-    // Fallback to in-memory for single-node
-    logger.info({ groupId, strategy }, 'Creating in-memory consumer group (single-node mode)');
+    logger.info({ groupId, strategy }, 'Creating in-process consumer group');
 
     return new InMemoryConsumerGroup({
       groupId,
@@ -273,73 +208,6 @@ export class ConsumerGroupManager {
     return result;
   }
 
-  // Expiration handled internally by InMemoryConsumerGroup's sessionTimeoutMs
-  // No manual pruning needed
-
-  async setCluster(cluster: Cluster): Promise<void> {
-    this.cluster = cluster;
-
-    // Access the RPC router from the cluster's registry
-    // @ts-expect-error - accessing internal raftNode from RaftEntityRegistry
-    const raftNode = cluster.registry?.raftNode;
-    if (!raftNode) {
-      logger.warn('Cluster registry does not expose raftNode - falling back to in-memory consumer groups');
-      return;
-    }
-
-    const rpcRouter = raftNode.rpcRouter;
-    if (!rpcRouter) {
-      logger.warn('RaftNode does not expose rpcRouter - falling back to in-memory consumer groups');
-      return;
-    }
-
-    // Access transport from cluster (private field _transport)
-    const transport = (cluster as any)._transport;
-    if (!transport) {
-      logger.warn('Cluster does not expose _transport - falling back to in-memory consumer groups');
-      return;
-    }
-
-    // Get node ID from cluster
-    const nodeId = cluster.clusterManager.localNodeId;
-
-    // Determine data directory - use from config if available, otherwise temp
-    const config = loadConfig();
-    const dataDir = config.cluster?.raftDataDir
-      ? `${config.cluster.raftDataDir}/consumer-groups`
-      : `/tmp/consumer-groups-${nodeId}`;
-
-    const snapshotThreshold = config.cluster?.raftSnapshotThreshold || 1000;
-
-    this.multiRaftCoordinator = new MultiRaftCoordinator(
-      nodeId,
-      transport,
-      cluster.clusterManager,
-      rpcRouter,
-      {
-        dataDir,
-        defaultRaftConfig: {
-          dataDir, // Will be overridden per group
-          snapshotThreshold,
-          maxBatchSize: 100,
-          preVoteEnabled: true,
-          leaseReadEnabled: false,
-          maxClockDriftMs: 500,
-          staleReadsAllowed: false,
-          proposalTimeoutMs: 5000,
-          timerConfig: {
-            electionTimeoutMinMs: 500,
-            electionTimeoutMaxMs: 1500,
-            heartbeatIntervalMs: 50,
-          },
-        },
-      }
-    );
-
-    await this.multiRaftCoordinator.start();
-    logger.info({ nodeId, dataDir }, 'ConsumerGroupManager wired to cluster with MultiRaftCoordinator - will create Raft-backed consumer groups');
-  }
-
   async shutdown(): Promise<void> {
     // Stop session timeout check interval
     if (this.sessionTimeoutCheckInterval) {
@@ -357,15 +225,6 @@ export class ConsumerGroupManager {
       }
     }
     this.groups.clear();
-
-    // Stop MultiRaftCoordinator
-    if (this.multiRaftCoordinator) {
-      await this.multiRaftCoordinator.stop();
-      this.multiRaftCoordinator = null;
-      logger.info('MultiRaftCoordinator stopped');
-    }
-
-    this.raftGroups.clear();
     this.heartbeatTracker.clear();
   }
 

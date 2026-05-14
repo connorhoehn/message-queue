@@ -10,8 +10,6 @@ describe('ClusterManager', () => {
     seedNodes: ['seed-1:9090', 'seed-2:9090'],
     clusterBasePort: 9090,
     clusterTransport: 'tcp',
-    raftDataDir: '/tmp/test-raft',
-    raftSnapshotThreshold: 1000,
     replicationFactor: 3,
     enabled: true,
   };

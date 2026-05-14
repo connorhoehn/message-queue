@@ -33,8 +33,6 @@ export interface ClusterConfig {
   seedNodes: string[];
   clusterBasePort: number;
   clusterTransport: 'tcp' | 'ws';
-  raftDataDir: string;
-  raftSnapshotThreshold: number;
   replicationFactor: number;
   enabled: boolean;
   tls?: {
@@ -69,8 +67,6 @@ function parseClusterConfig(): ClusterConfig | undefined {
     seedNodes: parseArray(process.env.SEED_NODES, []),
     clusterBasePort: parseNumber(process.env.CLUSTER_BASE_PORT, 9090),
     clusterTransport: (process.env.CLUSTER_TRANSPORT as 'tcp' | 'ws') || 'tcp',
-    raftDataDir: process.env.RAFT_DATA_DIR || './data/raft',
-    raftSnapshotThreshold: parseNumber(process.env.RAFT_SNAPSHOT_THRESHOLD, 1000),
     replicationFactor: parseNumber(process.env.REPLICATION_FACTOR, 3),
     enabled: true,
     tls: tlsEnabled ? {
