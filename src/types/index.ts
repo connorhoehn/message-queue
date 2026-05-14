@@ -56,6 +56,13 @@ export interface SendMessageResponse {
   md5_of_message_body: string;
   md5_of_message_attributes?: string;
   sequence_number?: string;
+  /**
+   * Phase 5 (wave3-mq-7): set when warn-mode schema validation routed
+   * the message to a `{queue}-schema-invalid` sub-queue.
+   */
+  schema_warnings?: Array<{ path: string; message: string }>;
+  /** Sub-queue the warn-mode message was actually written to. */
+  schema_invalid_queue?: string;
 }
 
 export interface ReceiveMessageRequest {

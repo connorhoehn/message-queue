@@ -18,6 +18,14 @@ export interface AppConfig {
   authEnabled: boolean;
   consumerGroupPartitions: number;
   cluster?: ClusterConfig;
+  /**
+   * Phase 5 (wave3-mq-7): when true, the publish path will look up the
+   * event in event-catalog and apply the per-event validationMode.
+   * Default false — publish path is byte-identical to pre-Phase-5.
+   */
+  schemaValidationEnabled: boolean;
+  /** Base URL of event-catalog. Default `http://localhost:3010`. */
+  eventCatalogUrl: string;
 }
 
 export interface ClusterConfig {
@@ -103,5 +111,7 @@ export function loadConfig(): AppConfig {
     authEnabled: process.env.AUTH_ENABLED === 'true',
     consumerGroupPartitions: parseNumber(process.env.CONSUMER_GROUP_PARTITIONS, 10),
     cluster: parseClusterConfig(),
+    schemaValidationEnabled: process.env.SCHEMA_VALIDATION_ENABLED === 'true',
+    eventCatalogUrl: process.env.EVENT_CATALOG_URL || 'http://localhost:3010',
   };
 }

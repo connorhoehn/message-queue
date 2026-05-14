@@ -87,4 +87,52 @@ export class SchemaValidator {
   hasSchema(queueName: string): boolean {
     return this.compiledSchemas.has(queueName);
   }
+
+  /**
+   * Phase 5 (wave3-mq-7) — event-name + version keyed validation, used
+   * by the publish path against schemas fetched from event-catalog.
+   *
+   * Compiles and caches the schema on first use (cache key
+   * `<eventName>@<version>`); subsequent calls hit the cache. Separate
+   * from the queue-keyed `setSchema/validate` API so the two coexist.
+   */
+  validateEvent(
+    eventName: string,
+    version: number,
+    schema: object,
+    messageBody: string,
+  ): { valid: boolean; errors?: Array<{ path: string; message: string }> } {
+    const key = `event:${eventName}@${version}`;
+    let validate = this.compiledSchemas.get(key);
+    if (!validate) {
+      try {
+        validate = this.ajv.compile(schema);
+        this.compiledSchemas.set(key, validate);
+      } catch (err) {
+        logger.error({ eventName, version, err }, 'Failed to compile event schema');
+        return {
+          valid: false,
+          errors: [{ path: '/', message: `invalid schema: ${(err as Error).message}` }],
+        };
+      }
+    }
+
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(messageBody);
+    } catch {
+      return {
+        valid: false,
+        errors: [{ path: '/', message: 'message_body must be valid JSON when schema validation is enabled' }],
+      };
+    }
+
+    const valid = validate(parsed);
+    if (valid) return { valid: true };
+    const errors = (validate.errors ?? []).map((err) => ({
+      path: err.instancePath || '/',
+      message: err.message ?? 'validation failed',
+    }));
+    return { valid: false, errors: errors.length ? errors : [{ path: '/', message: 'validation failed' }] };
+  }
 }

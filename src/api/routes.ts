@@ -13,9 +13,30 @@ import {
   validateMaxMessages,
 } from './validation.js';
 import { metricsCollector } from './metrics.js';
+import {
+  applySchemaValidation,
+  SchemaValidationError,
+  type SchemaValidationDeps,
+} from './schemaValidation.js';
 
-export function createQueueRoutes(queueService: QueueService, quotaEnforcer: QuotaEnforcer, authManager: AuthManager) {
+export interface QueueRoutesOptions {
+  /**
+   * Phase 5 (wave3-mq-7): when provided, enables event-catalog-backed
+   * schema validation on `POST /queues/{name}/messages`. When omitted,
+   * the publish path is byte-identical to before — schema validation
+   * is purely additive.
+   */
+  schemaValidation?: SchemaValidationDeps;
+}
+
+export function createQueueRoutes(
+  queueService: QueueService,
+  quotaEnforcer: QuotaEnforcer,
+  authManager: AuthManager,
+  options: QueueRoutesOptions = {},
+) {
   const router = Router();
+  const schemaDeps = options.schemaValidation;
 
   // Create queue
   router.post('/queues', async (req, res, next) => {
@@ -145,13 +166,50 @@ export function createQueueRoutes(queueService: QueueService, quotaEnforcer: Quo
       if (req.body.delay_seconds !== undefined) {
         validateDelaySeconds(req.body.delay_seconds);
       }
-      const response = await queueService.sendMessage({
+
+      const baseRequest = {
         queue_name: req.params.queueName,
         ...req.body,
-      });
+      };
+
+      // Phase 5 (wave3-mq-7): optional event-catalog-backed schema
+      // validation. Event name is accepted via body (`event_name`) or
+      // `x-event-name` header. Pinned version via `schema_version`
+      // body field or `x-schema-version` header.
+      if (schemaDeps) {
+        const eventName =
+          (typeof req.body.event_name === 'string' && req.body.event_name) ||
+          (typeof req.headers['x-event-name'] === 'string' ? (req.headers['x-event-name'] as string) : undefined);
+        const versionHeader = req.headers['x-schema-version'];
+        const schemaVersion =
+          typeof req.body.schema_version === 'number'
+            ? req.body.schema_version
+            : typeof versionHeader === 'string' && versionHeader.length > 0
+              ? Number(versionHeader)
+              : undefined;
+
+        const validated = await applySchemaValidation(schemaDeps, {
+          queueName: req.params.queueName,
+          request: baseRequest,
+          eventName,
+          schemaVersion: Number.isFinite(schemaVersion) ? (schemaVersion as number) : undefined,
+        });
+        if (validated) {
+          // warn-mode path (or any short-circuit that returned a response)
+          metricsCollector.incrementMessagesSent();
+          res.status(201).json(validated);
+          return;
+        }
+      }
+
+      const response = await queueService.sendMessage(baseRequest);
       metricsCollector.incrementMessagesSent();
       res.status(201).json(response);
     } catch (err) {
+      if (err instanceof SchemaValidationError) {
+        res.status(err.status).json(err.errorPayload);
+        return;
+      }
       next(err);
     }
   });

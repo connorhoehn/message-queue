@@ -15,6 +15,8 @@ import { AuthManager } from '../api/authMiddleware.js';
 import { swaggerSpec } from '../api/swagger.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import type { ClusterManager } from '../services/ClusterManager.js';
+import { SchemaCatalogClient } from '../services/SchemaCatalogClient.js';
+import { SchemaValidator } from '../services/SchemaValidator.js';
 
 export function createApp(queueService: QueueService, clusterManager?: ClusterManager | null) {
   const app = express();
@@ -184,8 +186,28 @@ export function createApp(queueService: QueueService, clusterManager?: ClusterMa
     res.json(swaggerSpec);
   });
 
+  // Phase 5 (wave3-mq-7): wire optional schema validation. When
+  // SCHEMA_VALIDATION_ENABLED=false (default), the schemaValidation
+  // option is omitted and the publish path behaves identically to
+  // pre-Phase-5. When enabled, the publish handler will look up the
+  // event in event-catalog and apply the per-event validationMode.
+  let routesOptions: Parameters<typeof createQueueRoutes>[3] = {};
+  if (config.schemaValidationEnabled) {
+    routesOptions = {
+      schemaValidation: {
+        queueService,
+        catalogClient: new SchemaCatalogClient({ baseUrl: config.eventCatalogUrl }),
+        validator: new SchemaValidator(),
+      },
+    };
+    logger.info(
+      { eventCatalogUrl: config.eventCatalogUrl },
+      'Schema validation enabled (event-catalog-backed)',
+    );
+  }
+
   // API routes
-  app.use('/api/v1', createQueueRoutes(queueService, quotaEnforcer, authManager));
+  app.use('/api/v1', createQueueRoutes(queueService, quotaEnforcer, authManager, routesOptions));
 
   // Error handler
   app.use(errorHandler);
