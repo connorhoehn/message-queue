@@ -18,6 +18,8 @@ import { gzip, gunzip } from 'zlib';
 import { promisify } from 'util';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
+import { InMemoryLeaseStore } from '../storage/InMemoryLeaseStore.js';
+import type { LeaseRecord, LeaseStore } from '../storage/LeaseStore.js';
 
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
@@ -75,6 +77,7 @@ export class QueueInstance {
   private dlqCallback?: (envelope: Envelope<InternalMessage>) => Promise<void>;
   private leaseExpirySweepInterval?: NodeJS.Timeout;
   private isShuttingDown = false;
+  private readonly leaseStore: LeaseStore;
 
   /**
    * Read-only access to this queue's configuration. Used by
@@ -85,9 +88,14 @@ export class QueueInstance {
     return this.config;
   }
 
-  constructor(config: QueueConfiguration, batchedQueue: BatchedQueue<InternalMessage>) {
+  constructor(
+    config: QueueConfiguration,
+    batchedQueue: BatchedQueue<InternalMessage>,
+    leaseStore?: LeaseStore,
+  ) {
     this.config = config;
     this.batchedQueue = batchedQueue;
+    this.leaseStore = leaseStore ?? new InMemoryLeaseStore();
     this.dedupStore = new InMemoryDedupStore();
     this.delayedStore = new InMemoryDelayedStore();
     this.delayedSweeper = new DelayedSweeper({
@@ -299,13 +307,61 @@ export class QueueInstance {
     const inflight: Map<string, any> = bq.inflight;
     if (!inflight) return;
 
+    const expiredMessageIds: string[] = [];
     for (const [id, lease] of inflight) {
       if (lease.leaseExpiresAtMs <= now) {
         inflight.delete(id);
         lease.envelope.attemptCount = (lease.envelope.attemptCount ?? 0) + 1;
         bq.pending.push(lease.envelope);
+        expiredMessageIds.push(id);
         // Keep receipt handle entry for expiry checking in delete/changeVisibility
         // Don't delete it here - let the operation methods check expiry and clean up
+      }
+    }
+
+    // Phase 2: also reap the durable lease records for any in-memory
+    // leases that just expired. Fire-and-forget — failures are logged but
+    // not surfaced; the DDB TTL sweep is the safety net.
+    if (expiredMessageIds.length > 0) {
+      this.reapDurableLeasesForMessages(expiredMessageIds).catch((err) => {
+        logger.warn(
+          { queue: this.config.queue_name, err },
+          'Durable lease reap (in-memory expiry path) failed',
+        );
+      });
+    }
+
+    // Also kick a cross-process sweep so stuck leases from a previous
+    // process incarnation get reclaimed. The store is responsible for its
+    // own batching/throttling; this call is idempotent.
+    this.leaseStore.reapExpired(this.config.queue_name, now).catch((err) => {
+      logger.warn(
+        { queue: this.config.queue_name, err },
+        'Durable lease reapExpired sweep failed',
+      );
+    });
+  }
+
+  /**
+   * For a list of envelope ids that just expired in-memory, find the
+   * matching receipt handles and remove the durable lease records.
+   */
+  private async reapDurableLeasesForMessages(messageIds: string[]): Promise<void> {
+    const targets: Array<{ receiptHandle: string; owner: string }> = [];
+    for (const [handle, entry] of this.receiptHandles) {
+      if (entry.expiresAtMs > Date.now()) continue;
+      if (messageIds.includes(entry.lease.envelope.id)) {
+        targets.push({ receiptHandle: handle, owner: entry.lease.workerId });
+      }
+    }
+    for (const { receiptHandle, owner } of targets) {
+      try {
+        await this.leaseStore.release(this.config.queue_name, receiptHandle, owner);
+      } catch (err) {
+        logger.debug(
+          { receiptHandle, err },
+          'Best-effort durable lease release failed (in-memory expiry)',
+        );
       }
     }
   }
@@ -434,6 +490,28 @@ export class QueueInstance {
       const expiresAtMs = Date.now() + visibilityTimeout * 1000;
       this.receiptHandles.set(receipt_handle, { lease, expiresAtMs });
 
+      // Phase 2: persist the lease record. Failures are logged but do
+      // not block delivery — durability is best-effort here; the
+      // at-least-once contract still holds because the body is in the
+      // durable MessageStore. A dropped durable lease just means a
+      // crash-restart will redeliver the message.
+      const record: LeaseRecord = {
+        receiptHandle: receipt_handle,
+        messageId: internalMessage.message_id,
+        claimedBy: lease.workerId,
+        claimedUntilMs: expiresAtMs,
+        leasedAtMs: Date.now(),
+        attemptCount: approximate_receive_count,
+      };
+      try {
+        await this.leaseStore.tryClaim(this.config.queue_name, record);
+      } catch (err) {
+        logger.warn(
+          { receipt_handle, message_id: internalMessage.message_id, err },
+          'Durable lease tryClaim failed (non-fatal)',
+        );
+      }
+
       messages.push({
         ...internalMessage,
         body: bodyToReturn,
@@ -459,12 +537,36 @@ export class QueueInstance {
 
     const entry = this.receiptHandles.get(receipt_handle);
     if (!entry) {
-      throw new Error('Invalid receipt handle');
+      // Phase 2 cross-process path: maybe this handle was claimed on
+      // another replica. Check the durable LeaseStore before giving up.
+      const durable = await this.leaseStore.get(this.config.queue_name, receipt_handle);
+      if (!durable) {
+        throw new Error('Invalid receipt handle');
+      }
+      if (durable.claimedUntilMs <= Date.now()) {
+        await this.leaseStore.release(this.config.queue_name, receipt_handle, durable.claimedBy);
+        throw new Error('Receipt handle expired');
+      }
+      // The lease exists durably but not in this process's memory. We
+      // can durably release it — the next consumer will see the body as
+      // already-pending (durable bodies survived; the in-memory inflight
+      // entry was lost across the restart). The actual envelope delete
+      // path is best-effort via the DurableBackedBatchedQueue contract.
+      await this.leaseStore.release(this.config.queue_name, receipt_handle, durable.claimedBy);
+      logger.debug(
+        { receipt_handle, message_id: durable.messageId, queue: this.config.queue_name },
+        'Durable-only lease released (cross-process delete)',
+      );
+      return { success: true };
     }
 
     // Check if handle has expired
     if (Date.now() > entry.expiresAtMs) {
       this.receiptHandles.delete(receipt_handle);
+      // Best-effort durable cleanup.
+      await this.leaseStore
+        .release(this.config.queue_name, receipt_handle, entry.lease.workerId)
+        .catch(() => undefined);
       throw new Error('Receipt handle expired');
     }
 
@@ -479,6 +581,17 @@ export class QueueInstance {
     // Complete the lease (removes from queue)
     await this.batchedQueue.completeBatch([lease]);
     this.receiptHandles.delete(receipt_handle);
+
+    // Phase 2: release durable lease. Non-fatal on failure — TTL is the
+    // safety net.
+    try {
+      await this.leaseStore.release(this.config.queue_name, receipt_handle, lease.workerId);
+    } catch (err) {
+      logger.warn(
+        { receipt_handle, err },
+        'Durable lease release failed (delete path); TTL will reap',
+      );
+    }
 
     logger.debug(
       { message_id: internalMessage.message_id, queue: this.config.queue_name },
@@ -515,6 +628,12 @@ export class QueueInstance {
     await this.batchedQueue.nackBatch([lease], { retry: true });
     this.receiptHandles.delete(receipt_handle);
 
+    // Release the old durable lease (we are about to issue a new one
+    // with a fresh receipt_handle).
+    await this.leaseStore
+      .release(this.config.queue_name, receipt_handle, lease.workerId)
+      .catch(() => undefined);
+
     // Re-lease with new visibility timeout
     const newLeases = await this.batchedQueue.leaseBatch('worker', {
       maxMessages: 1,
@@ -527,6 +646,24 @@ export class QueueInstance {
       newReceiptHandle = uuidv4();
       const expiresAtMs = Date.now() + visibility_timeout * 1000;
       this.receiptHandles.set(newReceiptHandle, { lease: newLeases[0], expiresAtMs });
+
+      // Phase 2: persist the new durable lease.
+      const record: LeaseRecord = {
+        receiptHandle: newReceiptHandle,
+        messageId: newLeases[0].envelope.body.message_id,
+        claimedBy: newLeases[0].workerId,
+        claimedUntilMs: expiresAtMs,
+        leasedAtMs: Date.now(),
+        attemptCount: newLeases[0].attemptCount,
+      };
+      try {
+        await this.leaseStore.tryClaim(this.config.queue_name, record);
+      } catch (err) {
+        logger.warn(
+          { receipt_handle: newReceiptHandle, err },
+          'Durable lease tryClaim failed on visibility-change re-lease',
+        );
+      }
     }
 
     logger.debug(
@@ -586,6 +723,16 @@ export class QueueInstance {
 
     this.receiptHandles.clear();
     this.lastPurgeTimestamp = now;
+
+    // Phase 2: also clear durable leases for this queue.
+    try {
+      await this.leaseStore.clearQueue(this.config.queue_name);
+    } catch (err) {
+      logger.warn(
+        { queue: this.config.queue_name, err },
+        'Durable lease purge clearQueue failed (non-fatal)',
+      );
+    }
 
     logger.info({ queue: this.config.queue_name }, 'Queue purged');
 

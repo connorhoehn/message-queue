@@ -35,6 +35,8 @@ import {
 import type { MessageStore } from '../storage/MessageStore.js';
 import { InMemoryMessageStore } from '../storage/InMemoryMessageStore.js';
 import { DurableBackedBatchedQueue } from '../storage/DurableBackedBatchedQueue.js';
+import type { LeaseStore } from '../storage/LeaseStore.js';
+import { InMemoryLeaseStore } from '../storage/InMemoryLeaseStore.js';
 
 export interface QueueServiceOptions {
   /**
@@ -43,16 +45,24 @@ export interface QueueServiceOptions {
    * behavior remain byte-identical.
    */
   messageStore?: MessageStore;
+  /**
+   * Pluggable durable lease store (MQ-Phase 2). Defaults to
+   * InMemoryLeaseStore (process-local; semantics identical to
+   * pre-Phase-2 behavior).
+   */
+  leaseStore?: LeaseStore;
 }
 
 export class QueueService {
   private queues: Map<string, QueueInstance> = new Map();
   private cluster: Cluster | null = null;
   private readonly messageStore: MessageStore;
+  private readonly leaseStore: LeaseStore;
   private readonly useDurableStore: boolean;
 
   constructor(opts: QueueServiceOptions = {}) {
     this.messageStore = opts.messageStore ?? new InMemoryMessageStore();
+    this.leaseStore = opts.leaseStore ?? new InMemoryLeaseStore();
     // The InMemoryMessageStore is a no-op so we can skip the durable
     // wrapper entirely when it's selected — keeps the hot path
     // byte-identical for backwards-compat.
@@ -141,6 +151,12 @@ export class QueueService {
           logger.warn({ queue_name, err }, 'Durable deleteQueue failed (peer path); TTL will reap');
         }
       }
+      // Phase 2: also clear durable leases.
+      try {
+        await this.leaseStore.clearQueue(queue_name);
+      } catch (err) {
+        logger.warn({ queue_name, err }, 'Durable lease clearQueue failed (peer path); TTL will reap');
+      }
       logger.info({ queue_name }, 'Queue deleted');
       return { success: true };
     });
@@ -206,7 +222,7 @@ export class QueueService {
           queueName: queue_name,
         })
       : new InMemoryBatchedQueue<InternalMessage>();
-    const queueInstance = new QueueInstance(config, batchedQueue);
+    const queueInstance = new QueueInstance(config, batchedQueue, this.leaseStore);
 
     if (config.redrive_policy) {
       const dlqArn = config.redrive_policy.dead_letter_target_arn;
@@ -255,7 +271,7 @@ export class QueueService {
         store: this.messageStore,
         queueName: queue_name,
       });
-      const queueInstance = new QueueInstance(config, batchedQueue);
+      const queueInstance = new QueueInstance(config, batchedQueue, this.leaseStore);
       if (config.redrive_policy) {
         const dlqArn = config.redrive_policy.dead_letter_target_arn;
         const dlqQueueName = dlqArn.split(':').pop()!;
@@ -378,6 +394,13 @@ export class QueueService {
           } catch (err) {
             logger.warn({ queue_name, err }, 'Durable deleteQueue failed; TTL will reap');
           }
+        }
+
+        // Phase 2: also clear durable leases for this queue.
+        try {
+          await this.leaseStore.clearQueue(queue_name);
+        } catch (err) {
+          logger.warn({ queue_name, err }, 'Durable lease clearQueue failed; TTL will reap');
         }
 
         logger.info({ queue_name }, 'Queue deleted');
