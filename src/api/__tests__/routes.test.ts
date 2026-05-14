@@ -6,10 +6,11 @@ import type { Request, Response, NextFunction } from 'express';
 
 // Simple mock function creator
 const createMock = () => {
-  const fn: any = (...args: any[]) => fn._mockReturnValue;
+  const fn: any = (...args: any[]) => typeof fn._mockFactory === "function" ? fn._mockFactory() : fn._mockReturnValue;
   fn._mockReturnValue = undefined;
   fn.mockResolvedValue = (val: any) => { fn._mockReturnValue = Promise.resolve(val); return fn; };
-  fn.mockRejectedValue = (val: any) => { fn._mockReturnValue = Promise.reject(val); return fn; };
+  fn._mockFactory = undefined;
+  fn.mockRejectedValue = (val: any) => { fn._mockFactory = () => Promise.reject(val); fn._mockReturnValue = undefined; return fn; };
   fn.mockReturnValue = (val: any) => { fn._mockReturnValue = val; return fn; };
   fn.mock = { calls: [] };
   const original = fn;
