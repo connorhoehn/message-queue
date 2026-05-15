@@ -16,6 +16,7 @@ import { metricsCollector } from './metrics.js';
 import {
   applySchemaValidation,
   SchemaValidationError,
+  validateReceivedMessage,
   type SchemaValidationDeps,
 } from './schemaValidation.js';
 
@@ -326,6 +327,54 @@ export function createQueueRoutes(
           : undefined,
         consumer_group_id: consumerGroupId,
       });
+
+      // Phase 21-d — opt-in receive-side schema validation. Caller
+      // sets `?validateOnReceive=true`; when schemaDeps is wired,
+      // each message body is validated against its declared schema
+      // and a positionally-aligned report is attached to the
+      // response. v1 is non-destructive — the route never drops or
+      // reroutes; the consumer decides what to do with `invalid` /
+      // `skipped` entries.
+      const validateOnReceive = req.query.validateOnReceive === 'true';
+      if (validateOnReceive && schemaDeps && response.messages.length > 0) {
+        const reports = await Promise.all(
+          response.messages.map(async (m) => {
+            const result = await validateReceivedMessage(
+              { catalogClient: schemaDeps.catalogClient, validator: schemaDeps.validator },
+              m.body,
+            );
+            // Flatten the discriminated union into a single report shape
+            // that's friendly to JSON wire transport.
+            if (result.status === 'valid') {
+              return {
+                message_id: m.message_id,
+                status: 'valid' as const,
+                eventName: result.eventName,
+                schemaVersion: result.schemaVersion,
+                mode: result.mode,
+              };
+            }
+            if (result.status === 'invalid') {
+              return {
+                message_id: m.message_id,
+                status: 'invalid' as const,
+                eventName: result.eventName,
+                schemaVersion: result.schemaVersion,
+                mode: result.mode,
+                errors: result.errors,
+              };
+            }
+            return {
+              message_id: m.message_id,
+              status: 'skipped' as const,
+              skipReason: result.reason,
+            };
+          }),
+        );
+        res.json({ ...response, schema_validation: reports });
+        return;
+      }
+
       res.json(response);
     } catch (err) {
       next(err);
@@ -434,6 +483,54 @@ export function createQueueRoutes(
         limit,
       );
       res.json({ records });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Consumer group: create (explicit lifecycle)
+  // wave22-c: creates a group without requiring an initial member join.
+  // Body: { group_id: string, strategy?: 'range' | 'round-robin', queue_name?: string }
+  // Returns: { group_id, status: 'created' } or 409 if already exists.
+  router.post('/consumer-groups', async (req, res, next) => {
+    try {
+      const groupId = req.body.group_id;
+      if (typeof groupId !== 'string' || groupId.length === 0) {
+        res.status(400).json({ error: 'group_id is required' });
+        return;
+      }
+      const strategy = req.body.strategy ?? 'range';
+      const queueName =
+        typeof req.body.queue_name === 'string' && req.body.queue_name.length > 0
+          ? (req.body.queue_name as string)
+          : undefined;
+      const created = await queueService.createConsumerGroup(groupId, strategy, queueName);
+      if (!created) {
+        res.status(409).json({ error: 'consumer_group_already_exists', group_id: groupId });
+        return;
+      }
+      res.status(201).json({ group_id: groupId, status: 'created' });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Consumer group: delete (explicit lifecycle)
+  // wave22-c: force-removes a group regardless of current membership.
+  // Optional body: { queue_name?: string }
+  // Returns: { success: true } or 404 if not found.
+  router.delete('/consumer-groups/:groupId', async (req, res, next) => {
+    try {
+      const queueName =
+        typeof req.body?.queue_name === 'string' && req.body.queue_name.length > 0
+          ? (req.body.queue_name as string)
+          : undefined;
+      const removed = await queueService.deleteConsumerGroup(req.params.groupId, queueName);
+      if (!removed) {
+        res.status(404).json({ error: 'consumer_group_not_found', group_id: req.params.groupId });
+        return;
+      }
+      res.json({ success: true });
     } catch (err) {
       next(err);
     }

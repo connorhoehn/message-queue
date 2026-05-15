@@ -99,6 +99,26 @@ export interface ReceiveMessageRequest {
 
 export interface ReceiveMessageResponse {
   messages: Message[];
+  /**
+   * Phase 21-d — populated when the receive route was called with
+   * `?validateOnReceive=true`. One entry per returned message,
+   * positionally aligned with `messages[]`. Each entry carries the
+   * per-message validation report from `validateReceivedMessage`.
+   *
+   * Consumers inspect `status` ('valid' / 'invalid' / 'skipped') and
+   * `mode` ('off' / 'warn' / 'strict') to decide what to do with the
+   * message — the receive route itself is non-destructive in v1
+   * (never drops or reroutes).
+   */
+  schema_validation?: Array<{
+    message_id: string;
+    status: 'valid' | 'invalid' | 'skipped';
+    eventName?: string;
+    schemaVersion?: number;
+    mode?: 'off' | 'warn' | 'strict';
+    errors?: Array<{ path: string; message: string }>;
+    skipReason?: 'no-event-name' | 'invalid-json' | 'catalog-miss' | 'mode-off';
+  }>;
 }
 
 export interface DeleteMessageRequest {
