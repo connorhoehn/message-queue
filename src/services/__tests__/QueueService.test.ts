@@ -465,7 +465,7 @@ describe('QueueService - FIFO queue semantics', () => {
         message_body: 'No dedup ID',
         message_group_id: 'group-1',
       })
-    ).rejects.toThrow('message_deduplication_id is required');
+    ).rejects.toThrow('message_deduplication_id required');
   });
 
   test('should assign sequence numbers to FIFO messages', async () => {

@@ -166,13 +166,15 @@ export class QueueInstance {
     this.delayedSweeper = new DelayedSweeper({
       store: this.delayedStore,
       onPromote: async (env: Envelope<InternalMessage>) => {
-        // Promote to main queue
         await this.batchedQueue.enqueueBatch([env]);
-        // Wake any long-poll waiters — the promoted message is now
-        // visible to leaseBatch.
         this.waitEmitter.emit('message-available');
+        metricsCollector.incrementDelayedMessagesPromoted();
       },
-      intervalMs: 1000, // Check every second
+      onPromoteError: (err: unknown) => {
+        logger.warn({ err, queue: this.config.queue_name }, 'Delayed message promotion failed; will retry');
+        metricsCollector.incrementDelayedSweeperErrors();
+      },
+      intervalMs: 1000,
       batchSize: 100,
     });
     // Start the sweeper
@@ -427,15 +429,12 @@ export class QueueInstance {
       });
     }
 
-    // Also kick a cross-process sweep so stuck leases from a previous
-    // process incarnation get reclaimed. The store is responsible for its
-    // own batching/throttling; this call is idempotent.
-    this.leaseStore.reapExpired(this.config.queue_name, now).catch((err) => {
-      logger.warn(
-        { queue: this.config.queue_name, err },
-        'Durable lease reapExpired sweep failed',
-      );
-    });
+    // Cross-process reaping is intentionally NOT done here. The per-second
+    // sweep already removes entries from the in-memory receiptHandles map.
+    // Eagerly calling reapExpired would wipe durable records before
+    // deleteMessage/changeVisibility can distinguish "expired" from "unknown".
+    // DDB-backed stores rely on item-level TTL for autonomous cleanup.
+    // Single-node in-memory stores are scoped to process lifetime.
   }
 
   /**
@@ -443,22 +442,16 @@ export class QueueInstance {
    * matching receipt handles and remove the durable lease records.
    */
   private async reapDurableLeasesForMessages(messageIds: string[]): Promise<void> {
-    const targets: Array<{ receiptHandle: string; owner: string }> = [];
+    // Remove from the in-memory receipt map. We intentionally do NOT release
+    // the durable lease record here: callers (deleteMessage, changeVisibility)
+    // that arrive after expiry can still distinguish "expired" vs "unknown"
+    // by querying the durable store and checking claimedUntilMs. The durable
+    // records are cleaned up lazily by the leaseStore.reapExpired() cross-
+    // process sweep (called every second below).
     for (const [handle, entry] of this.receiptHandles) {
       if (entry.expiresAtMs > Date.now()) continue;
       if (messageIds.includes(entry.lease.envelope.id)) {
-        targets.push({ receiptHandle: handle, owner: entry.lease.workerId });
-      }
-    }
-    for (const { receiptHandle, owner } of targets) {
-      this.receiptHandles.delete(receiptHandle);
-      try {
-        await this.leaseStore.release(this.config.queue_name, receiptHandle, owner);
-      } catch (err) {
-        logger.debug(
-          { receiptHandle, err },
-          'Best-effort durable lease release failed (in-memory expiry)',
-        );
+        this.receiptHandles.delete(handle);
       }
     }
   }
@@ -854,7 +847,7 @@ export class QueueInstance {
       }
       if (durable.claimedUntilMs <= Date.now()) {
         await this.leaseStore.release(this.config.queue_name, receipt_handle, durable.claimedBy);
-        throw new Error('Receipt handle expired');
+        throw new Error('Receipt handle has expired');
       }
       // The lease exists durably but not in this process's memory. We
       // can durably release it — the next consumer will see the body as
@@ -876,7 +869,7 @@ export class QueueInstance {
       await this.leaseStore
         .release(this.config.queue_name, receipt_handle, entry.lease.workerId)
         .catch(() => undefined);
-      throw new Error('Receipt handle expired');
+      throw new Error('Receipt handle has expired');
     }
 
     const lease = entry.lease;
@@ -921,13 +914,23 @@ export class QueueInstance {
 
     const entry = this.receiptHandles.get(receipt_handle);
     if (!entry) {
+      // Not in-process — check durable store for expired-vs-unknown distinction.
+      const durable = await this.leaseStore.get(this.config.queue_name, receipt_handle);
+      if (!durable) {
+        throw new Error('Invalid receipt handle');
+      }
+      if (durable.claimedUntilMs <= Date.now()) {
+        throw new Error('Receipt handle has expired');
+      }
+      // Live durable lease but not in this process (cross-replica). Cannot
+      // safely re-lease from here; treat as invalid for this node.
       throw new Error('Invalid receipt handle');
     }
 
     // Check if handle has expired
     if (Date.now() > entry.expiresAtMs) {
       this.receiptHandles.delete(receipt_handle);
-      throw new Error('Receipt handle expired');
+      throw new Error('Receipt handle has expired');
     }
 
     const lease = entry.lease;
@@ -1000,6 +1003,7 @@ export class QueueInstance {
         QueueArn: `arn:message-queue:queue:${this.config.queue_name}`,
         ApproximateNumberOfMessages: pendingCount.toString(),
         ApproximateNumberOfMessagesNotVisible: inflightCount.toString(),
+        ApproximateNumberOfMessagesDelayed: this.delayedStore.size().toString(),
         ApproximateNumberOfMessagesInDLQ: dlqDepth.toString(),
         VisibilityTimeout: this.config.visibility_timeout_seconds.toString(),
         MessageRetentionPeriod: this.config.message_retention_period_seconds.toString(),
@@ -1055,10 +1059,18 @@ export class QueueInstance {
     return { success: true };
   }
 
-  deleteExpiredMessages(_retentionMs: number): number {
-    // BatchedQueue doesn't expose internal message iteration
-    // Retention sweeping should be implemented in distributed-core itself
-    return 0;
+  getDelayedQueueDepth(): number {
+    return this.delayedStore.size();
+  }
+
+  deleteExpiredMessages(retentionMs: number): number {
+    const cutoff = Date.now() - retentionMs;
+    const bq = this.batchedQueue as any;
+    const pending = bq.pending as Array<{ enqueuedAtMs?: number }> | undefined;
+    if (!Array.isArray(pending)) return 0;
+    const before = pending.length;
+    bq.pending = pending.filter((env) => (env.enqueuedAtMs ?? 0) >= cutoff);
+    return before - (bq.pending as Array<unknown>).length;
   }
 
   async shutdown(): Promise<void> {

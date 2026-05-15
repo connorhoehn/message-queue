@@ -40,7 +40,7 @@ describe('Receipt Handle Expiry', () => {
         queue_name: 'receipt-test',
         receipt_handle: receiptHandle,
       })
-    ).rejects.toThrow('Receipt handle expired');
+    ).rejects.toThrow('Receipt handle has expired');
   });
 
   it('should reject changeMessageVisibility with expired receipt handle', async () => {
@@ -66,7 +66,7 @@ describe('Receipt Handle Expiry', () => {
         receipt_handle: receiptHandle,
         visibility_timeout: 10,
       })
-    ).rejects.toThrow('Receipt handle expired');
+    ).rejects.toThrow('Receipt handle has expired');
   });
 
   it('should clean up expired receipt handles during recovery', async () => {
@@ -158,6 +158,6 @@ describe('Receipt Handle Expiry', () => {
         queue_name: 'receipt-test',
         receipt_handle: receiptHandle,
       })
-    ).rejects.toThrow('Receipt handle expired');
+    ).rejects.toThrow('Receipt handle has expired');
   });
 });

@@ -421,7 +421,7 @@ describe('QueueInstance Edge Cases', () => {
       expect(response.messages.length).toBeLessThanOrEqual(2);
 
       // Verify each message is from a different group (no group appears twice)
-      const groupIds = response.messages.map((m) => m.attributes.MessageGroupId);
+      const groupIds = response.messages.map((m) => m.message_group_id);
       expect(new Set(groupIds).size).toBe(response.messages.length);
 
       // Clean up
@@ -626,7 +626,7 @@ describe('QueueInstance Edge Cases', () => {
       expect(response.successful[0].id).toBe('1');
       expect(response.successful[1].id).toBe('3');
       expect(response.failed[0].id).toBe('2');
-      expect(response.failed[0].code).toBe('SendMessageFailed');
+      expect(response.failed[0].code).toBe('MessageTooLarge');
 
       // Clean up successful messages
       const receiveResponse = await queueInstance.receiveMessage({

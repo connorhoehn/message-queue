@@ -11,6 +11,8 @@ export interface Metrics {
   consumerGroupRebalances: number;
   messagesCompressed: number;
   compressionRatio: number;
+  delayedMessagesPromoted: number;
+  delayedSweeperErrors: number;
   apiRequests: Map<string, number>;
   apiErrors: Map<string, number>;
 }
@@ -27,6 +29,8 @@ export class MetricsCollector {
     consumerGroupRebalances: 0,
     messagesCompressed: 0,
     compressionRatio: 0,
+    delayedMessagesPromoted: 0,
+    delayedSweeperErrors: 0,
     apiRequests: new Map(),
     apiErrors: new Map(),
   };
@@ -73,6 +77,14 @@ export class MetricsCollector {
     if (name === 'mq_compression_ratio') {
       this.metrics.compressionRatio = value;
     }
+  }
+
+  incrementDelayedMessagesPromoted(count = 1): void {
+    this.metrics.delayedMessagesPromoted += count;
+  }
+
+  incrementDelayedSweeperErrors(count = 1): void {
+    this.metrics.delayedSweeperErrors += count;
   }
 
   incrementApiRequest(endpoint: string): void {

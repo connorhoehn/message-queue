@@ -53,7 +53,7 @@ describe('QueueInstance edge cases', () => {
           queue_name: 'edge-case-queue',
           receipt_handle: receiptHandle,
         })
-      ).rejects.toThrow('Receipt handle expired');
+      ).rejects.toThrow('Receipt handle has expired');
     });
 
     it('should throw error when changing visibility with expired receipt handle', async () => {
@@ -82,7 +82,7 @@ describe('QueueInstance edge cases', () => {
           receipt_handle: receiptHandle,
           visibility_timeout: 60,
         })
-      ).rejects.toThrow('Receipt handle expired');
+      ).rejects.toThrow('Receipt handle has expired');
     });
 
     it('should throw error for invalid receipt handle in deleteMessage', async () => {
