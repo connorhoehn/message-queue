@@ -154,3 +154,87 @@ async function ensureSubQueue(queueService: QueueService, name: string): Promise
     logger.warn({ queue: name, err: (err as Error).message }, 'Failed to ensure schema-invalid sub-queue');
   }
 }
+
+// ── Phase 21-c — receive-side validation ──────────────────────────────
+//
+// Closes the audit's "validation runs on publish but not on consume"
+// gap. Consumers draining a queue can call validateReceivedMessage()
+// per message body to detect schemas that drifted between publish and
+// consume (e.g. publisher pinned an old version, schema since updated
+// in catalog).
+//
+// Conventions:
+//   - Message body must be a JSON-encoded `EventEnvelope` (the shape
+//     event-catalog's DurableTransport produces). `eventName` is read
+//     from the envelope's top-level field; `payload` is the validated
+//     value. Bodies that don't deserialize as JSON or lack eventName
+//     return `{ status: 'skipped', reason: '...' }` — non-catalog
+//     messages pass through cleanly.
+//   - Validation mode is whatever the catalog returns for this event.
+//     Strict-vs-warn semantics are the *consumer's* call to enforce.
+//     This helper just reports.
+
+export type ReceiveValidationResult =
+  | { status: 'valid'; eventName: string; schemaVersion: number; mode: 'off' | 'warn' | 'strict' }
+  | { status: 'invalid'; eventName: string; schemaVersion: number; mode: 'warn' | 'strict'; errors: Array<{ path: string; message: string }> }
+  | { status: 'skipped'; reason: 'no-event-name' | 'invalid-json' | 'catalog-miss' | 'mode-off' };
+
+export interface ReceiveValidationDeps {
+  catalogClient: SchemaCatalogClient;
+  validator: SchemaValidator;
+}
+
+/**
+ * Validate a single received message body against its declared schema.
+ * Returns a status report; the consumer decides whether to ack, re-
+ * queue, or DLQ based on the result + the reported mode.
+ */
+export async function validateReceivedMessage(
+  deps: ReceiveValidationDeps,
+  messageBody: string,
+): Promise<ReceiveValidationResult> {
+  let parsed: { eventName?: unknown; payload?: unknown } | null = null;
+  try {
+    parsed = JSON.parse(messageBody) as { eventName?: unknown; payload?: unknown };
+  } catch {
+    return { status: 'skipped', reason: 'invalid-json' };
+  }
+
+  const eventName = typeof parsed?.eventName === 'string' ? parsed.eventName : undefined;
+  if (!eventName) {
+    return { status: 'skipped', reason: 'no-event-name' };
+  }
+
+  const descriptor = await deps.catalogClient.getSchema(eventName);
+  if (!descriptor) {
+    return { status: 'skipped', reason: 'catalog-miss' };
+  }
+
+  if (descriptor.validationMode === 'off') {
+    return { status: 'skipped', reason: 'mode-off' };
+  }
+
+  const result = deps.validator.validateEvent(
+    descriptor.name,
+    descriptor.version,
+    descriptor.schema,
+    parsed.payload,
+  );
+
+  if (result.valid) {
+    return {
+      status: 'valid',
+      eventName,
+      schemaVersion: descriptor.version,
+      mode: descriptor.validationMode,
+    };
+  }
+
+  return {
+    status: 'invalid',
+    eventName,
+    schemaVersion: descriptor.version,
+    mode: descriptor.validationMode,
+    errors: result.errors ?? [],
+  };
+}
