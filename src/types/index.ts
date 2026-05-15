@@ -20,6 +20,8 @@ export interface QueueConfiguration {
   visibility_timeout_seconds: number;
   message_retention_period_seconds: number;
   max_message_size_bytes: number;
+  /** Maximum number of in-flight (leased) messages allowed at once. 0 / undefined = unlimited. */
+  max_inflight_messages?: number;
   receive_wait_time_seconds: number;
   delay_seconds: number;
   redrive_policy?: RedrivePolicy;
@@ -27,6 +29,8 @@ export interface QueueConfiguration {
   content_based_deduplication: boolean;
   deduplication_scope?: 'queue' | 'messageGroup';
   fifo_throughput_limit?: 'perQueue' | 'perMessageGroupId';
+  /** JSON Schema object used to validate message bodies server-side. */
+  message_schema?: Record<string, unknown>;
 }
 
 export interface RedrivePolicy {

@@ -47,6 +47,7 @@ import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
 import { InMemoryLeaseStore } from '../storage/InMemoryLeaseStore.js';
 import type { LeaseRecord, LeaseStore } from '../storage/LeaseStore.js';
+import type { SchemaValidator } from './SchemaValidator.js';
 
 /**
  * Max long-poll wait time. Matches AWS SQS' 20s ceiling so consumers can
@@ -113,6 +114,7 @@ export class QueueInstance {
   private leaseExpirySweepInterval?: NodeJS.Timeout;
   private isShuttingDown = false;
   private readonly leaseStore: LeaseStore;
+  private readonly schemaValidator?: SchemaValidator;
 
   // Phase 4 (wave9-e): per-group shadow queues for fan-out semantics.
   // Keyed by consumerGroupId. Created lazily on first receive call with a
@@ -146,11 +148,16 @@ export class QueueInstance {
   constructor(
     config: QueueConfiguration,
     batchedQueue: BatchedQueue<InternalMessage>,
+    schemaValidator?: SchemaValidator | null,
     leaseStore?: LeaseStore,
   ) {
     this.config = config;
     this.batchedQueue = batchedQueue;
     this.leaseStore = leaseStore ?? new InMemoryLeaseStore();
+    this.schemaValidator = schemaValidator ?? undefined;
+    if (schemaValidator && config.message_schema) {
+      schemaValidator.setSchema(config.queue_name, config.message_schema);
+    }
     this.dedupStore = new InMemoryDedupStore();
     this.delayedStore = new InMemoryDelayedStore();
     // Long-poll listeners are pooled per QueueInstance; the default
@@ -206,6 +213,14 @@ export class QueueInstance {
       throw new Error('Message body exceeds max size');
     }
 
+    // Schema validation (if wired)
+    if (this.schemaValidator && this.config.message_schema) {
+      const result = this.schemaValidator.validate(this.config.queue_name, message_body);
+      if (!result.valid) {
+        throw new Error(`SchemaValidationError: ${result.errors?.join(', ') ?? 'invalid'}`);
+      }
+    }
+
     // Validate FIFO requirements
     if (this.config.fifo_queue && !message_group_id) {
       throw new Error('message_group_id is required for FIFO queues');
@@ -220,7 +235,7 @@ export class QueueInstance {
       if (!dedup_id && this.config.content_based_deduplication) {
         dedup_id = crypto.createHash('md5').update(message_body).digest('hex');
       } else if (!dedup_id) {
-        throw new Error('message_deduplication_id is required when content_based_deduplication is false');
+        throw new Error('message_deduplication_id required when content_based_deduplication is false');
       }
 
       // Check deduplication store (5-minute window)
@@ -352,11 +367,22 @@ export class QueueInstance {
           sequence_number: response.sequence_number,
         });
       } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unknown error';
+        let code = 'SendMessageFailed';
+        if (message === 'Message body exceeds max size') {
+          code = 'MessageTooLarge';
+        } else if (message === 'DuplicateMessage') {
+          code = 'DuplicateMessage';
+        } else if (message.startsWith('SchemaValidationError')) {
+          code = 'SchemaValidationError';
+        } else if (message.includes('message_group_id') || message.includes('message_deduplication_id')) {
+          code = 'InvalidParameterValue';
+        }
         failed.push({
           id: entry.id,
           sender_fault: true,
-          code: 'SendMessageFailed',
-          message: err instanceof Error ? err.message : 'Unknown error',
+          code,
+          message,
         });
       }
     }

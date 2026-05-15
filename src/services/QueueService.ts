@@ -288,7 +288,7 @@ export class QueueService {
           queueName: queue_name,
         })
       : new InMemoryBatchedQueue<InternalMessage>();
-    const queueInstance = new QueueInstance(config, batchedQueue, this.leaseStore);
+    const queueInstance = new QueueInstance(config, batchedQueue, null, this.leaseStore);
 
     if (config.redrive_policy) {
       const dlqArn = config.redrive_policy.dead_letter_target_arn;
@@ -354,7 +354,7 @@ export class QueueService {
         store: this.messageStore,
         queueName: queue_name,
       });
-      const queueInstance = new QueueInstance(config, batchedQueue, this.leaseStore);
+      const queueInstance = new QueueInstance(config, batchedQueue, null, this.leaseStore);
       if (config.redrive_policy) {
         const dlqArn = config.redrive_policy.dead_letter_target_arn;
         const dlqQueueName = dlqArn.split(':').pop()!;
