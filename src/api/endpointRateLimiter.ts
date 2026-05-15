@@ -21,17 +21,17 @@ export class EndpointRateLimiter {
     // Initialize endpoint-level quotas
     if (config.sendRateLimit) {
       this.quotaManager.setQuota('endpoint:send', {
-        produceRatePerSecond: config.sendRateLimit,
+        produceMsgsPerSec: config.sendRateLimit,
       });
     }
     if (config.receiveRateLimit) {
       this.quotaManager.setQuota('endpoint:receive', {
-        consumeRatePerSecond: config.receiveRateLimit,
+        consumeMsgsPerSec: config.receiveRateLimit,
       });
     }
     if (config.adminRateLimit) {
       this.quotaManager.setQuota('endpoint:admin', {
-        consumeRatePerSecond: config.adminRateLimit,
+        consumeMsgsPerSec: config.adminRateLimit,
       });
     }
   }

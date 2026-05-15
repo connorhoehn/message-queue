@@ -202,18 +202,12 @@ describe('EndpointRateLimiter — limitSend()', () => {
   });
 
   it('allows multiple requests up to burst capacity', async () => {
-    // Real InMemoryQuotaManager but configured correctly (not using produceRatePerSecond)
-    // — directly wire the quota manager to use correct field names.
+    // Constructor now sets produceMsgsPerSec correctly; use the real quota manager directly.
     const limiter = new EndpointRateLimiter({ sendRateLimit: 5 });
-    // Replace with a real quota manager wired correctly
-    const { InMemoryQuotaManager } = await import('distributed-core/messaging-queue');
-    const qm = new InMemoryQuotaManager();
-    await qm.setQuota('endpoint:send', { produceMsgsPerSec: 5, produceBurst: 5 });
-    (limiter as any).quotaManager = qm;
 
     const middleware = limiter.limitSend();
 
-    // 5 requests should pass (burst = 5)
+    // 5 requests should pass (default burst = produceMsgsPerSec = 5)
     for (let i = 0; i < 5; i++) {
       const next = makeNext();
       const res = makeMockRes();
