@@ -37,7 +37,7 @@ import {
   DelayedSweeper,
   InMemoryDeadLetterQueue,
   type DeadLetterQueue,
-} from 'distributed-core';
+} from 'distributed-core/messaging-queue';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import { gzip, gunzip } from 'zlib';
@@ -382,8 +382,10 @@ export class QueueInstance {
         lease.envelope.attemptCount = (lease.envelope.attemptCount ?? 0) + 1;
         bq.pending.push(lease.envelope);
         expiredMessageIds.push(id);
-        // Keep receipt handle entry for expiry checking in delete/changeVisibility
-        // Don't delete it here - let the operation methods check expiry and clean up
+        // Clear FIFO group lock so the next receive can pick up messages from this group
+        if (lease.envelope.groupId) {
+          this.fifoGroupLocks.delete(lease.envelope.groupId);
+        }
       }
     }
 
@@ -423,6 +425,7 @@ export class QueueInstance {
       }
     }
     for (const { receiptHandle, owner } of targets) {
+      this.receiptHandles.delete(receiptHandle);
       try {
         await this.leaseStore.release(this.config.queue_name, receiptHandle, owner);
       } catch (err) {
@@ -649,6 +652,16 @@ export class QueueInstance {
 
     // Recover expired leases (visibility timeout expiry)
     this.recoverExpiredLeases();
+
+    // Enforce max_inflight_messages: cap how many new leases we can hand out
+    const maxInflight = this.config.max_inflight_messages;
+    if (maxInflight != null && maxInflight > 0) {
+      const currentInflight = this.receiptHandles.size;
+      if (currentInflight >= maxInflight) {
+        return [];
+      }
+      maxMessages = Math.min(maxMessages, maxInflight - currentInflight);
+    }
 
     // FIFO queues: only one message per group at a time
     const processedGroups = new Set<string>();
@@ -947,19 +960,26 @@ export class QueueInstance {
   async getQueueAttributes(
     _request: GetQueueAttributesRequest
   ): Promise<GetQueueAttributesResponse> {
-    // InMemoryBatchedQueue exposes pendingCount() and inflightCount()
     const batchedQueue = this.batchedQueue as any;
     const pendingCount = batchedQueue.pendingCount?.() ?? 0;
     const inflightCount = batchedQueue.inflightCount?.() ?? 0;
+    const maxInflight = this.config.max_inflight_messages ?? 0;
+    const saturationPct = maxInflight > 0
+      ? ((inflightCount / maxInflight) * 100).toFixed(2)
+      : '0.00';
+    const dlqDepth = this.deadLetterQueue ? await this.deadLetterQueue.size() : 0;
 
     return {
       attributes: {
         QueueArn: `arn:message-queue:queue:${this.config.queue_name}`,
         ApproximateNumberOfMessages: pendingCount.toString(),
         ApproximateNumberOfMessagesNotVisible: inflightCount.toString(),
+        ApproximateNumberOfMessagesInDLQ: dlqDepth.toString(),
         VisibilityTimeout: this.config.visibility_timeout_seconds.toString(),
         MessageRetentionPeriod: this.config.message_retention_period_seconds.toString(),
         MaximumMessageSize: this.config.max_message_size_bytes.toString(),
+        MaxInflightMessages: maxInflight.toString(),
+        InflightSaturationPercent: saturationPct,
       },
     };
   }
@@ -1009,10 +1029,6 @@ export class QueueInstance {
     return { success: true };
   }
 
-  getConfig(): QueueConfiguration {
-    return this.config;
-  }
-
   deleteExpiredMessages(_retentionMs: number): number {
     // BatchedQueue doesn't expose internal message iteration
     // Retention sweeping should be implemented in distributed-core itself
@@ -1040,6 +1056,67 @@ export class QueueInstance {
 
   getDLQ(): DeadLetterQueue<InternalMessage> | undefined {
     return this.deadLetterQueue;
+  }
+
+  async getDLQDepth(): Promise<number> {
+    if (!this.deadLetterQueue) return 0;
+    return this.deadLetterQueue.size();
+  }
+
+  async inspectDLQ(maxMessages: number): Promise<Message[]> {
+    if (!this.deadLetterQueue) return [];
+    const page = await this.deadLetterQueue.list({ limit: maxMessages });
+    return page.items.map((entry) => {
+      const internal = entry.envelope.body;
+      return {
+        ...internal,
+        body: internal.body,
+        approximate_receive_count: entry.totalAttempts,
+        receipt_handle: entry.envelope.id,
+      };
+    });
+  }
+
+  async redriveMessage(messageId: string): Promise<boolean> {
+    if (!this.deadLetterQueue) return false;
+    const result = await this.deadLetterQueue.redrive([messageId]);
+    return result.redriven > 0;
+  }
+
+  async purgeDLQ(): Promise<number> {
+    if (!this.deadLetterQueue) return 0;
+    const result = await this.deadLetterQueue.purgeAll();
+    return result.purged;
+  }
+
+  /**
+   * Audit and clear orphaned FIFO group locks — locks for groups that have
+   * no in-flight messages. Normally the background sweep handles this, but
+   * operators can call this manually to unblock stuck groups.
+   */
+  auditFifoGroupLocks(): number {
+    const bq = this.batchedQueue as any;
+    const inflight: Map<string, any> | undefined = bq.inflight;
+    if (!inflight) {
+      const cleared = this.fifoGroupLocks.size;
+      this.fifoGroupLocks.clear();
+      return cleared;
+    }
+    let cleared = 0;
+    for (const [groupId] of this.fifoGroupLocks) {
+      let hasInflight = false;
+      for (const [, lease] of inflight) {
+        if (lease.envelope.groupId === groupId) {
+          hasInflight = true;
+          break;
+        }
+      }
+      if (!hasInflight) {
+        this.fifoGroupLocks.delete(groupId);
+        cleared++;
+      }
+    }
+    return cleared;
   }
 
   setDlqCallback(cb: (envelope: Envelope<InternalMessage>) => Promise<void>): void {

@@ -1,7 +1,7 @@
 // Per-client quota enforcement middleware
 
 import { Request, Response, NextFunction } from 'express';
-import { InMemoryQuotaManager, QuotaLimits } from 'distributed-core';
+import { InMemoryQuotaManager, type QuotaLimits } from 'distributed-core/messaging-queue';
 import logger from '../logger.js';
 
 export interface QuotaConfig {

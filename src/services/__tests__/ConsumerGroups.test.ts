@@ -7,7 +7,7 @@
 //
 // All tests run entirely in-process (InMemoryBatchedQueue; no DDB, no network).
 
-import { InMemoryBatchedQueue } from 'distributed-core';
+import { InMemoryBatchedQueue } from 'distributed-core/messaging-queue';
 import { QueueInstance } from '../QueueInstance.js';
 import type { QueueConfiguration } from '../../types/index.js';
 

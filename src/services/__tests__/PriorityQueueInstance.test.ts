@@ -1,6 +1,6 @@
 // Unit tests for PriorityQueueInstance
 
-import { InMemoryBatchedQueue } from 'distributed-core';
+import { InMemoryBatchedQueue } from 'distributed-core/messaging-queue';
 import { PriorityQueueInstance } from '../PriorityQueueInstance.js';
 import type { InternalMessage } from '../QueueInstance.js';
 import type { QueueConfiguration } from '../../types/index.js';

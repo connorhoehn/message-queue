@@ -64,7 +64,7 @@ import {
   QueryCommand,
   ScanCommand,
 } from '@aws-sdk/lib-dynamodb';
-import type { Envelope } from 'distributed-core';
+import type { Envelope } from 'distributed-core/messaging-queue';
 import logger from '../logger.js';
 import type { QueueConfiguration } from '../types/index.js';
 import type { MessageStore } from './MessageStore.js';

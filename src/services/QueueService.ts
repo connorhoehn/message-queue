@@ -1,6 +1,7 @@
 // QueueService — core orchestrator wrapping distributed-core primitives
 
-import { InMemoryBatchedQueue, type BatchedQueue, type Cluster } from 'distributed-core';
+import type { Cluster } from 'distributed-core';
+import { InMemoryBatchedQueue, type BatchedQueue } from 'distributed-core/messaging-queue';
 import logger from '../logger.js';
 import type {
   QueueConfiguration,

@@ -1,6 +1,6 @@
 // Benchmark: BatchedQueue operations throughput and latency
 
-import { InMemoryBatchedQueue, type Envelope } from 'distributed-core';
+import { InMemoryBatchedQueue, type Envelope } from 'distributed-core/messaging-queue';
 
 interface TestMessage {
   id: string;

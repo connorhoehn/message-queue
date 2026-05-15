@@ -4,7 +4,7 @@
  * Measures ops/sec for core queue primitives to establish performance baseline.
  */
 
-import { InMemoryBatchedQueue, Envelope } from 'distributed-core';
+import { InMemoryBatchedQueue, Envelope } from 'distributed-core/messaging-queue';
 
 interface BenchMessage {
   id: string;

@@ -1,5 +1,5 @@
 import { QueueInstance } from '../../src/services/QueueInstance.js';
-import { InMemoryBatchedQueue } from 'distributed-core';
+import { InMemoryBatchedQueue } from 'distributed-core/messaging-queue';
 import type { QueueConfiguration } from '../../src/types/index.js';
 
 describe('Stress Test: Concurrent Producers/Consumers with Visibility Timeouts', () => {

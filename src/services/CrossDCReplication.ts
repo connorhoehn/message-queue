@@ -7,8 +7,8 @@
 import {
   CrossDCReplicator,
   InMemoryCrossDCCursorStore,
-} from 'distributed-core';
-import type { CrossDCReplicatorOptions } from 'distributed-core';
+} from 'distributed-core/replication';
+import type { CrossDCReplicatorOptions } from 'distributed-core/replication';
 import logger from '../logger.js';
 import type { QueueService } from './QueueService.js';
 

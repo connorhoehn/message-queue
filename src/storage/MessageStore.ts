@@ -28,7 +28,7 @@
 // in-flight consumer will see a deleteMessage failure when it tries to
 // ack the lost lease (which is OK; the next consumer redelivers).
 
-import type { Envelope } from 'distributed-core';
+import type { Envelope } from 'distributed-core/messaging-queue';
 import type { QueueConfiguration } from '../types/index.js';
 
 /**

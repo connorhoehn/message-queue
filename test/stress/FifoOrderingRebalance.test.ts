@@ -1,7 +1,7 @@
 import { QueueInstance } from '../../src/services/QueueInstance.js';
 import { QueueService } from '../../src/services/QueueService.js';
 import { ConsumerGroupManager } from '../../src/services/ConsumerGroupManager.js';
-import { InMemoryBatchedQueue } from 'distributed-core';
+import { InMemoryBatchedQueue } from 'distributed-core/messaging-queue';
 import type { QueueConfiguration } from '../../src/types/index.js';
 
 describe('Stress Test: FIFO Ordering Under Consumer Group Rebalance', () => {

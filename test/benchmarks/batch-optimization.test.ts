@@ -4,7 +4,7 @@
 
 import { jest } from '@jest/globals';
 import { QueueInstance } from '../../src/services/QueueInstance.js';
-import { InMemoryBatchedQueue } from 'distributed-core';
+import { InMemoryBatchedQueue } from 'distributed-core/messaging-queue';
 import type { QueueConfiguration, SendMessageBatchRequest } from '../../src/types/index.js';
 import type { InternalMessage } from '../../src/services/QueueInstance.js';
 

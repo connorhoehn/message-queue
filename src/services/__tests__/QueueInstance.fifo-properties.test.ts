@@ -3,7 +3,7 @@
 import { jest } from '@jest/globals';
 import * as fc from 'fast-check';
 import { QueueInstance } from '../QueueInstance.js';
-import { InMemoryBatchedQueue } from 'distributed-core';
+import { InMemoryBatchedQueue } from 'distributed-core/messaging-queue';
 import type { QueueConfiguration } from '../../types/index.js';
 import type { InternalMessage } from '../QueueInstance.js';
 

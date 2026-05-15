@@ -1,5 +1,5 @@
 import { QueueInstance } from '../QueueInstance.js';
-import { InMemoryBatchedQueue } from 'distributed-core';
+import { InMemoryBatchedQueue } from 'distributed-core/messaging-queue';
 import type { QueueConfiguration } from '../../types/index.js';
 
 describe('Max Inflight Messages', () => {

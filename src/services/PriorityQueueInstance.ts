@@ -3,7 +3,7 @@
 import type {
   BatchedQueue,
   Envelope,
-} from 'distributed-core';
+} from 'distributed-core/messaging-queue';
 import type { SchemaValidator } from './SchemaValidator.js';
 import { QueueInstance, type InternalMessage } from './QueueInstance.js';
 import type {

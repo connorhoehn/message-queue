@@ -25,7 +25,7 @@ import {
   type Envelope,
   InMemoryBatchedQueue,
   type InMemoryBatchedQueueOptions,
-} from 'distributed-core';
+} from 'distributed-core/messaging-queue';
 import logger from '../logger.js';
 import type { MessageStore } from './MessageStore.js';
 

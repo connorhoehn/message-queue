@@ -24,7 +24,7 @@ import type { QueueConfiguration } from '../../types/index.js';
 import { DurableBackedBatchedQueue } from '../../storage/DurableBackedBatchedQueue.js';
 import type { MessageStore } from '../../storage/MessageStore.js';
 import { InMemoryMessageStore } from '../../storage/InMemoryMessageStore.js';
-import type { Envelope } from 'distributed-core';
+import type { Envelope } from 'distributed-core/messaging-queue';
 import type { QueueConfiguration as QueueConfig } from '../../types/index.js';
 
 // ---------------------------------------------------------------------------

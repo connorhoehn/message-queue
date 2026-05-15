@@ -5,7 +5,7 @@
 // "memory". Treats every operation as a no-op (queue config + bodies
 // already live in the in-memory BatchedQueue + QueueService.queues map).
 
-import type { Envelope } from 'distributed-core';
+import type { Envelope } from 'distributed-core/messaging-queue';
 import type { QueueConfiguration } from '../types/index.js';
 import type { MessageStore } from './MessageStore.js';
 

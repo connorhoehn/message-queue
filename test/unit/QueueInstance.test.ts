@@ -1,7 +1,7 @@
 // Unit tests for QueueInstance edge cases
 
 import { QueueInstance } from '../../src/services/QueueInstance.js';
-import { InMemoryBatchedQueue } from 'distributed-core';
+import { InMemoryBatchedQueue } from 'distributed-core/messaging-queue';
 import type { QueueConfiguration } from '../../src/types/index.js';
 
 describe('QueueInstance Edge Cases', () => {
