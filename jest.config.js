@@ -20,7 +20,6 @@ export default {
   moduleNameMapper: {
     '^(\\.{1,2}/.*)\\.js$': '$1',
     '^distributed-core/dist/(.*)$': '<rootDir>/node_modules/distributed-core/dist/$1',
-    '^distributed-core/messaging-queue$': '<rootDir>/node_modules/distributed-core/dist/messaging-queue.js',
   },
   extensionsToTreatAsEsm: ['.ts'],
   testPathIgnorePatterns: [
