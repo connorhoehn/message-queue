@@ -28,6 +28,7 @@ import type {
   RedriveMessageResponse,
 } from '../types/index.js';
 import { QueueInstance, type InternalMessage } from './QueueInstance.js';
+import { SchemaValidator } from './SchemaValidator.js';
 import {
   consumerGroupManager,
   type AssignmentStrategy,
@@ -97,6 +98,8 @@ export class QueueService {
   private readonly queueMetadataStore: QueueMetadataStore;
   private readonly useDurableStore: boolean;
   private readonly useDurableMetadata: boolean;
+  /** Shared schema registry: one instance shared across all QueueInstances. */
+  private readonly schemaValidator: SchemaValidator;
 
   constructor(opts: QueueServiceOptions = {}) {
     this.messageStore = opts.messageStore ?? new InMemoryMessageStore();
@@ -114,6 +117,9 @@ export class QueueService {
     this.useDurableMetadata = !(
       this.queueMetadataStore instanceof InMemoryQueueMetadataStore
     );
+    // Shared schema registry: one DC-backed SchemaValidator instance shared
+    // across all QueueInstances so queue-level schemas accumulate here.
+    this.schemaValidator = new SchemaValidator();
   }
 
   /** Phase 3: expose the DLQ store for direct list/admin endpoints. */
@@ -282,13 +288,19 @@ export class QueueService {
       ...configuration,
     };
 
+    // Register message_schema with the shared schema registry so that
+    // QueueInstance can enforce it on every sendMessage call.
+    if (config.message_schema) {
+      this.schemaValidator.setSchema(queue_name, config.message_schema);
+    }
+
     const batchedQueue: BatchedQueue<InternalMessage> = this.useDurableStore
       ? new DurableBackedBatchedQueue<InternalMessage>({
           store: this.messageStore,
           queueName: queue_name,
         })
       : new InMemoryBatchedQueue<InternalMessage>();
-    const queueInstance = new QueueInstance(config, batchedQueue, null, this.leaseStore);
+    const queueInstance = new QueueInstance(config, batchedQueue, this.schemaValidator, this.leaseStore);
 
     if (config.redrive_policy) {
       const dlqArn = config.redrive_policy.dead_letter_target_arn;
@@ -354,7 +366,10 @@ export class QueueService {
         store: this.messageStore,
         queueName: queue_name,
       });
-      const queueInstance = new QueueInstance(config, batchedQueue, null, this.leaseStore);
+      if (config.message_schema) {
+        this.schemaValidator.setSchema(queue_name, config.message_schema);
+      }
+      const queueInstance = new QueueInstance(config, batchedQueue, this.schemaValidator, this.leaseStore);
       if (config.redrive_policy) {
         const dlqArn = config.redrive_policy.dead_letter_target_arn;
         const dlqQueueName = dlqArn.split(':').pop()!;

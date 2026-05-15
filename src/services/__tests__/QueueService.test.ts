@@ -771,3 +771,68 @@ describe('QueueService - edge cases', () => {
     });
   });
 });
+
+// wave19-d2: DC-backed schema registry wired into QueueService
+describe('QueueService - schema registry (wave19-d2)', () => {
+  let queueService: QueueService;
+
+  beforeEach(() => {
+    queueService = new QueueService();
+  });
+
+  const schema = {
+    type: 'object',
+    properties: {
+      eventType: { type: 'string' },
+      payload: { type: 'object' },
+    },
+    required: ['eventType', 'payload'],
+  };
+
+  test('creates queue with message_schema and accepts valid messages', async () => {
+    await queueService.createQueue({
+      queue_name: 'schema-queue',
+      configuration: { message_schema: schema },
+    });
+
+    const validBody = JSON.stringify({ eventType: 'user.created', payload: { id: 1 } });
+    const response = await queueService.sendMessage({
+      queue_name: 'schema-queue',
+      message_body: validBody,
+    });
+
+    expect(response.message_id).toBeDefined();
+  });
+
+  test('rejects message that fails schema validation', async () => {
+    await queueService.createQueue({
+      queue_name: 'schema-strict-queue',
+      configuration: { message_schema: schema },
+    });
+
+    // Missing required 'payload' field
+    const invalidBody = JSON.stringify({ eventType: 'user.created' });
+
+    await expect(
+      queueService.sendMessage({
+        queue_name: 'schema-strict-queue',
+        message_body: invalidBody,
+      }),
+    ).rejects.toThrow(/SchemaValidationError/);
+  });
+
+  test('queues without message_schema accept any JSON body', async () => {
+    await queueService.createQueue({
+      queue_name: 'no-schema-queue',
+      configuration: {},
+    });
+
+    const anyBody = JSON.stringify({ arbitrary: true, data: [1, 2, 3] });
+    const response = await queueService.sendMessage({
+      queue_name: 'no-schema-queue',
+      message_body: anyBody,
+    });
+
+    expect(response.message_id).toBeDefined();
+  });
+});
