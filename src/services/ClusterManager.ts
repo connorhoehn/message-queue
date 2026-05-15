@@ -60,6 +60,17 @@ export class ClusterManager {
       rejectUnauthorized: true, // Verify peer certificates
     } : undefined;
 
+    // Select pubsub backend: Redis for multi-node, memory for single-node/tests.
+    // REDIS_URL is threaded through ClusterConfig.redisUrl by parseClusterConfig().
+    const pubsubConfig = this.config.redisUrl
+      ? { type: 'redis' as const, url: this.config.redisUrl }
+      : { type: 'memory' as const };
+
+    logger.info(
+      { pubsubType: pubsubConfig.type },
+      'Configuring cluster pubsub backend'
+    );
+
     this.cluster = await Cluster.create({
       nodeId: this.config.nodeId,
       topic: 'message-queue-cluster',
@@ -69,9 +80,7 @@ export class ClusterManager {
         port: this.config.clusterBasePort,
         ...(tlsOptions && { tlsOptions }),
       },
-      pubsub: {
-        type: 'memory', // Use in-memory pubsub for now (TODO: Redis for prod)
-      },
+      pubsub: pubsubConfig,
       // Wave 3: Raft removed. State of record is DDB. The `memory` registry
       // provides per-process ownership claims that the ResourceRouter +
       // HashPlacement use for stateless forwarding.

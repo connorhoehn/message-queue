@@ -35,6 +35,13 @@ export interface ClusterConfig {
   clusterTransport: 'tcp' | 'ws';
   replicationFactor: number;
   enabled: boolean;
+  /**
+   * When set, ClusterManager wires Redis-backed pubsub for cross-node
+   * application-level fan-out. Falls back to in-memory pubsub when absent
+   * (safe for single-node and test deployments).
+   * Source: REDIS_URL env var.
+   */
+  redisUrl?: string;
   tls?: {
     enabled: boolean;
     cert?: string;
@@ -69,6 +76,7 @@ function parseClusterConfig(): ClusterConfig | undefined {
     clusterTransport: (process.env.CLUSTER_TRANSPORT as 'tcp' | 'ws') || 'tcp',
     replicationFactor: parseNumber(process.env.REPLICATION_FACTOR, 3),
     enabled: true,
+    redisUrl: process.env.REDIS_URL || undefined,
     tls: tlsEnabled ? {
       enabled: true,
       cert: process.env.CLUSTER_TLS_CERT,
