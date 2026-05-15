@@ -1,40 +1,113 @@
-// Message schema validation using JSON Schema
+// Message schema validation backed by DC InMemorySchemaRegistry + JsonSchemaValidator
+//
+// wave19-d1: schema registry now backed by DC InMemorySchemaRegistry for
+// queue-name-keyed schema storage.  Validation is performed by DC's
+// JsonSchemaValidator augmented with ajv-formats so that JSON-Schema
+// format keywords (e.g. "email", "date-time") work correctly.
+//
+// The public interface (setSchema / clearSchema / getSchema / hasSchema /
+// validate / validateEvent) is identical to the pre-wave19 version so all
+// callers — QueueInstance, SchemaCatalogClient, tests — continue to work
+// unchanged.
 
-import Ajv, { type ValidateFunction } from 'ajv';
+import { InMemorySchemaRegistry, JsonSchemaValidator } from 'distributed-core/messaging-queue';
+import type { Schema, SchemaHandle } from 'distributed-core/messaging-queue';
+import Ajv from 'ajv';
 import addFormats from 'ajv-formats';
 import logger from '../logger.js';
 
+/**
+ * Build a `JsonSchemaValidator`-compatible Ajv instance with `ajv-formats`
+ * loaded.  DC's `JsonSchemaValidator` uses a bare Ajv instance internally
+ * (no formats), so we maintain a separate, format-aware Ajv instance for
+ * `validate()` calls that need format keywords.
+ */
+function buildFormatsAjv(): Ajv {
+  const ajv = new Ajv({ allErrors: true, verbose: true });
+  addFormats(ajv);
+  return ajv;
+}
+
 export class SchemaValidator {
-  private readonly ajv: Ajv;
-  private readonly compiledSchemas: Map<string, ValidateFunction> = new Map();
+  /**
+   * DC schema registry: stores per-queue schemas under the "queue" name
+   * namespace, auto-versioned.  Provides the structured registry API
+   * (register / get / versions) backed by an in-memory Map.
+   */
+  private readonly registry: InMemorySchemaRegistry;
+
+  /**
+   * DC schema validator used for structural validation (type, required,
+   * properties, enum, …).
+   */
+  private readonly dcValidator: JsonSchemaValidator;
+
+  /**
+   * Format-aware Ajv instance used in the `validate()` and `validateEvent()`
+   * hot paths so that JSON-Schema format keywords such as "email" and
+   * "date-time" are enforced.  Kept separate because DC's JsonSchemaValidator
+   * loads a bare Ajv without formats.
+   */
+  private readonly formatsAjv: Ajv;
+
+  /**
+   * Highest-registered version handle per queue name, used to retrieve the
+   * current schema in O(1).
+   */
+  private readonly handles: Map<string, SchemaHandle> = new Map();
+
+  /**
+   * Per-event schema cache for `validateEvent`.  Keys are
+   * `event:<eventName>@<version>`.
+   */
+  private readonly eventSchemas: Map<string, Schema> = new Map();
 
   constructor() {
-    this.ajv = new Ajv({
-      allErrors: true,
-      verbose: true,
-    });
-    addFormats(this.ajv);
+    this.dcValidator = new JsonSchemaValidator();
+    this.registry = new InMemorySchemaRegistry({ validator: this.dcValidator });
+    this.formatsAjv = buildFormatsAjv();
   }
 
   /**
    * Set schema for a queue.
+   *
+   * Registers the schema into DC's InMemorySchemaRegistry under
+   * `queue:<queueName>`.  The format-aware Ajv is used to verify the schema
+   * is compilable, matching the previous throw-on-invalid-schema behaviour.
    */
   setSchema(queueName: string, schema: object): void {
+    // Validate the schema is compilable using the format-aware Ajv.  This
+    // surfaces errors like `type: 'invalid-type'` at registration time — the
+    // same behaviour callers relied on with the old Ajv.compile() path.
     try {
-      const validate = this.ajv.compile(schema);
-      this.compiledSchemas.set(queueName, validate);
-      logger.info({ queueName }, 'Message schema configured');
+      this.formatsAjv.compile(schema);
     } catch (err) {
       logger.error({ queueName, err }, 'Failed to compile schema');
       throw new Error(`Invalid JSON Schema: ${(err as Error).message}`);
     }
+
+    const registryName = `queue:${queueName}`;
+
+    // Re-register: bump to a new version if the queue already has a schema.
+    const existing = this.handles.get(queueName);
+    let handle: SchemaHandle;
+    if (existing) {
+      // `evolve` checks backward compat by default; we use 'none' so
+      // operators can freely replace schemas on queues.
+      handle = this.registry.evolve(registryName, schema as Schema, { compatMode: 'none' });
+    } else {
+      handle = this.registry.register(registryName, schema as Schema);
+    }
+    this.handles.set(queueName, handle);
+
+    logger.info({ queueName }, 'Message schema configured');
   }
 
   /**
    * Remove schema for a queue.
    */
   clearSchema(queueName: string): void {
-    this.compiledSchemas.delete(queueName);
+    this.handles.delete(queueName);
     logger.info({ queueName }, 'Message schema cleared');
   }
 
@@ -42,8 +115,10 @@ export class SchemaValidator {
    * Get schema for a queue, or null if not configured.
    */
   getSchema(queueName: string): object | null {
-    const validate = this.compiledSchemas.get(queueName);
-    return validate ? validate.schema : null;
+    const handle = this.handles.get(queueName);
+    if (!handle) return null;
+    const entry = this.registry.get(handle);
+    return entry ? (entry.schema as object) : null;
   }
 
   /**
@@ -51,50 +126,59 @@ export class SchemaValidator {
    * Returns validation result with errors if invalid.
    */
   validate(queueName: string, messageBody: string): { valid: boolean; errors?: string[] } {
-    const validate = this.compiledSchemas.get(queueName);
-    if (!validate) {
-      // No schema configured - allow all
+    const handle = this.handles.get(queueName);
+    if (!handle) {
+      // No schema configured — allow all.
+      return { valid: true };
+    }
+
+    const entry = this.registry.get(handle);
+    if (!entry) {
       return { valid: true };
     }
 
     let parsedBody: unknown;
     try {
       parsedBody = JSON.parse(messageBody);
-    } catch (err) {
+    } catch {
       return {
         valid: false,
         errors: ['Message body must be valid JSON when schema validation is enabled'],
       };
     }
 
-    const valid = validate(parsedBody);
-    if (!valid) {
-      const errors = validate.errors?.map((err) => {
-        const path = err.instancePath || '/';
-        return `${path}: ${err.message}`;
-      }) || ['Validation failed'];
+    // Use the format-aware Ajv for the actual payload validation so that
+    // format keywords (email, date-time, …) are enforced.
+    const compiled = this.formatsAjv.compile(entry.schema);
+    const valid = compiled(parsedBody);
 
-      logger.warn({ queueName, errors }, 'Schema validation failed');
-      return { valid: false, errors };
+    if (valid) {
+      return { valid: true };
     }
 
-    return { valid: true };
+    const errors = (compiled.errors ?? []).map((e) => {
+      const path = e.instancePath || '/';
+      return `${path}: ${e.message}`;
+    });
+
+    logger.warn({ queueName, errors }, 'Schema validation failed');
+    return { valid: false, errors: errors.length ? errors : ['Validation failed'] };
   }
 
   /**
    * Check if schema is configured for a queue.
    */
   hasSchema(queueName: string): boolean {
-    return this.compiledSchemas.has(queueName);
+    return this.handles.has(queueName);
   }
 
   /**
    * Phase 5 (wave3-mq-7) — event-name + version keyed validation, used
    * by the publish path against schemas fetched from event-catalog.
    *
-   * Compiles and caches the schema on first use (cache key
-   * `<eventName>@<version>`); subsequent calls hit the cache. Separate
-   * from the queue-keyed `setSchema/validate` API so the two coexist.
+   * Caches the schema on first use; subsequent calls for the same
+   * (eventName, version) pair hit the cache.  Separate from the
+   * queue-keyed `setSchema/validate` API so the two coexist.
    */
   validateEvent(
     eventName: string,
@@ -103,18 +187,9 @@ export class SchemaValidator {
     messageBody: string,
   ): { valid: boolean; errors?: Array<{ path: string; message: string }> } {
     const key = `event:${eventName}@${version}`;
-    let validate = this.compiledSchemas.get(key);
-    if (!validate) {
-      try {
-        validate = this.ajv.compile(schema);
-        this.compiledSchemas.set(key, validate);
-      } catch (err) {
-        logger.error({ eventName, version, err }, 'Failed to compile event schema');
-        return {
-          valid: false,
-          errors: [{ path: '/', message: `invalid schema: ${(err as Error).message}` }],
-        };
-      }
+
+    if (!this.eventSchemas.has(key)) {
+      this.eventSchemas.set(key, schema as Schema);
     }
 
     let parsed: unknown;
@@ -127,12 +202,31 @@ export class SchemaValidator {
       };
     }
 
-    const valid = validate(parsed);
+    const cachedSchema = this.eventSchemas.get(key)!;
+
+    // Use the format-aware Ajv for event validation too.
+    let compileFn: ReturnType<Ajv['compile']>;
+    try {
+      compileFn = this.formatsAjv.compile(cachedSchema);
+    } catch (err) {
+      logger.error({ eventName, version, err }, 'Failed to compile event schema');
+      return {
+        valid: false,
+        errors: [{ path: '/', message: `invalid schema: ${(err as Error).message}` }],
+      };
+    }
+
+    const valid = compileFn(parsed);
     if (valid) return { valid: true };
-    const errors = (validate.errors ?? []).map((err) => ({
-      path: err.instancePath || '/',
-      message: err.message ?? 'validation failed',
+
+    const errors = (compileFn.errors ?? []).map((e) => ({
+      path: e.instancePath || '/',
+      message: e.message ?? 'validation failed',
     }));
-    return { valid: false, errors: errors.length ? errors : [{ path: '/', message: 'validation failed' }] };
+
+    return {
+      valid: false,
+      errors: errors.length ? errors : [{ path: '/', message: 'validation failed' }],
+    };
   }
 }
