@@ -244,3 +244,29 @@ export interface RedriveMessageResponse {
   /** MQ-Phase 3: audit row id written to the redrive log. */
   audit_id?: string;
 }
+
+// ---- Webhook types ----
+
+export type WebhookEventType =
+  | 'dlq_threshold_exceeded'
+  | 'queue_depth_exceeded'
+  | 'consumer_group_rebalanced'
+  | 'message_sent'
+  | 'message_received';
+
+export interface WebhookSubscription {
+  id: string;
+  url: string;
+  events: WebhookEventType[];
+  enabled: boolean;
+  created_at: string;
+  dlq_threshold?: number;
+  queue_depth_threshold?: number;
+}
+
+export interface WebhookPayload {
+  event: WebhookEventType;
+  queue_name: string;
+  timestamp: string;
+  data: Record<string, unknown>;
+}
