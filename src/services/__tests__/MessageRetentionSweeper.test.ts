@@ -1,6 +1,9 @@
+import { jest } from '@jest/globals';
 import { QueueInstance } from '../QueueInstance.js';
+import { RetentionSweeper } from '../RetentionSweeper.js';
 import { InMemoryBatchedQueue } from 'distributed-core/messaging-queue';
 import type { QueueConfiguration } from '../../types/index.js';
+import type { QueueService } from '../QueueService.js';
 
 describe('Message Retention Sweeper', () => {
   let queue: QueueInstance;
@@ -27,56 +30,84 @@ describe('Message Retention Sweeper', () => {
     await queue.shutdown();
   });
 
-  it.skip('should remove messages older than retention period via sweeper (slow test)', async () => {
-    // Send 3 messages
-    await queue.sendMessage({
-      queue_name: 'test-retention',
-      message_body: 'message 1',
-    });
-    await queue.sendMessage({
-      queue_name: 'test-retention',
-      message_body: 'message 2',
-    });
-    await queue.sendMessage({
-      queue_name: 'test-retention',
-      message_body: 'message 3',
-    });
+  it('should remove messages older than retention period via sweeper', async () => {
+    jest.useFakeTimers();
+    try {
+      // Pin system time so enqueuedAtMs is known
+      const t0 = Date.now();
+      jest.setSystemTime(t0);
 
-    // Verify all 3 are in queue
-    const bq = batchedQueue as any;
-    expect(bq.pending.length).toBe(3);
+      // Send 3 messages — enqueuedAtMs = t0
+      await queue.sendMessage({ queue_name: 'test-retention', message_body: 'message 1' });
+      await queue.sendMessage({ queue_name: 'test-retention', message_body: 'message 2' });
+      await queue.sendMessage({ queue_name: 'test-retention', message_body: 'message 3' });
 
-    // Wait for retention period + sweeper interval (60s + buffer)
-    // Since sweeper runs every 60s, we need to wait that long
-    await new Promise((resolve) => setTimeout(resolve, 65000));
+      // Verify all 3 are in queue
+      const bq = batchedQueue as any;
+      expect(bq.pending.length).toBe(3);
 
-    // All messages should be removed by retention sweeper
-    expect(bq.pending.length).toBe(0);
-  }, 70000); // 70s test timeout
+      // Wire a RetentionSweeper with a 60 s interval via a minimal QueueService stub
+      const queueService: QueueService = {
+        listQueues: () => ['test-retention'],
+        getQueue: (name: string) => (name === 'test-retention' ? queue : null),
+      } as unknown as QueueService;
+      const sweeper = new RetentionSweeper(queueService, 60);
 
-  it.skip('should remove only expired messages, keep fresh ones (slow test)', async () => {
-    // Send initial message
-    await queue.sendMessage({
-      queue_name: 'test-retention',
-      message_body: 'old message',
-    });
+      // Advance time past retention period (3 s) so messages are stale
+      jest.setSystemTime(t0 + 4_000);
 
-    // Wait for half the retention period
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+      // Start sweeper — fires sweep() immediately (async, fire-and-forget)
+      sweeper.start();
+      // Flush microtasks so the initial sweep() promise resolves
+      await Promise.resolve();
+      await Promise.resolve();
 
-    // Send a fresh message
-    await queue.sendMessage({
-      queue_name: 'test-retention',
-      message_body: 'fresh message',
-    });
+      // All messages should be removed by the initial sweep
+      expect(bq.pending.length).toBe(0);
 
-    // Wait for first message to expire (but not second) + sweeper interval
-    await new Promise((resolve) => setTimeout(resolve, 63000));
+      sweeper.stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
-    const bq = batchedQueue as any;
-    expect(bq.pending.length).toBe(1);
-    expect(bq.pending[0].body.body).toBe('fresh message');
-  }, 70000);
+  it('should remove only expired messages, keep fresh ones', async () => {
+    jest.useFakeTimers();
+    try {
+      const t0 = Date.now();
+      jest.setSystemTime(t0);
+
+      // Send an "old" message at t0
+      await queue.sendMessage({ queue_name: 'test-retention', message_body: 'old message' });
+
+      // Advance time past the retention period for the first message
+      jest.setSystemTime(t0 + 4_000);
+
+      // Send a "fresh" message — enqueuedAtMs = t0 + 4_000
+      await queue.sendMessage({ queue_name: 'test-retention', message_body: 'fresh message' });
+
+      const bq = batchedQueue as any;
+      expect(bq.pending.length).toBe(2);
+
+      // Wire sweeper and fire initial sweep (system time already past old msg's deadline)
+      const queueService: QueueService = {
+        listQueues: () => ['test-retention'],
+        getQueue: (name: string) => (name === 'test-retention' ? queue : null),
+      } as unknown as QueueService;
+      const sweeper = new RetentionSweeper(queueService, 60);
+      sweeper.start();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Old message removed, fresh message kept
+      expect(bq.pending.length).toBe(1);
+      expect(bq.pending[0].body.body).toBe('fresh message');
+
+      sweeper.stop();
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   it('should allow manual expiry via deleteExpiredMessages', async () => {
     await queue.sendMessage({
@@ -115,19 +146,42 @@ describe('Message Retention Sweeper', () => {
     expect(removed).toBe(0);
   });
 
-  it.skip('should stop sweeper on shutdown (slow test)', async () => {
-    await queue.sendMessage({
-      queue_name: 'test-retention',
-      message_body: 'test message',
-    });
+  it('should stop sweeper on shutdown so expired messages are not removed', async () => {
+    jest.useFakeTimers();
+    try {
+      const t0 = Date.now();
+      jest.setSystemTime(t0);
 
-    await queue.shutdown();
+      await queue.sendMessage({ queue_name: 'test-retention', message_body: 'test message' });
 
-    // Wait past retention period + sweeper interval
-    await new Promise((resolve) => setTimeout(resolve, 65000));
+      // Wire sweeper but do NOT start it yet; shut down the queue first
+      const queueService: QueueService = {
+        listQueues: () => ['test-retention'],
+        getQueue: (name: string) => (name === 'test-retention' ? queue : null),
+      } as unknown as QueueService;
+      const sweeper = new RetentionSweeper(queueService, 60);
+      sweeper.start();
+      await Promise.resolve();
+      await Promise.resolve();
 
-    // Message should NOT be removed since sweeper is stopped
-    const bq = batchedQueue as any;
-    expect(bq.pending.length).toBe(1);
-  }, 70000);
+      // Message is not yet expired at t0, so initial sweep keeps it
+      const bq = batchedQueue as any;
+      expect(bq.pending.length).toBe(1);
+
+      // Shut down the queue and stop the sweeper
+      sweeper.stop();
+      await queue.shutdown();
+
+      // Advance time past retention period — sweeper is stopped so no sweep fires
+      jest.setSystemTime(t0 + 65_000);
+      jest.advanceTimersByTime(65_000);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Message should NOT be removed since sweeper is stopped
+      expect(bq.pending.length).toBe(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });
