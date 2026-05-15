@@ -1,0 +1,625 @@
+// Unit tests for WebSocketService
+
+import http from 'http';
+import { jest } from '@jest/globals';
+import { WebSocketServer } from 'ws';
+import { WebSocketService } from '../WebSocketService.js';
+import { metricsCollector } from '../../api/metrics.js';
+import type { QueueService } from '../QueueService.js';
+import type { QueueInstance } from '../QueueInstance.js';
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+/** Minimal WebSocket stub (readyState=OPEN by default). */
+function makeWsStub(readyState = 1 /* WebSocket.OPEN */) {
+  const listeners: Record<string, ((...args: any[]) => void)[]> = {};
+  return {
+    readyState,
+    send: jest.fn<(data: string) => void>(),
+    close: jest.fn<() => void>(),
+    on(event: string, cb: (...args: any[]) => void) {
+      (listeners[event] ??= []).push(cb);
+    },
+    emit(event: string, ...args: any[]) {
+      (listeners[event] ?? []).forEach((cb) => cb(...args));
+    },
+  };
+}
+
+/** Parse the last JSON payload sent to a ws stub. */
+function lastSent(ws: ReturnType<typeof makeWsStub>) {
+  const calls = (ws.send as jest.MockedFunction<any>).mock.calls;
+  if (calls.length === 0) return undefined;
+  return JSON.parse(calls[calls.length - 1][0] as string);
+}
+
+/** Build a minimal QueueService mock. */
+function makeQueueService(queues: Record<string, Partial<QueueInstance>> = {}): QueueService {
+  return {
+    getQueue(name: string) {
+      return (queues[name] ?? undefined) as QueueInstance | undefined;
+    },
+    receiveMessage: jest.fn<QueueService['receiveMessage']>().mockResolvedValue({ messages: [] } as any),
+    deleteMessage: jest.fn<QueueService['deleteMessage']>().mockResolvedValue({} as any),
+  } as unknown as QueueService;
+}
+
+/** Build a minimal QueueInstance stub. */
+function makeQueueInstance(): Partial<QueueInstance> & { on: jest.Mock; removeListener: jest.Mock } {
+  return {
+    on: jest.fn(),
+    removeListener: jest.fn(),
+    getConfig: jest.fn().mockReturnValue({}) as any,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Patch missing WS metrics on the shared metricsCollector singleton
+// so WebSocketService doesn't throw on unknown method calls.
+// ---------------------------------------------------------------------------
+function patchMetrics() {
+  const mc = metricsCollector as any;
+  mc.setWsConnectionsActive = jest.fn();
+  mc.setWsSubscriptionsActive = jest.fn();
+  mc.incrementWsAcks = jest.fn();
+  mc.incrementWsMessagesPushed = jest.fn();
+}
+
+// ---------------------------------------------------------------------------
+// Factory: create a WebSocketService with an unlistened HTTP server.
+// Returns the service and a helper to inject mock WS connections.
+// ---------------------------------------------------------------------------
+function buildService(qs?: QueueService) {
+  const server = http.createServer();
+  const queueService = qs ?? makeQueueService();
+  const service = new WebSocketService(server, queueService);
+
+  // Grab the internal WebSocketServer to inject fake connections.
+  const wss: WebSocketServer = (service as any).wss;
+
+  function connect(ws = makeWsStub()) {
+    wss.emit('connection', ws as any, { url: '/ws' });
+    return ws;
+  }
+
+  return { service, server, queueService, wss, connect };
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+beforeEach(() => {
+  patchMetrics();
+  jest.useFakeTimers();
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
+
+// -------------------------------------------------------------------------
+// Connection lifecycle
+// -------------------------------------------------------------------------
+
+describe('connection lifecycle', () => {
+  it('sends a "connected" welcome message on new connection', () => {
+    const { connect } = buildService();
+    const ws = connect();
+
+    const payload = lastSent(ws);
+    expect(payload).toBeDefined();
+    expect(payload.type).toBe('connected');
+    expect(typeof payload.clientId).toBe('string');
+    expect(typeof payload.timestamp).toBe('string');
+  });
+
+  it('updates connection count metric on connect', () => {
+    const { connect } = buildService();
+    connect();
+    expect((metricsCollector as any).setWsConnectionsActive).toHaveBeenCalled();
+  });
+
+  it('updates connection count metric on disconnect', () => {
+    const { connect } = buildService();
+    const ws = connect();
+
+    (metricsCollector as any).setWsConnectionsActive.mockClear();
+    ws.emit('close');
+    expect((metricsCollector as any).setWsConnectionsActive).toHaveBeenCalled();
+  });
+
+  it('handles disconnect of client with no subscription gracefully', () => {
+    const { connect } = buildService();
+    const ws = connect();
+
+    // Close without subscribing — should not throw
+    expect(() => ws.emit('close')).not.toThrow();
+  });
+});
+
+// -------------------------------------------------------------------------
+// Unknown / malformed messages
+// -------------------------------------------------------------------------
+
+describe('message parsing', () => {
+  it('sends error on unknown message type', () => {
+    const { connect } = buildService();
+    const ws = connect();
+    ws.emit('message', JSON.stringify({ type: 'noop' }));
+
+    const reply = lastSent(ws);
+    expect(reply.type).toBe('error');
+    expect(reply.message).toMatch(/unknown message type/i);
+  });
+
+  it('sends error on invalid JSON', () => {
+    const { connect } = buildService();
+    const ws = connect();
+    ws.emit('message', 'not-json{{{');
+
+    const reply = lastSent(ws);
+    expect(reply.type).toBe('error');
+    expect(reply.message).toMatch(/invalid message format/i);
+  });
+
+  it('responds to ping with pong', () => {
+    const { connect } = buildService();
+    const ws = connect();
+    ws.emit('message', JSON.stringify({ type: 'ping' }));
+
+    const reply = lastSent(ws);
+    expect(reply.type).toBe('pong');
+    expect(typeof reply.timestamp).toBe('string');
+  });
+});
+
+// -------------------------------------------------------------------------
+// Subscribe
+// -------------------------------------------------------------------------
+
+describe('subscribe', () => {
+  it('sends error when queueName is missing', () => {
+    const { connect } = buildService();
+    const ws = connect();
+    ws.emit('message', JSON.stringify({ type: 'subscribe' }));
+
+    const reply = lastSent(ws);
+    expect(reply.type).toBe('error');
+    expect(reply.message).toMatch(/missing queueName/i);
+  });
+
+  it('sends error when queue does not exist', () => {
+    const qs = makeQueueService(); // no queues registered
+    const { connect } = buildService(qs);
+    const ws = connect();
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'ghost-queue' }));
+
+    const reply = lastSent(ws);
+    expect(reply.type).toBe('error');
+  });
+
+  it('sends subscribed confirmation on success', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'my-queue': queue });
+    const { connect } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'my-queue' }));
+
+    const reply = lastSent(ws);
+    expect(reply.type).toBe('subscribed');
+    expect(reply.queueName).toBe('my-queue');
+    expect(reply.acknowledgmentEnabled).toBe(false);
+  });
+
+  it('stores subscription in internal maps', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'my-queue': queue });
+    const { connect, service } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'my-queue' }));
+
+    const subscriptions: Map<string, any[]> = (service as any).subscriptions;
+    expect(subscriptions.has('my-queue')).toBe(true);
+    expect(subscriptions.get('my-queue')).toHaveLength(1);
+  });
+
+  it('updates subscription count metric on subscribe', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'my-queue': queue });
+    const { connect } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'my-queue' }));
+    expect((metricsCollector as any).setWsSubscriptionsActive).toHaveBeenCalledWith(1);
+  });
+
+  it('starts a poller for the queue on first subscriber', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'my-queue': queue });
+    const { connect, service } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'my-queue' }));
+
+    const pollers: Map<string, any> = (service as any).messagePollers;
+    expect(pollers.has('my-queue')).toBe(true);
+  });
+
+  it('subscribes with acknowledgmentEnabled=true when requested', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'my-queue': queue });
+    const { connect, service } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'my-queue', acknowledgmentEnabled: true }));
+
+    const subscriptions: Map<string, any[]> = (service as any).subscriptions;
+    const sub = subscriptions.get('my-queue')![0];
+    expect(sub.acknowledgmentEnabled).toBe(true);
+  });
+
+  it('allows multiple clients to subscribe to the same queue', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q': queue });
+    const { connect, service } = buildService(qs);
+
+    const ws1 = connect();
+    const ws2 = connect();
+
+    ws1.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+    ws2.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+
+    const subscriptions: Map<string, any[]> = (service as any).subscriptions;
+    expect(subscriptions.get('q')).toHaveLength(2);
+  });
+});
+
+// -------------------------------------------------------------------------
+// Unsubscribe
+// -------------------------------------------------------------------------
+
+describe('unsubscribe', () => {
+  it('sends error when queueName is missing', () => {
+    const { connect } = buildService();
+    const ws = connect();
+    ws.emit('message', JSON.stringify({ type: 'unsubscribe' }));
+
+    const reply = lastSent(ws);
+    expect(reply.type).toBe('error');
+    expect(reply.message).toMatch(/missing queueName/i);
+  });
+
+  it('removes subscription and sends confirmation', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q': queue });
+    const { connect, service } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+    ws.emit('message', JSON.stringify({ type: 'unsubscribe', queueName: 'q' }));
+
+    const subscriptions: Map<string, any[]> = (service as any).subscriptions;
+    expect(subscriptions.has('q')).toBe(false);
+
+    const reply = lastSent(ws);
+    expect(reply.type).toBe('unsubscribed');
+    expect(reply.queueName).toBe('q');
+  });
+
+  it('stops the poller when last subscriber leaves', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q': queue });
+    const { connect, service } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+    ws.emit('message', JSON.stringify({ type: 'unsubscribe', queueName: 'q' }));
+
+    const pollers: Map<string, any> = (service as any).messagePollers;
+    expect(pollers.has('q')).toBe(false);
+  });
+
+  it('updates subscription count metric on unsubscribe', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q': queue });
+    const { connect } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+    (metricsCollector as any).setWsSubscriptionsActive.mockClear();
+
+    ws.emit('message', JSON.stringify({ type: 'unsubscribe', queueName: 'q' }));
+    expect((metricsCollector as any).setWsSubscriptionsActive).toHaveBeenCalledWith(0);
+  });
+});
+
+// -------------------------------------------------------------------------
+// Ack
+// -------------------------------------------------------------------------
+
+describe('ack', () => {
+  it('sends error when messageId or receiptHandle missing', () => {
+    const { connect } = buildService();
+    const ws = connect();
+    ws.emit('message', JSON.stringify({ type: 'ack', messageId: 'id-1' })); // missing receiptHandle
+
+    const reply = lastSent(ws);
+    expect(reply.type).toBe('error');
+    expect(reply.message).toMatch(/missing messageId or receiptHandle/i);
+  });
+
+  it('sends error when there is no active subscription', () => {
+    const { connect } = buildService();
+    const ws = connect();
+    ws.emit('message', JSON.stringify({ type: 'ack', messageId: 'id-1', receiptHandle: 'rh-1' }));
+
+    const reply = lastSent(ws);
+    expect(reply.type).toBe('error');
+    expect(reply.message).toMatch(/no active subscription/i);
+  });
+
+  it('deletes the message and confirms ack', async () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q': queue });
+    const { connect } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q', acknowledgmentEnabled: true }));
+    ws.emit('message', JSON.stringify({ type: 'ack', messageId: 'msg-1', receiptHandle: 'rh-abc' }));
+
+    // deleteMessage is async — flush microtasks
+    await Promise.resolve();
+
+    expect(qs.deleteMessage).toHaveBeenCalledWith({ queue_name: 'q', receipt_handle: 'rh-abc' });
+
+    const reply = lastSent(ws);
+    expect(reply.type).toBe('ack-confirmed');
+    expect(reply.messageId).toBe('msg-1');
+  });
+});
+
+// -------------------------------------------------------------------------
+// Disconnect cleanup
+// -------------------------------------------------------------------------
+
+describe('disconnect cleanup', () => {
+  it('removes subscription when subscribed client disconnects', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q': queue });
+    const { connect, service } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+    ws.emit('close');
+
+    const subscriptions: Map<string, any[]> = (service as any).subscriptions;
+    expect(subscriptions.has('q')).toBe(false);
+
+    const clientSubscriptions: Map<any, any> = (service as any).clientSubscriptions;
+    expect(clientSubscriptions.size).toBe(0);
+  });
+
+  it('stops poller when subscribed client disconnects', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q': queue });
+    const { connect, service } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+    ws.emit('close');
+
+    const pollers: Map<string, any> = (service as any).messagePollers;
+    expect(pollers.has('q')).toBe(false);
+  });
+});
+
+// -------------------------------------------------------------------------
+// Message push (pollQueue / pushMessageToSubscriber)
+// -------------------------------------------------------------------------
+
+describe('message push', () => {
+  it('does not push when no subscribers', async () => {
+    const qs = makeQueueService({ 'q': makeQueueInstance() });
+    const { service } = buildService(qs);
+
+    await (service as any).pollQueue('q');
+    expect(qs.receiveMessage).not.toHaveBeenCalled();
+  });
+
+  it('calls receiveMessage and pushes to subscriber', async () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q': queue });
+    (qs.receiveMessage as jest.Mock).mockResolvedValue({
+      messages: [
+        {
+          message_id: 'id-1',
+          receipt_handle: 'rh-1',
+          body: '{"hello":"world"}',
+          attributes: {},
+          system_attributes: {},
+          sent_timestamp: new Date().toISOString(),
+        },
+      ],
+    } as any);
+
+    const { connect, service } = buildService(qs);
+    const ws = connect();
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+
+    await (service as any).pollQueue('q');
+
+    const reply = lastSent(ws);
+    expect(reply.type).toBe('message');
+    expect(reply.queueName).toBe('q');
+    expect(reply.message.message_id).toBe('id-1');
+  });
+
+  it('does not push to closed WebSocket', async () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q': queue });
+    (qs.receiveMessage as jest.Mock).mockResolvedValue({
+      messages: [
+        {
+          message_id: 'id-1',
+          receipt_handle: 'rh-1',
+          body: 'test',
+          attributes: {},
+          system_attributes: {},
+          sent_timestamp: new Date().toISOString(),
+        },
+      ],
+    } as any);
+
+    const { connect, service } = buildService(qs);
+    const closedWs = makeWsStub(3 /* WebSocket.CLOSED */);
+    // Inject a closed-ws subscription directly into internal state
+    const subscription = {
+      queueName: 'q',
+      clientId: 'test-client',
+      ws: closedWs as any,
+      acknowledgmentEnabled: false,
+      pendingAcks: new Set(),
+    };
+    (service as any).subscriptions.set('q', [subscription]);
+    (service as any).clientSubscriptions.set(closedWs as any, subscription);
+
+    await (service as any).pollQueue('q');
+
+    // send should NOT have been called since ws is closed
+    expect(closedWs.send).not.toHaveBeenCalled();
+  });
+
+  it('auto-deletes message when acknowledgment not enabled', async () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q': queue });
+    (qs.receiveMessage as jest.Mock).mockResolvedValue({
+      messages: [
+        {
+          message_id: 'id-auto',
+          receipt_handle: 'rh-auto',
+          body: 'body',
+          attributes: {},
+          system_attributes: {},
+          sent_timestamp: new Date().toISOString(),
+        },
+      ],
+    } as any);
+
+    const { connect, service } = buildService(qs);
+    const ws = connect();
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q', acknowledgmentEnabled: false }));
+
+    await (service as any).pollQueue('q');
+    await Promise.resolve(); // flush deleteMessage promise
+
+    expect(qs.deleteMessage).toHaveBeenCalledWith({ queue_name: 'q', receipt_handle: 'rh-auto' });
+  });
+
+  it('does NOT auto-delete when acknowledgment is enabled', async () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q': queue });
+    (qs.receiveMessage as jest.Mock).mockResolvedValue({
+      messages: [
+        {
+          message_id: 'id-ack',
+          receipt_handle: 'rh-ack',
+          body: 'body',
+          attributes: {},
+          system_attributes: {},
+          sent_timestamp: new Date().toISOString(),
+        },
+      ],
+    } as any);
+
+    const { connect, service } = buildService(qs);
+    const ws = connect();
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q', acknowledgmentEnabled: true }));
+
+    await (service as any).pollQueue('q');
+    await Promise.resolve();
+
+    expect(qs.deleteMessage).not.toHaveBeenCalled();
+  });
+
+  it('distributes messages round-robin across subscribers', async () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q': queue });
+    (qs.receiveMessage as jest.Mock).mockResolvedValue({
+      messages: [
+        { message_id: 'id-1', receipt_handle: 'rh-1', body: 'm1', attributes: {}, system_attributes: {}, sent_timestamp: '' },
+        { message_id: 'id-2', receipt_handle: 'rh-2', body: 'm2', attributes: {}, system_attributes: {}, sent_timestamp: '' },
+      ],
+    } as any);
+
+    const { connect, service } = buildService(qs);
+    const ws1 = connect();
+    const ws2 = connect();
+    ws1.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+    ws2.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+
+    await (service as any).pollQueue('q');
+
+    // ws1 gets msg[0], ws2 gets msg[1]
+    const p1 = lastSent(ws1);
+    const p2 = lastSent(ws2);
+    expect(p1.message.message_id).toBe('id-1');
+    expect(p2.message.message_id).toBe('id-2');
+  });
+});
+
+// -------------------------------------------------------------------------
+// Shutdown / close
+// -------------------------------------------------------------------------
+
+describe('close', () => {
+  it('clears all pollers on close', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q': queue });
+    const { connect, service } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+
+    const pollers: Map<string, any> = (service as any).messagePollers;
+    expect(pollers.size).toBeGreaterThan(0);
+
+    service.close();
+    expect(pollers.size).toBe(0);
+  });
+
+  it('no-op close when no clients connected', () => {
+    const { service } = buildService();
+    expect(() => service.close()).not.toThrow();
+  });
+});
+
+// -------------------------------------------------------------------------
+// Serialization
+// -------------------------------------------------------------------------
+
+describe('message serialization', () => {
+  it('sendToClient serializes payload as JSON', () => {
+    const { connect } = buildService();
+    const ws = connect();
+
+    const payload = { type: 'connected', clientId: 'abc', timestamp: '2026-01-01' };
+    // Already tested via connect() — verify the format
+    const rawCall = (ws.send as jest.MockedFunction<any>).mock.calls[0][0] as string;
+    const parsed = JSON.parse(rawCall);
+    expect(parsed.type).toBe('connected');
+  });
+
+  it('does not call send on a closed WebSocket', () => {
+    const { service } = buildService();
+    const closedWs = makeWsStub(3 /* CLOSED */);
+
+    (service as any).sendToClient(closedWs as any, { type: 'test' });
+    expect(closedWs.send).not.toHaveBeenCalled();
+  });
+});
