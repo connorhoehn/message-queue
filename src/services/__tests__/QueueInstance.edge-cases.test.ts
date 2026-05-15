@@ -254,7 +254,37 @@ describe('QueueInstance edge cases', () => {
   });
 
   describe('utility methods', () => {
-    it('should return 0 for deleteExpiredMessages (not implemented)', () => {
+    it('should delete messages older than retentionMs and return the count', async () => {
+      // Enqueue two messages, then manipulate their enqueuedAtMs to simulate expiry
+      await queueInstance.sendMessage({ queue_name: 'edge-case-queue', message_body: 'old-msg-1' });
+      await queueInstance.sendMessage({ queue_name: 'edge-case-queue', message_body: 'old-msg-2' });
+      await queueInstance.sendMessage({ queue_name: 'edge-case-queue', message_body: 'fresh-msg' });
+
+      const bq = (queueInstance as any).batchedQueue as any;
+
+      // Back-date the first two envelopes so they appear expired
+      const past = Date.now() - 60_000; // 60 s ago
+      bq.pending[0].enqueuedAtMs = past;
+      bq.pending[1].enqueuedAtMs = past;
+      // Leave bq.pending[2] at its real timestamp (within retention window)
+
+      // Retention = 30 s → 30_000 ms; the two back-dated messages are 60 s old → should be deleted
+      const deleted = queueInstance.deleteExpiredMessages(30_000);
+      expect(deleted).toBe(2);
+
+      // The fresh message should remain
+      expect(bq.pending).toHaveLength(1);
+      expect(bq.pending[0].body.body).toBe('fresh-msg');
+    });
+
+    it('should return 0 when no messages are expired', async () => {
+      await queueInstance.sendMessage({ queue_name: 'edge-case-queue', message_body: 'fresh' });
+      // 1-hour retention — nothing is older than that
+      const deleted = queueInstance.deleteExpiredMessages(3_600_000);
+      expect(deleted).toBe(0);
+    });
+
+    it('should return 0 when queue is empty', () => {
       const result = queueInstance.deleteExpiredMessages(3600000);
       expect(result).toBe(0);
     });

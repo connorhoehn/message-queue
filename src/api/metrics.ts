@@ -15,6 +15,10 @@ export interface Metrics {
   delayedSweeperErrors: number;
   apiRequests: Map<string, number>;
   apiErrors: Map<string, number>;
+  wsConnectionsActive: number;
+  wsSubscriptionsActive: number;
+  wsAcks: number;
+  wsMessagesPushed: number;
 }
 
 export class MetricsCollector {
@@ -33,6 +37,10 @@ export class MetricsCollector {
     delayedSweeperErrors: 0,
     apiRequests: new Map(),
     apiErrors: new Map(),
+    wsConnectionsActive: 0,
+    wsSubscriptionsActive: 0,
+    wsAcks: 0,
+    wsMessagesPushed: 0,
   };
 
   incrementMessagesSent(count = 1): void {
@@ -93,6 +101,22 @@ export class MetricsCollector {
 
   incrementApiError(endpoint: string): void {
     this.metrics.apiErrors.set(endpoint, (this.metrics.apiErrors.get(endpoint) ?? 0) + 1);
+  }
+
+  setWsConnectionsActive(count: number): void {
+    this.metrics.wsConnectionsActive = count;
+  }
+
+  setWsSubscriptionsActive(count: number): void {
+    this.metrics.wsSubscriptionsActive = count;
+  }
+
+  incrementWsAcks(count = 1): void {
+    this.metrics.wsAcks += count;
+  }
+
+  incrementWsMessagesPushed(count = 1): void {
+    this.metrics.wsMessagesPushed += count;
   }
 
   getMetrics(): Metrics {
