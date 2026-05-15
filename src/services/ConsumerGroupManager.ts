@@ -320,6 +320,47 @@ export class ConsumerGroupManager {
     this.heartbeatTracker.clear();
   }
 
+  /**
+   * Explicitly pre-create a consumer group without any members. Idempotent:
+   * if the group already exists it returns `false`; on fresh creation it
+   * returns `true`.
+   */
+  ensureGroup(groupId: string, strategy: AssignmentStrategy = 'range'): boolean {
+    if (this.groups.has(groupId)) {
+      return false; // already exists
+    }
+    const group = this.createGroup(groupId, strategy);
+    this.groups.set(groupId, group);
+    this.heartbeatTracker.set(groupId, new Map());
+    logger.info({ groupId, strategy }, 'Consumer group pre-created via ensureGroup');
+    return true;
+  }
+
+  /**
+   * Force-remove a consumer group regardless of current membership.
+   * Drops the underlying distributed-core group (which evicts all members),
+   * clears heartbeat tracking, and returns `true`. Returns `false` if the
+   * group was not found.
+   */
+  async removeGroup(groupId: string): Promise<boolean> {
+    const group = this.groups.get(groupId);
+    if (!group) {
+      return false;
+    }
+    await group.drop();
+    this.groups.delete(groupId);
+    this.heartbeatTracker.delete(groupId);
+    logger.info({ groupId }, 'Consumer group force-removed via removeGroup');
+    return true;
+  }
+
+  /**
+   * Returns whether a consumer group currently exists in this manager.
+   */
+  hasGroup(groupId: string): boolean {
+    return this.groups.has(groupId);
+  }
+
   getGroupInfo(groupId: string): { consumers: string[]; assignments: PartitionAssignment[] } {
     const group = this.groups.get(groupId);
     if (!group) {

@@ -874,6 +874,56 @@ export class QueueService {
   }
 
   // Consumer group operations
+
+  /**
+   * Explicitly create a consumer group without requiring a member to join.
+   * Returns `true` on fresh creation, `false` when the group already existed
+   * (409-level result; callers can map accordingly).
+   *
+   * If `queueName` is provided, the group's shadow queue is registered on
+   * that QueueInstance so fan-out is ready before the first join.
+   */
+  async createConsumerGroup(
+    groupId: string,
+    strategy: AssignmentStrategy = 'range',
+    queueName?: string,
+  ): Promise<boolean> {
+    const created = consumerGroupManager.ensureGroup(groupId, strategy);
+    if (created && queueName) {
+      const instance = this.queues.get(queueName);
+      if (instance) {
+        instance.registerConsumerGroup(groupId);
+        logger.debug({ groupId, queueName }, 'Fan-out group pre-registered on QueueInstance');
+      } else {
+        logger.warn({ groupId, queueName }, 'createConsumerGroup: queue not found; fan-out not pre-registered');
+      }
+    }
+    return created;
+  }
+
+  /**
+   * Force-delete a consumer group regardless of current membership.
+   * Returns `true` if the group was found and removed, `false` if it
+   * did not exist (404-level result).
+   *
+   * If `queueName` is provided, the group's shadow queue is unregistered
+   * from that QueueInstance so fan-out delivery stops immediately.
+   */
+  async deleteConsumerGroup(
+    groupId: string,
+    queueName?: string,
+  ): Promise<boolean> {
+    const removed = await consumerGroupManager.removeGroup(groupId);
+    if (removed && queueName) {
+      const instance = this.queues.get(queueName);
+      if (instance) {
+        instance.unregisterConsumerGroup(groupId);
+        logger.debug({ groupId, queueName }, 'Fan-out group unregistered from QueueInstance (force-delete)');
+      }
+    }
+    return removed;
+  }
+
   async joinConsumerGroup(
     groupId: string,
     consumerId: string,
