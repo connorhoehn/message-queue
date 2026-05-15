@@ -118,12 +118,14 @@ export class QueueInstance {
 
   // Phase 4 (wave9-e): per-group shadow queues for fan-out semantics.
   // Keyed by consumerGroupId. Created lazily on first receive call with a
-  // given group id. Messages are fanned out to all registered groups at
-  // enqueue time (see fanOutToGroups).
+  // given group id, or explicitly via registerConsumerGroup(). Messages are
+  // fanned out to all registered groups at enqueue time (see fanOutToGroups).
   private readonly groupQueues = new Map<string, BatchedQueue<InternalMessage>>();
   // Per-group receipt handles, kept separate so group-A's handle space
   // doesn't collide with group-B's or the legacy (no-group) handle space.
   private readonly groupReceiptHandles = new Map<string, Map<string, ReceiptHandleEntry>>();
+  // Index: receipt_handle -> groupId, for O(1) routing in deleteMessage.
+  private readonly receiptHandleToGroup = new Map<string, string>();
   /**
    * Long-poll wake-ups. Listeners registered by `receiveMessage` when
    * the queue is empty and `wait_time_seconds > 0`. Emitted by
@@ -167,6 +169,9 @@ export class QueueInstance {
       store: this.delayedStore,
       onPromote: async (env: Envelope<InternalMessage>) => {
         await this.batchedQueue.enqueueBatch([env]);
+        // Fan-out delayed messages to group queues now that they have
+        // aged into the active window (wave20-b).
+        await this.fanOutToGroups(env);
         this.waitEmitter.emit('message-available');
         metricsCollector.incrementDelayedMessagesPromoted();
       },
@@ -562,6 +567,35 @@ export class QueueInstance {
   }
 
   /**
+   * Explicitly register a consumer group so subsequent sends fan-out to it
+   * immediately. Idempotent — calling with an already-registered groupId is
+   * a no-op. Called by QueueService.joinConsumerGroup() (wave20-b).
+   */
+  registerConsumerGroup(groupId: string): void {
+    this.ensureGroupQueue(groupId);
+  }
+
+  /**
+   * Unregister a consumer group and discard its shadow queue. Subsequent
+   * sends will no longer fan-out to this group. Called by
+   * QueueService.leaveConsumerGroup() when the last member leaves (wave20-b).
+   */
+  unregisterConsumerGroup(groupId: string): void {
+    this.groupQueues.delete(groupId);
+    this.groupReceiptHandles.delete(groupId);
+    // Clean up the reverse-lookup entries that belonged to this group.
+    for (const [handle, gid] of this.receiptHandleToGroup) {
+      if (gid === groupId) {
+        this.receiptHandleToGroup.delete(handle);
+      }
+    }
+    logger.debug(
+      { queue: this.config.queue_name, groupId },
+      'Consumer group shadow queue removed',
+    );
+  }
+
+  /**
    * Fan a newly-enqueued envelope out to every registered group shadow queue.
    * Called by sendMessage after the main-queue enqueue succeeds.
    * Fire-and-forget failures are logged; a dropped fan-out means that group
@@ -636,6 +670,8 @@ export class QueueInstance {
       const receipt_handle = `grp:${groupId}:${uuidv4()}`;
       const expiresAtMs = Date.now() + visibilityTimeout * 1000;
       handles.set(receipt_handle, { lease, expiresAtMs });
+      // Register the reverse lookup so deleteMessage can route to this group.
+      this.receiptHandleToGroup.set(receipt_handle, groupId);
 
       messages.push({
         ...internalMessage,
@@ -837,6 +873,15 @@ export class QueueInstance {
 
     const { receipt_handle } = request;
 
+    // wave20-b: consumer-group receipt handles are prefixed `grp:<groupId>:`
+    // and tracked in the per-group receipt handle map. Route them to their
+    // group's shadow queue so that group-A deleting a message doesn't affect
+    // group-B's copy.
+    const groupId = this.receiptHandleToGroup.get(receipt_handle);
+    if (groupId !== undefined) {
+      return this.deleteMessageForGroup(receipt_handle, groupId);
+    }
+
     const entry = this.receiptHandles.get(receipt_handle);
     if (!entry) {
       // Phase 2 cross-process path: maybe this handle was claimed on
@@ -898,6 +943,45 @@ export class QueueInstance {
     logger.debug(
       { message_id: internalMessage.message_id, queue: this.config.queue_name },
       'Message deleted'
+    );
+
+    return { success: true };
+  }
+
+  /**
+   * wave20-b: Complete the lease for a group receipt handle in the group's
+   * dedicated shadow queue. Group deletes are isolated: completing a lease in
+   * group-A's queue has no effect on group-B's copy of the same message.
+   */
+  private async deleteMessageForGroup(
+    receipt_handle: string,
+    groupId: string,
+  ): Promise<DeleteMessageResponse> {
+    const handles = this.groupReceiptHandles.get(groupId);
+    const entry = handles?.get(receipt_handle);
+    if (!entry) {
+      throw new Error('Invalid receipt handle');
+    }
+    if (Date.now() > entry.expiresAtMs) {
+      handles!.delete(receipt_handle);
+      this.receiptHandleToGroup.delete(receipt_handle);
+      throw new Error('Receipt handle has expired');
+    }
+
+    const gq = this.groupQueues.get(groupId);
+    if (gq) {
+      await gq.completeBatch([entry.lease]);
+    }
+    handles!.delete(receipt_handle);
+    this.receiptHandleToGroup.delete(receipt_handle);
+
+    logger.debug(
+      {
+        message_id: entry.lease.envelope.body.message_id,
+        queue: this.config.queue_name,
+        groupId,
+      },
+      'Message deleted (consumer-group path)',
     );
 
     return { success: true };
