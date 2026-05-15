@@ -877,13 +877,45 @@ export class QueueService {
   async joinConsumerGroup(
     groupId: string,
     consumerId: string,
-    strategy: AssignmentStrategy = 'range'
+    strategy: AssignmentStrategy = 'range',
+    queueName?: string,
   ): Promise<PartitionAssignment[]> {
-    return await consumerGroupManager.joinGroup(groupId, consumerId, strategy);
+    const assignments = await consumerGroupManager.joinGroup(groupId, consumerId, strategy);
+    // wave21-a: wire the membership signal to QueueInstance fan-out.
+    // When a queue name is provided, register the group's shadow queue on
+    // that QueueInstance so new messages are immediately fanned out to it.
+    // Idempotent: calling with an already-registered groupId is a no-op.
+    if (queueName) {
+      const instance = this.queues.get(queueName);
+      if (instance) {
+        instance.registerConsumerGroup(groupId);
+        logger.debug({ groupId, consumerId, queueName }, 'Fan-out group registered on QueueInstance');
+      } else {
+        logger.warn({ groupId, consumerId, queueName }, 'joinConsumerGroup: queue not found; fan-out not wired');
+      }
+    }
+    return assignments;
   }
 
-  async leaveConsumerGroup(groupId: string, consumerId: string): Promise<void> {
+  async leaveConsumerGroup(
+    groupId: string,
+    consumerId: string,
+    queueName?: string,
+  ): Promise<void> {
     await consumerGroupManager.leaveGroup(groupId, consumerId);
+    // wave21-a: tear down the group's shadow queue when the group becomes
+    // empty (i.e. after the last member leaves). This stops fan-out delivery
+    // and frees the in-memory shadow queue.
+    if (queueName) {
+      const instance = this.queues.get(queueName);
+      if (instance) {
+        const info = consumerGroupManager.getGroupInfo(groupId);
+        if (info.consumers.length === 0) {
+          instance.unregisterConsumerGroup(groupId);
+          logger.debug({ groupId, consumerId, queueName }, 'Fan-out group unregistered from QueueInstance (last member left)');
+        }
+      }
+    }
   }
 
   async heartbeatConsumerGroup(groupId: string, consumerId: string): Promise<boolean> {

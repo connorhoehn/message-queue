@@ -440,12 +440,20 @@ export function createQueueRoutes(
   });
 
   // Consumer group: join
+  // wave21-a: accepts optional `queue_name` in the body. When provided, the
+  // QueueInstance for that queue registers the group's shadow queue so
+  // subsequent sends are fanned out to it immediately.
   router.post('/consumer-groups/:groupId/join', async (req, res, next) => {
     try {
+      const queueName =
+        typeof req.body.queue_name === 'string' && req.body.queue_name.length > 0
+          ? (req.body.queue_name as string)
+          : undefined;
       await queueService.joinConsumerGroup(
         req.params.groupId,
         req.body.consumer_id,
-        req.body.strategy
+        req.body.strategy,
+        queueName,
       );
       // Return all assignments after join (triggers rebalance)
       const groupInfo = queueService.getConsumerGroupInfo(req.params.groupId);
@@ -456,9 +464,19 @@ export function createQueueRoutes(
   });
 
   // Consumer group: leave
+  // wave21-a: accepts optional `queue_name` in the body. When the last
+  // member leaves, the group's shadow queue is torn down on the QueueInstance.
   router.post('/consumer-groups/:groupId/leave', async (req, res, next) => {
     try {
-      await queueService.leaveConsumerGroup(req.params.groupId, req.body.consumer_id);
+      const queueName =
+        typeof req.body.queue_name === 'string' && req.body.queue_name.length > 0
+          ? (req.body.queue_name as string)
+          : undefined;
+      await queueService.leaveConsumerGroup(
+        req.params.groupId,
+        req.body.consumer_id,
+        queueName,
+      );
       res.json({ success: true });
     } catch (err) {
       next(err);
