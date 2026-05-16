@@ -121,24 +121,16 @@ export class WebSocketService {
       this.subscriptions.get(queueName)!.push(subscription);
       this.clientSubscriptions.set(ws, subscription);
 
-      // Subscribe to event-driven push or start polling as fallback
+      // Subscribe to event-driven push using waitEmitter, with polling as fallback
       const isFirstSubscriber = this.subscriptions.get(queueName)!.length === 1;
       if (isFirstSubscriber) {
-        try {
-          // Try event-driven approach
-          const messageAvailableHandler = async () => {
-            await this.pollQueue(queueName);
-          };
-          queue.on('messageAvailable', messageAvailableHandler);
-          // Store handler for cleanup
-          (queue as any).__wsHandler = messageAvailableHandler;
-
-          // Also start polling as fallback (with longer interval)
-          this.startQueuePoller(queueName, 5000); // 5s fallback poll
-        } catch (err) {
-          logger.warn({ queueName, error: err }, 'Event subscription failed, using polling only');
-          this.startQueuePoller(queueName);
-        }
+        const messageAvailableHandler = async () => {
+          await this.pollQueue(queueName);
+        };
+        queue.waitEmitter.on('message-available', messageAvailableHandler);
+        (queue as any).__wsHandler = messageAvailableHandler;
+        // Long-interval fallback for messages that arrive before subscription
+        this.startQueuePoller(queueName, 5000);
       }
 
       logger.info({ clientId, queueName, acknowledgmentEnabled }, 'Client subscribed to queue');
@@ -178,7 +170,7 @@ export class WebSocketService {
           this.stopQueuePoller(queueName);
           const queue = this.queueService.getQueue(queueName);
           if (queue && (queue as any).__wsHandler) {
-            queue.removeListener('messageAvailable', (queue as any).__wsHandler);
+            queue.waitEmitter.removeListener('message-available', (queue as any).__wsHandler);
             delete (queue as any).__wsHandler;
           }
           this.subscriptions.delete(queueName);

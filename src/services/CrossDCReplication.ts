@@ -7,23 +7,36 @@
 import {
   CrossDCReplicator,
   InMemoryCrossDCCursorStore,
+  InMemoryChangeFeed,
 } from 'distributed-core/replication';
-import type { CrossDCReplicatorOptions } from 'distributed-core/replication';
+import type { CrossDCReplicatorOptions, ChangeFeed, Mutation } from 'distributed-core/replication';
 import logger from '../logger.js';
 import type { QueueService } from './QueueService.js';
 
 export interface ReplicationConfig {
   sourceClusterId: string;
   targetClusterId: string;
-  targetBaseUrl: string; // e.g., "https://us-west-cluster.example.com"
+  /** Remote base URL for HTTP-based replication. Optional when applyFn is supplied. */
+  targetBaseUrl?: string;
   policy: 'async' | 'semi-sync';
   replicationQueues: string[];
-  authToken?: string; // Optional bearer token for authentication
+  authToken?: string;
   retryPolicy?: {
     maxRetries: number;
     initialBackoffMs: number;
     maxBackoffMs: number;
   };
+  /**
+   * Override the HTTP apply with a direct in-process callback.
+   * Useful for testing and for future in-process shard replication.
+   */
+  applyFn?: (mutation: Mutation<string, unknown>) => Promise<void>;
+  /**
+   * Source change feeds to replicate from. Defaults to an empty array
+   * (no-op replicator). Callers provide feeds when they want mutations
+   * to flow through the CrossDCReplicator pipeline.
+   */
+  sourceFeeds?: readonly ChangeFeed<string, unknown>[];
 }
 
 export class CrossDCReplicationService {
@@ -32,6 +45,7 @@ export class CrossDCReplicationService {
   private started = false;
   private applySuccessCount = 0;
   private applyFailureCount = 0;
+  private lagMs = 0;
 
   constructor(_queueService?: QueueService) {
     // QueueService may be needed for future enhancements (monitoring, feed setup)
@@ -42,14 +56,25 @@ export class CrossDCReplicationService {
 
     const cursorStore = new InMemoryCrossDCCursorStore();
 
+    const applyCallback = config.applyFn
+      ? async (_remoteClusterId: string, mutation: Mutation<string, unknown>) => {
+          const applyStart = Date.now();
+          await config.applyFn!(mutation);
+          this.lagMs = Date.now() - (mutation.timestamp ?? applyStart);
+          this.applySuccessCount++;
+        }
+      : async (remoteClusterId: string, mutation: Mutation<string, unknown>) => {
+          const applyStart = Date.now();
+          await this.applyMutationToRemote(remoteClusterId, mutation);
+          this.lagMs = Date.now() - applyStart;
+        };
+
     const options: CrossDCReplicatorOptions<string, unknown> = {
       localClusterId: config.sourceClusterId,
       remoteClusterId: config.targetClusterId,
-      sourceFeeds: [],
+      sourceFeeds: config.sourceFeeds ?? [],
       cursorStore,
-      apply: async (remoteClusterId, mutation) => {
-        await this.applyMutationToRemote(remoteClusterId, mutation);
-      },
+      apply: applyCallback,
       initialBackoffMs: config.retryPolicy?.initialBackoffMs ?? 100,
       maxBackoffMs: config.retryPolicy?.maxBackoffMs ?? 10000,
     };
@@ -268,6 +293,7 @@ export class CrossDCReplicationService {
     targetUrl: string | null;
     policy: string | null;
     queues: string[];
+    lagMs: number;
     stats: {
       successCount: number;
       failureCount: number;
@@ -280,6 +306,7 @@ export class CrossDCReplicationService {
       targetUrl: this.config?.targetBaseUrl ?? null,
       policy: this.config?.policy ?? null,
       queues: this.config?.replicationQueues ?? [],
+      lagMs: this.lagMs,
       stats: {
         successCount: this.applySuccessCount,
         failureCount: this.applyFailureCount,

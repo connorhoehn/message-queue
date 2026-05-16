@@ -23,6 +23,7 @@ import {
 import { loadConfig } from '../config.js';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
+import { webhookManager } from './WebhookManager.js';
 import type { ConsumerOffsetStore } from '../storage/ConsumerOffsetStore.js';
 import { InMemoryConsumerOffsetStore } from '../storage/InMemoryConsumerOffsetStore.js';
 
@@ -193,6 +194,13 @@ export class ConsumerGroupManager {
       { group_id: groupId, consumer_id: consumerId, partitions: result.partitions },
       'Consumer joined group'
     );
+
+    // Fire consumer_group_rebalanced webhooks (async, best-effort).
+    webhookManager.triggerEvent(groupId, 'consumer_group_rebalanced', {
+      group_id: groupId,
+      consumer_id: consumerId,
+      action: 'join',
+    }).catch(() => {});
 
     // Convert distributed-core format to our API format, including generation for fencing
     return [

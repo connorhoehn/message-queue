@@ -99,6 +99,14 @@ interface ReceiptHandleEntry {
   expiresAtMs: number;
 }
 
+interface ProducerState {
+  lastSequenceNumber: number;
+  lastMessageId: string;
+  lastActiveMs: number;
+}
+
+const PRODUCER_STATE_TTL_MS = 300_000; // 5 minutes
+
 export class QueueInstance {
   private config: QueueConfiguration;
   private batchedQueue: BatchedQueue<InternalMessage>;
@@ -115,6 +123,8 @@ export class QueueInstance {
   private isShuttingDown = false;
   private readonly leaseStore: LeaseStore;
   private readonly schemaValidator?: SchemaValidator;
+  // Idempotent producer state: tracks last sequence per producer_id
+  readonly producerStates = new Map<string, ProducerState>();
 
   // Phase 4 (wave9-e): per-group shadow queues for fan-out semantics.
   // Keyed by consumerGroupId. Created lazily on first receive call with a
@@ -136,7 +146,15 @@ export class QueueInstance {
    * concurrent long-poll request adds a listener — a busy gateway can
    * trivially have >10 in flight at once.
    */
-  private readonly waitEmitter: EventEmitter = new EventEmitter();
+  readonly waitEmitter: EventEmitter = new EventEmitter();
+
+  // Append-only message log for replay. Bounded ring-buffer of MAX_REPLAY_LOG_SIZE
+  // entries; oldest entries are evicted once the cap is reached. Each entry records
+  // the original InternalMessage so replayMessages can re-enqueue by offset or
+  // timestamp without needing a separate event log store.
+  private static readonly MAX_REPLAY_LOG_SIZE = 10_000;
+  private readonly messageLog: Array<{ offset: number; message: InternalMessage; enqueuedAtMs: number }> = [];
+  private logOffset = 0;
 
   /**
    * Read-only access to this queue's configuration. Used by
@@ -213,6 +231,8 @@ export class QueueInstance {
       delay_seconds,
       message_group_id,
       message_deduplication_id,
+      producer_id,
+      sequence_number,
     } = request;
 
     // Validate message size
@@ -231,6 +251,24 @@ export class QueueInstance {
     // Validate FIFO requirements
     if (this.config.fifo_queue && !message_group_id) {
       throw new Error('message_group_id is required for FIFO queues');
+    }
+
+    // Idempotent producer — standard (non-FIFO) queues only
+    if (producer_id !== undefined && sequence_number !== undefined && !this.config.fifo_queue) {
+      this.evictExpiredProducerStates();
+      const state = this.producerStates.get(producer_id);
+      if (state) {
+        if (sequence_number === state.lastSequenceNumber) {
+          // Exact duplicate — return stable message_id without re-enqueuing
+          return {
+            message_id: state.lastMessageId,
+            md5_of_message_body: crypto.createHash('md5').update(message_body).digest('hex'),
+          };
+        }
+        if (sequence_number < state.lastSequenceNumber) {
+          throw new Error(`OutOfOrderSequenceException: received ${sequence_number}, last was ${state.lastSequenceNumber}`);
+        }
+      }
     }
 
     // Generate message ID
@@ -309,6 +347,16 @@ export class QueueInstance {
       internalMessage.sequence_number = (++this.sequenceCounter).toString();
     }
 
+    // Append to message log for replay support (offset-based and timestamp-based).
+    this.messageLog.push({
+      offset: this.logOffset++,
+      message: internalMessage,
+      enqueuedAtMs: Date.now(),
+    });
+    if (this.messageLog.length > QueueInstance.MAX_REPLAY_LOG_SIZE) {
+      this.messageLog.shift();
+    }
+
     // Handle delay
     const effectiveDelay = delay_seconds ?? this.config.delay_seconds;
     const delayUntilMs = effectiveDelay > 0 ? Date.now() + effectiveDelay * 1000 : undefined;
@@ -344,11 +392,29 @@ export class QueueInstance {
 
     logger.debug({ message_id, queue: this.config.queue_name }, 'Message sent');
 
+    // Record producer state after successful enqueue
+    if (producer_id !== undefined && sequence_number !== undefined && !this.config.fifo_queue) {
+      this.producerStates.set(producer_id, {
+        lastSequenceNumber: sequence_number,
+        lastMessageId: message_id,
+        lastActiveMs: Date.now(),
+      });
+    }
+
     return {
       message_id,
       md5_of_message_body: md5_of_body,
       sequence_number: internalMessage.sequence_number,
     };
+  }
+
+  private evictExpiredProducerStates(): void {
+    const now = Date.now();
+    for (const [id, state] of this.producerStates) {
+      if (now - state.lastActiveMs > PRODUCER_STATE_TTL_MS) {
+        this.producerStates.delete(id);
+      }
+    }
   }
 
   async sendMessageBatch(request: SendMessageBatchRequest): Promise<SendMessageBatchResponse> {
@@ -1188,6 +1254,53 @@ export class QueueInstance {
         InflightSaturationPercent: saturationPct,
       },
     };
+  }
+
+  approximateMessageCount(): number {
+    return (this.batchedQueue as any).pendingCount?.() ?? 0;
+  }
+
+  /**
+   * Replay messages from the append-only log back into the queue (or a
+   * target queue provided by the caller). Supports replay by sequential
+   * offset or by sent timestamp. Returns the count of messages re-enqueued.
+   */
+  async replayMessages(opts: {
+    fromOffset?: number;
+    fromTimestamp?: string;
+    targetQueue?: QueueInstance;
+  }): Promise<number> {
+    const { fromOffset, fromTimestamp, targetQueue } = opts;
+    const dest = targetQueue ?? this;
+
+    let entries = this.messageLog;
+
+    if (fromOffset !== undefined) {
+      entries = entries.filter((e) => e.offset >= fromOffset);
+    } else if (fromTimestamp !== undefined) {
+      const boundary = new Date(fromTimestamp).getTime();
+      entries = entries.filter((e) => e.enqueuedAtMs >= boundary);
+    } else {
+      return 0;
+    }
+
+    for (const { message } of entries) {
+      const envelope: Envelope<InternalMessage> = {
+        id: uuidv4(),
+        body: { ...message, approximate_receive_count: 0 },
+        attributes: message.attributes,
+        enqueuedAtMs: Date.now(),
+        attemptCount: 0,
+        groupId: message.message_group_id,
+      };
+      const result = await dest.batchedQueue.enqueueBatch([envelope]);
+      if (result.failed.length === 0) {
+        await dest.fanOutToGroups(envelope);
+        dest.waitEmitter.emit('message-available');
+      }
+    }
+
+    return entries.length;
   }
 
   async purgeQueue(_request: PurgeQueueRequest): Promise<PurgeQueueResponse> {

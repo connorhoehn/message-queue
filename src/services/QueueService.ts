@@ -43,6 +43,8 @@ import type { DlqRecord, DlqStore, RedriveAuditRecord } from '../storage/DlqStor
 import { InMemoryDlqStore } from '../storage/InMemoryDlqStore.js';
 import type { QueueMetadataStore } from '../storage/QueueMetadataStore.js';
 import { InMemoryQueueMetadataStore } from '../storage/InMemoryQueueMetadataStore.js';
+import { webhookManager } from './WebhookManager.js';
+import type { WebhookEventType, WebhookSubscription } from '../types/index.js';
 
 /** Best-effort JSON stringify with circular-reference fallback. */
 function safeStringify(value: unknown): string {
@@ -535,9 +537,34 @@ export class QueueService {
         if (!queueInstance) {
           throw new Error(`Queue ${request.queue_name} does not exist`);
         }
-        return queueInstance.sendMessage(request);
+        const result = await queueInstance.sendMessage(request);
+        // Fire queue_depth_exceeded webhooks asynchronously after send.
+        const depth = queueInstance.approximateMessageCount();
+        webhookManager.triggerEvent(request.queue_name, 'queue_depth_exceeded', {
+          queue_depth: depth,
+        }).catch(() => {});
+        return result;
       }
     );
+  }
+
+  // Webhook management — thin delegation to the module-level webhookManager.
+
+  createWebhook(
+    queueName: string,
+    url: string,
+    events: WebhookEventType[],
+    options?: { dlqThreshold?: number; queueDepthThreshold?: number }
+  ): string {
+    return webhookManager.createWebhook(queueName, url, events, options);
+  }
+
+  getWebhooks(queueName: string): WebhookSubscription[] {
+    return webhookManager.getWebhooks(queueName);
+  }
+
+  deleteWebhook(queueName: string, webhookId: string): boolean {
+    return webhookManager.deleteWebhook(queueName, webhookId);
   }
 
   async sendMessageBatch(request: SendMessageBatchRequest): Promise<SendMessageBatchResponse> {
@@ -677,6 +704,40 @@ export class QueueService {
 
   getQueue(queueName: string): QueueInstance | undefined {
     return this.queues.get(queueName);
+  }
+
+  async replayMessages(request: {
+    queue_name: string;
+    from_offset?: number;
+    from_timestamp?: string;
+    target_queue_name?: string;
+  }): Promise<{ messages_replayed: number }> {
+    const { queue_name, from_offset, from_timestamp, target_queue_name } = request;
+
+    if (from_offset === undefined && !from_timestamp) {
+      throw new Error('Either from_offset or from_timestamp must be specified');
+    }
+
+    const sourceQueue = this.queues.get(queue_name);
+    if (!sourceQueue) {
+      throw new Error(`Queue ${queue_name} does not exist`);
+    }
+
+    let targetQueue: QueueInstance | undefined;
+    if (target_queue_name) {
+      targetQueue = this.queues.get(target_queue_name);
+      if (!targetQueue) {
+        throw new Error(`Queue ${target_queue_name} does not exist`);
+      }
+    }
+
+    const replayed = await sourceQueue.replayMessages({
+      fromOffset: from_offset,
+      fromTimestamp: from_timestamp,
+      targetQueue,
+    });
+
+    return { messages_replayed: replayed };
   }
 
   async redriveMessages(request: RedriveMessageRequest): Promise<RedriveMessageResponse> {

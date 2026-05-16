@@ -48,9 +48,11 @@ function makeQueueService(queues: Record<string, Partial<QueueInstance>> = {}): 
 
 /** Build a minimal QueueInstance stub. */
 function makeQueueInstance(): Partial<QueueInstance> & { on: jest.Mock; removeListener: jest.Mock } {
+  const emitter = { on: jest.fn(), removeListener: jest.fn(), emit: jest.fn() };
   return {
     on: jest.fn(),
     removeListener: jest.fn(),
+    waitEmitter: emitter as any,
     getConfig: jest.fn().mockReturnValue({}) as any,
   };
 }
