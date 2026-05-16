@@ -189,4 +189,13 @@ export class DdbConsumerOffsetStore implements ConsumerOffsetStore {
       exclusiveStartKey = resp.LastEvaluatedKey;
     } while (exclusiveStartKey);
   }
+
+  private fromItem(item: Record<string, unknown>): ConsumerOffsetRecord {
+    return {
+      groupId: String(item.group_id),
+      partition: String(item.partition),
+      offset: Number(item.committed_offset ?? 0),
+      committedAtMs: Number(item.last_commit_ms ?? 0),
+    };
+  }
 }
