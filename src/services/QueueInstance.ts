@@ -118,6 +118,9 @@ export class QueueInstance {
   private delayedSweeper: DelayedSweeper<InternalMessage>;
   private deadLetterQueue?: DeadLetterQueue<InternalMessage>;
   private fifoGroupLocks: Map<string, boolean> = new Map(); // group_id -> locked
+  // Serializes concurrent FIFO receive scans so nack-unshift interleaving
+  // cannot corrupt per-group ordering (SQS FIFO semantics).
+  private fifoReceiveMutex: Promise<void> = Promise.resolve();
   private dlqCallback?: (envelope: Envelope<InternalMessage>) => Promise<void>;
   private leaseExpirySweepInterval?: NodeJS.Timeout;
   private isShuttingDown = false;
@@ -877,37 +880,48 @@ export class QueueInstance {
     // while preserving queue order. For standard queues, lease the batch at once.
     let leases: Array<BatchLease<InternalMessage>>;
     if (this.config.fifo_queue) {
-      leases = [];
-      const bq = this.batchedQueue as any;
-      const pendingCount = bq.pendingCount?.() ?? bq.pending?.length ?? 0;
-      const skipped: Array<BatchLease<InternalMessage>> = [];
+      // Acquire mutex so concurrent receivers don't interleave nack-unshifts,
+      // which would corrupt per-group ordering.
+      let release!: () => void;
+      const prev = this.fifoReceiveMutex;
+      this.fifoReceiveMutex = new Promise<void>((r) => { release = r; });
+      await prev;
 
-      for (let i = 0; i < pendingCount && leases.length < maxMessages; i++) {
-        const batch = await this.batchedQueue.leaseBatch('worker', {
-          maxMessages: 1,
-          durationMs: visibilityTimeout * 1000,
-          nowMs: Date.now(),
-        });
-        if (batch.length === 0) break;
-        const lease = batch[0];
-        const msg = lease.envelope.body;
-        const gid = msg.message_group_id;
+      try {
+        leases = [];
+        const bq = this.batchedQueue as any;
+        const pendingCount = bq.pendingCount?.() ?? bq.pending?.length ?? 0;
+        const skipped: Array<BatchLease<InternalMessage>> = [];
 
-        if (gid && (this.fifoGroupLocks.get(gid) || processedGroups.has(gid))) {
-          skipped.push(lease);
-          continue;
+        for (let i = 0; i < pendingCount && leases.length < maxMessages; i++) {
+          const batch = await this.batchedQueue.leaseBatch('worker', {
+            maxMessages: 1,
+            durationMs: visibilityTimeout * 1000,
+            nowMs: Date.now(),
+          });
+          if (batch.length === 0) break;
+          const lease = batch[0];
+          const msg = lease.envelope.body;
+          const gid = msg.message_group_id;
+
+          if (gid && (this.fifoGroupLocks.get(gid) || processedGroups.has(gid))) {
+            skipped.push(lease);
+            continue;
+          }
+
+          if (gid) {
+            this.fifoGroupLocks.set(gid, true);
+            processedGroups.add(gid);
+          }
+          leases.push(lease);
         }
 
-        if (gid) {
-          this.fifoGroupLocks.set(gid, true);
-          processedGroups.add(gid);
+        // Return skipped messages to the queue in reverse order to preserve ordering
+        for (let i = skipped.length - 1; i >= 0; i--) {
+          await this.batchedQueue.nackBatch([skipped[i]], { retry: true });
         }
-        leases.push(lease);
-      }
-
-      // Return skipped messages to the queue in reverse order to preserve ordering
-      for (let i = skipped.length - 1; i >= 0; i--) {
-        await this.batchedQueue.nackBatch([skipped[i]], { retry: true });
+      } finally {
+        release();
       }
     } else {
       leases = await this.batchedQueue.leaseBatch('worker', {
