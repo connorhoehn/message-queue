@@ -220,8 +220,8 @@ export class QueueInstance {
       throw new Error('Message body exceeds max size');
     }
 
-    // Schema validation (if wired)
-    if (this.schemaValidator && this.config.message_schema) {
+    // Schema validation (if wired and a schema is registered for this queue)
+    if (this.schemaValidator && this.schemaValidator.hasSchema(this.config.queue_name)) {
       const result = this.schemaValidator.validate(this.config.queue_name, message_body);
       if (!result.valid) {
         throw new Error(`SchemaValidationError: ${result.errors?.join(', ') ?? 'invalid'}`);
@@ -788,6 +788,12 @@ export class QueueInstance {
           { message_id: internalMessage.message_id, queue: this.config.queue_name },
           'Message moved to DLQ (max receive count exceeded)'
         );
+
+        // Stamp DLQ provenance metadata before routing
+        internalMessage.system_attributes.SourceQueue = this.config.queue_name;
+        internalMessage.system_attributes.OriginalSentTimestamp =
+          internalMessage.sent_timestamp ?? new Date().toISOString();
+        internalMessage.system_attributes.OriginalMessageId = internalMessage.message_id;
 
         // Move to DLQ
         if (this.dlqCallback) {

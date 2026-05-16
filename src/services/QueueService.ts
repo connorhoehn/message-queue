@@ -995,6 +995,22 @@ export class QueueService {
     return consumerGroupManager.getGroupInfo(groupId);
   }
 
+  async shutdown(timeoutMs?: number): Promise<void> {
+    return this.shutdownAll(timeoutMs);
+  }
+
+  setQueueSchema(queueName: string, schema: object): void {
+    this.schemaValidator.setSchema(queueName, schema);
+  }
+
+  getQueueSchema(queueName: string): object | null {
+    return this.schemaValidator.getSchema(queueName);
+  }
+
+  clearQueueSchema(queueName: string): void {
+    this.schemaValidator.clearSchema(queueName);
+  }
+
   async shutdownAll(timeoutMs?: number): Promise<void> {
     // Shutdown all queue instances
     const shutdownPromises = Array.from(this.queues.values()).map((queue) => queue.shutdown());

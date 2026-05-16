@@ -36,7 +36,7 @@ export function errorHandler(
   let errorCode = 'InternalError';
 
   if (err.message.includes('Invalid receipt handle')) {
-    statusCode = 400;
+    statusCode = 404;
     errorCode = 'InvalidReceiptHandle';
   } else if (err.message.includes('does not exist')) {
     statusCode = 404;
@@ -56,7 +56,7 @@ export function errorHandler(
   } else if (err.message === 'DuplicateMessage') {
     statusCode = 400;
     errorCode = 'DuplicateMessage';
-  } else if (err.message.includes('Schema validation failed')) {
+  } else if (err.message.includes('Schema validation failed') || err.message.startsWith('SchemaValidationError')) {
     statusCode = 400;
     errorCode = 'SchemaValidationError';
   }

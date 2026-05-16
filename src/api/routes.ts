@@ -118,6 +118,14 @@ export function createQueueRoutes(
         queue_name: req.params.queueName,
         attribute_names: req.query.attributes as string[] | undefined,
       });
+      // Add snake_case aliases alongside the PascalCase keys for compatibility
+      const attrs = response.attributes as Record<string, unknown>;
+      if (attrs.ApproximateNumberOfMessages !== undefined)
+        attrs.approximate_number_of_messages = parseInt(attrs.ApproximateNumberOfMessages as string, 10);
+      if (attrs.ApproximateNumberOfMessagesNotVisible !== undefined)
+        attrs.approximate_number_of_messages_not_visible = parseInt(attrs.ApproximateNumberOfMessagesNotVisible as string, 10);
+      if (attrs.ApproximateNumberOfMessagesInDLQ !== undefined)
+        attrs.approximate_number_of_messages_in_dlq = parseInt(attrs.ApproximateNumberOfMessagesInDLQ as string, 10);
       res.json(response);
     } catch (err) {
       next(err);
@@ -153,6 +161,42 @@ export function createQueueRoutes(
   router.patch('/queues/:queueName/attributes', authManager.requireAdminPermission(), async (req, res, next) => {
     try {
       await queueService.setQueueAttributes(req.params.queueName, req.body);
+      res.json({ success: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Per-queue inline JSON Schema — set, get, delete
+  router.put('/queues/:queueName/schema', authManager.requireAdminPermission(), async (req, res, next) => {
+    try {
+      if (!req.body || typeof req.body !== 'object') {
+        res.status(400).json({ error: 'Request body must be a JSON Schema object' });
+        return;
+      }
+      queueService.setQueueSchema(req.params.queueName, req.body);
+      res.json({ success: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/queues/:queueName/schema', async (req, res, next) => {
+    try {
+      const schema = queueService.getQueueSchema(req.params.queueName);
+      if (!schema) {
+        res.status(404).json({ error: 'No schema configured for this queue' });
+        return;
+      }
+      res.json({ schema });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/queues/:queueName/schema', authManager.requireAdminPermission(), async (req, res, next) => {
+    try {
+      queueService.clearQueueSchema(req.params.queueName);
       res.json({ success: true });
     } catch (err) {
       next(err);
@@ -375,6 +419,26 @@ export function createQueueRoutes(
         return;
       }
 
+      res.json(response);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // POST /queues/:queueName/messages/receive — body-based alternative to GET
+  router.post('/queues/:queueName/messages/receive', authManager.requireReceivePermission(), quotaEnforcer.receiveQuotaCheck(), async (req, res, next) => {
+    try {
+      validateQueueName(req.params.queueName);
+      const { max_number_of_messages, visibility_timeout, wait_time_seconds, consumer_group_id } = req.body ?? {};
+      if (max_number_of_messages !== undefined) validateMaxMessages(max_number_of_messages);
+      if (visibility_timeout !== undefined) validateVisibilityTimeout(visibility_timeout);
+      const response = await queueService.receiveMessage({
+        queue_name: req.params.queueName,
+        max_number_of_messages,
+        visibility_timeout,
+        wait_time_seconds,
+        consumer_group_id,
+      });
       res.json(response);
     } catch (err) {
       next(err);
