@@ -352,46 +352,132 @@ export class QueueInstance {
   }
 
   async sendMessageBatch(request: SendMessageBatchRequest): Promise<SendMessageBatchResponse> {
+    if (this.isShuttingDown) {
+      throw new Error('Queue is shutting down');
+    }
+
     const successful: SendMessageBatchResultEntry[] = [];
     const failed: BatchResultErrorEntry[] = [];
+    const immediateItems: Array<{
+      id: string;
+      envelope: Envelope<InternalMessage>;
+      md5: string;
+      seqNum?: string;
+    }> = [];
 
     for (const entry of request.entries) {
       try {
-        const response = await this.sendMessage({
-          queue_name: request.queue_name,
-          message_body: entry.message_body,
-          message_attributes: entry.message_attributes,
-          delay_seconds: entry.delay_seconds,
-          message_group_id: entry.message_group_id,
-          message_deduplication_id: entry.message_deduplication_id,
-        });
+        if (Buffer.byteLength(entry.message_body, 'utf8') > this.config.max_message_size_bytes) {
+          throw new Error('Message body exceeds max size');
+        }
 
-        successful.push({
-          id: entry.id,
-          message_id: response.message_id,
-          md5_of_message_body: response.md5_of_message_body,
-          md5_of_message_attributes: response.md5_of_message_attributes,
-          sequence_number: response.sequence_number,
-        });
+        if (this.schemaValidator && this.schemaValidator.hasSchema(this.config.queue_name)) {
+          const result = this.schemaValidator.validate(this.config.queue_name, entry.message_body);
+          if (!result.valid) {
+            throw new Error(`SchemaValidationError: ${result.errors?.join(', ') ?? 'invalid'}`);
+          }
+        }
+
+        if (this.config.fifo_queue && !entry.message_group_id) {
+          throw new Error('message_group_id is required for FIFO queues');
+        }
+
+        const message_id = uuidv4();
+        let dedup_id = entry.message_deduplication_id;
+
+        if (this.config.fifo_queue) {
+          if (!dedup_id && this.config.content_based_deduplication) {
+            dedup_id = crypto.createHash('md5').update(entry.message_body).digest('hex');
+          } else if (!dedup_id) {
+            throw new Error('message_deduplication_id required when content_based_deduplication is false');
+          }
+          const dedupResult = this.dedupStore.putIfAbsent(dedup_id, message_id, 300000);
+          if (!dedupResult.reserved) {
+            throw new Error('DuplicateMessage');
+          }
+        }
+
+        const md5_of_body = crypto.createHash('md5').update(entry.message_body).digest('hex');
+
+        const internalMessage: InternalMessage = {
+          message_id,
+          body: entry.message_body,
+          attributes: entry.message_attributes
+            ? Object.fromEntries(
+                Object.entries(entry.message_attributes).map(([k, v]) => [
+                  k,
+                  v.string_value ?? v.binary_value?.toString('base64') ?? '',
+                ])
+              )
+            : {},
+          system_attributes: { SentTimestamp: Date.now().toString(), SenderId: 'system' },
+          md5_of_body,
+          sent_timestamp: new Date().toISOString(),
+          approximate_receive_count: 0,
+          message_group_id: entry.message_group_id,
+          message_deduplication_id: dedup_id,
+        };
+
+        if (this.config.fifo_queue) {
+          internalMessage.sequence_number = (++this.sequenceCounter).toString();
+        }
+
+        const effectiveDelay = entry.delay_seconds ?? this.config.delay_seconds;
+        const delayUntilMs = effectiveDelay > 0 ? Date.now() + effectiveDelay * 1000 : undefined;
+
+        const envelope: Envelope<InternalMessage> = {
+          id: message_id,
+          body: internalMessage,
+          attributes: internalMessage.attributes,
+          enqueuedAtMs: Date.now(),
+          attemptCount: 0,
+          groupId: entry.message_group_id,
+          dedupKey: dedup_id,
+          delayUntilMs,
+        };
+
+        if (delayUntilMs && delayUntilMs > Date.now()) {
+          this.delayedStore.add(envelope);
+          successful.push({
+            id: entry.id,
+            message_id,
+            md5_of_message_body: md5_of_body,
+            sequence_number: internalMessage.sequence_number,
+          });
+        } else {
+          immediateItems.push({ id: entry.id, envelope, md5: md5_of_body, seqNum: internalMessage.sequence_number });
+        }
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unknown error';
         let code = 'SendMessageFailed';
-        if (message === 'Message body exceeds max size') {
-          code = 'MessageTooLarge';
-        } else if (message === 'DuplicateMessage') {
-          code = 'DuplicateMessage';
-        } else if (message.startsWith('SchemaValidationError')) {
-          code = 'SchemaValidationError';
-        } else if (message.includes('message_group_id') || message.includes('message_deduplication_id')) {
-          code = 'InvalidParameterValue';
-        }
-        failed.push({
-          id: entry.id,
-          sender_fault: true,
-          code,
-          message,
-        });
+        if (message === 'Message body exceeds max size') code = 'MessageTooLarge';
+        else if (message === 'DuplicateMessage') code = 'DuplicateMessage';
+        else if (message.startsWith('SchemaValidationError')) code = 'SchemaValidationError';
+        else if (message.includes('message_group_id') || message.includes('message_deduplication_id')) code = 'InvalidParameterValue';
+        failed.push({ id: entry.id, sender_fault: true, code, message });
       }
+    }
+
+    if (immediateItems.length > 0) {
+      const envelopes = immediateItems.map((item) => item.envelope);
+      const result = await this.batchedQueue.enqueueBatch(envelopes);
+      const failedIds = new Set(result.failed.map((f: any) => f.id));
+
+      for (const item of immediateItems) {
+        if (failedIds.has(item.envelope.id)) {
+          const batchFail = result.failed.find((f: any) => f.id === item.envelope.id);
+          failed.push({ id: item.id, sender_fault: false, code: 'EnqueueFailed', message: batchFail?.reason ?? 'Enqueue failed' });
+        } else {
+          successful.push({
+            id: item.id,
+            message_id: item.envelope.id,
+            md5_of_message_body: item.md5,
+            sequence_number: item.seqNum,
+          });
+          await this.fanOutToGroups(item.envelope);
+        }
+      }
+      this.waitEmitter.emit('message-available');
     }
 
     logger.debug(

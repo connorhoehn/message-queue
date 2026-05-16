@@ -69,12 +69,12 @@ describe('errorHandler', () => {
     });
   });
 
-  it('should map "Invalid receipt handle" to 400', () => {
+  it('should map "Invalid receipt handle" to 404', () => {
     const error = new Error('Invalid receipt handle');
 
     errorHandler(error, mockRequest as Request, mockResponse as Response, mockNext);
 
-    expect(statusCalls).toContain(400);
+    expect(statusCalls).toContain(404);
     expect(jsonCalls[0]).toEqual({
       error_code: 'InvalidReceiptHandle',
       error_message: 'Invalid receipt handle',

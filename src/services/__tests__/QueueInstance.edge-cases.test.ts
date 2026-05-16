@@ -161,6 +161,7 @@ describe('QueueInstance edge cases', () => {
     it('should reject batch entries with schema validation failures', async () => {
       const mockSchemaValidator = {
         setSchema: jest.fn(),
+        hasSchema: jest.fn().mockReturnValue(true),
         validate: jest.fn()
           .mockReturnValueOnce({ valid: false, errors: ['Missing required field: orderId'] })
           .mockReturnValueOnce({ valid: true })
