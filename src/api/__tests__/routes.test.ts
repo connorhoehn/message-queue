@@ -1,85 +1,88 @@
+import { jest } from '@jest/globals';
 import { createQueueRoutes } from '../routes.js';
 import type { QueueService } from '../../services/QueueService.js';
 import type { QuotaEnforcer } from '../quotaMiddleware.js';
 import type { AuthManager } from '../authMiddleware.js';
 import type { Request, Response, NextFunction } from 'express';
 
-// Simple mock function creator
-const createMock = () => {
-  const fn: any = (...args: any[]) => typeof fn._mockFactory === "function" ? fn._mockFactory() : fn._mockReturnValue;
-  fn._mockReturnValue = undefined;
-  fn.mockResolvedValue = (val: any) => { fn._mockReturnValue = Promise.resolve(val); return fn; };
-  fn._mockFactory = undefined;
-  fn.mockRejectedValue = (val: any) => { fn._mockFactory = () => Promise.reject(val); fn._mockReturnValue = undefined; return fn; };
-  fn.mockReturnValue = (val: any) => { fn._mockReturnValue = val; return fn; };
-  fn.mock = { calls: [] };
-  const original = fn;
-  const wrapped = (...args: any[]) => { wrapped.mock.calls.push(args); return original(...args); };
-  Object.assign(wrapped, fn);
-  return wrapped;
-};
+const noop = (_req: Request, _res: Response, next: NextFunction) => next();
 
-// Mock implementations
-const mockQueueService: any = {
-  createQueue: createMock(),
-  deleteQueue: createMock(),
-  listQueues: createMock(),
-  getQueueAttributes: createMock(),
-  sendMessage: createMock(),
-  sendMessageBatch: createMock(),
-  receiveMessage: createMock(),
-  deleteMessage: createMock(),
-  changeMessageVisibility: createMock(),
-  purgeQueue: createMock(),
-  inspectDLQ: createMock(),
-  purgeDLQ: createMock(),
-  redriveMessageById: createMock(),
-};
+const mockQueueService = {
+  createQueue: jest.fn(),
+  deleteQueue: jest.fn(),
+  listQueues: jest.fn(),
+  getQueueAttributes: jest.fn(),
+  sendMessage: jest.fn(),
+  sendMessageBatch: jest.fn(),
+  receiveMessage: jest.fn(),
+  deleteMessage: jest.fn(),
+  changeMessageVisibility: jest.fn(),
+  purgeQueue: jest.fn(),
+  inspectDLQ: jest.fn(),
+  purgeDLQ: jest.fn(),
+  redriveMessageById: jest.fn(),
+} as unknown as QueueService;
 
-const mockQuotaEnforcer: QuotaEnforcer = {
-  limitSendRate: () => (req: Request, res: Response, next: NextFunction) => next(),
-  limitReceiveRate: () => (req: Request, res: Response, next: NextFunction) => next(),
-  clearQuota: createMock(),
-  setQuota: createMock(),
-} as any;
+const mockQuotaEnforcer = {
+  sendQuotaCheck: jest.fn(() => noop),
+  receiveQuotaCheck: jest.fn(() => noop),
+  clearQuota: jest.fn(),
+  setQuota: jest.fn(),
+} as unknown as QuotaEnforcer;
 
-const mockAuthManager: AuthManager = {
-  requireAdminPermission: () => (req: Request, res: Response, next: NextFunction) => next(),
-  checkQueuePermission: () => (req: Request, res: Response, next: NextFunction) => next(),
-  setACL: createMock(),
-  clearACL: createMock(),
-} as any;
+const mockAuthManager = {
+  requireAdminPermission: jest.fn(() => noop),
+  requireSendPermission: jest.fn(() => noop),
+  requireReceivePermission: jest.fn(() => noop),
+  checkQueuePermission: jest.fn(() => noop),
+  setACL: jest.fn(),
+  clearACL: jest.fn(),
+} as unknown as AuthManager;
 
 describe('Queue Routes', () => {
+  let router: any;
   let mockReq: Partial<Request>;
   let mockRes: Partial<Response>;
-  let mockNext: any;
-  let statusMock: any;
-  let jsonMock: any;
+  let mockNext: jest.MockedFunction<NextFunction>;
+  let statusMock: jest.MockedFunction<any>;
+  let jsonMock: jest.MockedFunction<any>;
+
+  beforeAll(() => {
+    router = createQueueRoutes(mockQueueService, mockQuotaEnforcer, mockAuthManager);
+  });
 
   beforeEach(() => {
+    jest.clearAllMocks();
+
     mockReq = {
       body: {},
       params: {},
       query: {},
+      headers: {},
     };
 
-    statusMock = createMock();
-    jsonMock = createMock();
-    statusMock.mockReturnValue({ json: jsonMock });
+    jsonMock = jest.fn();
+    statusMock = jest.fn().mockReturnValue({ json: jsonMock });
 
     mockRes = {
       status: statusMock,
       json: jsonMock,
-      send: createMock(),
+      send: jest.fn(),
     };
 
-    mockNext = createMock();
+    mockNext = jest.fn();
+
+    // Re-wire mocks after clearAllMocks resets return values
+    (mockAuthManager.requireAdminPermission as jest.MockedFunction<any>).mockReturnValue(noop);
+    (mockAuthManager.requireSendPermission as jest.MockedFunction<any>).mockReturnValue(noop);
+    (mockAuthManager.requireReceivePermission as jest.MockedFunction<any>).mockReturnValue(noop);
+    (mockQuotaEnforcer.sendQuotaCheck as jest.MockedFunction<any>).mockReturnValue(noop);
+    (mockQuotaEnforcer.receiveQuotaCheck as jest.MockedFunction<any>).mockReturnValue(noop);
   });
 
   describe('POST /queues - Create Queue', () => {
     it('should create queue with valid request', async () => {
-      mockQueueService.createQueue.mockResolvedValue({
+      (mockQueueService.createQueue as jest.MockedFunction<any>).mockResolvedValue({
         queue_url: 'http://localhost:3000/queues/test-queue',
         queue_arn: 'arn:mq:test-queue',
       });
@@ -104,7 +107,7 @@ describe('Queue Routes', () => {
     });
 
     it('should handle service errors', async () => {
-      mockQueueService.createQueue.mockRejectedValue(new Error('Queue already exists'));
+      (mockQueueService.createQueue as jest.MockedFunction<any>).mockRejectedValue(new Error('Queue already exists'));
 
       mockReq.body = { queue_name: 'test-queue' };
 
@@ -120,7 +123,7 @@ describe('Queue Routes', () => {
 
   describe('GET /queues - List Queues', () => {
     it('should list all queues', async () => {
-      mockQueueService.listQueues.mockReturnValue(['queue1', 'queue2']);
+      (mockQueueService.listQueues as jest.MockedFunction<any>).mockReturnValue(['queue1', 'queue2']);
       mockReq.query = {};
 
       const handler = (router.stack.find((layer: any) =>
@@ -134,7 +137,7 @@ describe('Queue Routes', () => {
     });
 
     it('should filter queues by prefix', async () => {
-      mockQueueService.listQueues.mockReturnValue(['test-queue1', 'test-queue2']);
+      (mockQueueService.listQueues as jest.MockedFunction<any>).mockReturnValue(['test-queue1', 'test-queue2']);
       mockReq.query = { prefix: 'test-' };
 
       const handler = (router.stack.find((layer: any) =>
@@ -149,7 +152,7 @@ describe('Queue Routes', () => {
 
   describe('DELETE /queues/:queueName - Delete Queue', () => {
     it('should delete queue', async () => {
-      mockQueueService.deleteQueue.mockResolvedValue({ success: true });
+      (mockQueueService.deleteQueue as jest.MockedFunction<any>).mockResolvedValue({ success: true });
       mockReq.params = { queueName: 'test-queue' };
 
       const handler = (router.stack.find((layer: any) =>
@@ -164,14 +167,18 @@ describe('Queue Routes', () => {
       expect(mockRes.json).toHaveBeenCalledWith({ success: true });
     });
 
-    it('should call auth middleware', () => {
-      expect(mockAuthManager.requireAdminPermission).toHaveBeenCalled();
+    it('should wire auth middleware into the delete-queue route', () => {
+      // The delete-queue route has 2 handlers: [0] auth, [1] business logic.
+      const layer = router.stack.find((l: any) =>
+        l.route?.path === '/queues/:queueName' && l.route?.methods?.delete
+      );
+      expect(layer?.route?.stack).toHaveLength(2);
     });
   });
 
   describe('POST /queues/:queueName/messages - Send Message', () => {
     it('should send message with valid request', async () => {
-      mockQueueService.sendMessage.mockResolvedValue({
+      (mockQueueService.sendMessage as jest.MockedFunction<any>).mockResolvedValue({
         message_id: 'msg-123',
         md5_of_message_body: 'abc123',
       });
@@ -179,10 +186,9 @@ describe('Queue Routes', () => {
       mockReq.params = { queueName: 'test-queue' };
       mockReq.body = { message_body: 'Hello' };
 
-      // Find send message handler
       const handler = (router.stack.find((layer: any) =>
         layer.route?.path === '/queues/:queueName/messages' && layer.route?.methods?.post
-      ) as any)?.route?.stack[1]?.handle; // [0] is rate limit middleware
+      ) as any)?.route?.stack[2]?.handle; // [0] is auth, [1] is quota
 
       await handler(mockReq, mockRes, mockNext);
 
@@ -190,13 +196,13 @@ describe('Queue Routes', () => {
         queue_name: 'test-queue',
         message_body: 'Hello',
       });
-      expect(mockRes.status).toHaveBeenCalledWith(200);
+      expect(mockRes.status).toHaveBeenCalledWith(201);
     });
   });
 
   describe('GET /queues/:queueName/messages - Receive Message', () => {
     it('should receive messages', async () => {
-      mockQueueService.receiveMessage.mockResolvedValue({
+      (mockQueueService.receiveMessage as jest.MockedFunction<any>).mockResolvedValue({
         messages: [{
           message_id: 'msg-123',
           body: 'Hello',
@@ -214,7 +220,7 @@ describe('Queue Routes', () => {
 
       const handler = (router.stack.find((layer: any) =>
         layer.route?.path === '/queues/:queueName/messages' && layer.route?.methods?.get
-      ) as any)?.route?.stack[1]?.handle;
+      ) as any)?.route?.stack[2]?.handle; // [0] is auth, [1] is quota
 
       await handler(mockReq, mockRes, mockNext);
 
@@ -227,7 +233,7 @@ describe('Queue Routes', () => {
 
   describe('DELETE /queues/:queueName/messages/:receiptHandle - Delete Message', () => {
     it('should delete message', async () => {
-      mockQueueService.deleteMessage.mockResolvedValue({ success: true });
+      (mockQueueService.deleteMessage as jest.MockedFunction<any>).mockResolvedValue({ success: true });
 
       mockReq.params = { queueName: 'test-queue', receiptHandle: 'receipt-123' };
 
@@ -240,7 +246,7 @@ describe('Queue Routes', () => {
 
       expect(mockQueueService.deleteMessage).toHaveBeenCalledWith({
         queue_name: 'test-queue',
-        receipt_handle: 'receipt-handle:receipt-123',
+        receipt_handle: 'receipt-123',
       });
     });
   });

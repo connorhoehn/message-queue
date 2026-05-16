@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { fetchQueues, fetchQueueAttributes, fetchQueueInspection } from '../api';
+import { fetchQueues, fetchQueueInspection } from '../api';
 import type { Queue } from '../types';
 import './QueueList.css';
 
@@ -57,10 +57,7 @@ export default function QueueList() {
       const queueDetails = await Promise.all(
         queueNames.map(async (name) => {
           try {
-            const [attrs, inspection] = await Promise.all([
-              fetchQueueAttributes(name),
-              fetchQueueInspection(name),
-            ]);
+            const inspection = await fetchQueueInspection(name);
 
             return {
               name,

@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { fetchConsumerGroup, fetchConsumerGroupOffsets, fetchQueueInspection } from '../api';
+import { fetchConsumerGroup, fetchConsumerGroupOffsets } from '../api';
 import './ConsumerGroupMonitor.css';
 
 interface ConsumerGroupInfo {
@@ -29,8 +29,6 @@ export default function ConsumerGroupMonitor() {
         fetchConsumerGroupOffsets(groupId),
       ]);
 
-      // Calculate lag (simplified - would need queue depth per partition)
-      const totalOffset = Object.values(offsetsRes.offsets).reduce((sum, offset) => sum + offset, 0);
       const lag = 0; // Placeholder - real calculation would need queue depth
 
       setGroupInfo({

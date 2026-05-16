@@ -11,11 +11,6 @@ interface MetricDataPoint {
   queueDepth: number;
 }
 
-interface QueueMetrics {
-  queueName: string;
-  history: MetricDataPoint[];
-}
-
 function parsePrometheusMetrics(text: string): Record<string, number> {
   const metrics: Record<string, number> = {};
   const lines = text.split('\n');

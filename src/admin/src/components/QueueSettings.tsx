@@ -37,7 +37,7 @@ function QueueSettings() {
       setLoading(true);
       setError(null);
       const response = await fetchQueueAttributes(queueName);
-      const attrs = response.attributes;
+      const attrs = response.attributes as unknown as QueueAttributes;
       setAttributes(attrs);
       setOriginalAttributes(attrs);
     } catch (err: any) {
@@ -79,7 +79,7 @@ function QueueSettings() {
     try {
       setSaving(true);
       setError(null);
-      await setQueueAttributes(queueName, attributes);
+      await setQueueAttributes(queueName, attributes as any);
       setSuccess(true);
       setOriginalAttributes(attributes);
       setShowConfirmation(false);
