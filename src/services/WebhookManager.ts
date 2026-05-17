@@ -185,18 +185,25 @@ export class WebhookManager {
 
     // Process ready retries
     for (const attempt of readyToRetry) {
-      const subscription = this.findSubscriptionById(attempt.webhookId);
-      if (!subscription) {
+      const found = this.findSubscriptionById(attempt.webhookId);
+      if (!found) {
         logger.debug({ webhook_id: attempt.webhookId }, 'Webhook subscription no longer exists, dropping retry');
         continue;
       }
+      const { subscription, queueName } = found;
 
       const success = await this.deliverWebhook(subscription.url, attempt.payload);
 
       if (!success) {
         if (attempt.attemptCount >= this.maxRetries) {
           logger.error(
-            { webhook_id: attempt.webhookId, url: subscription.url, attempts: attempt.attemptCount },
+            {
+              queueName,
+              webhook_id: attempt.webhookId,
+              url: subscription.url,
+              attempts: attempt.attemptCount,
+              event: attempt.payload.event,
+            },
             'Webhook delivery failed after max retries'
           );
         } else {
@@ -222,10 +229,12 @@ export class WebhookManager {
     }
   }
 
-  private findSubscriptionById(webhookId: string): WebhookSubscription | null {
-    for (const queueWebhooks of this.subscriptions.values()) {
+  private findSubscriptionById(
+    webhookId: string,
+  ): { subscription: WebhookSubscription; queueName: string } | null {
+    for (const [queueName, queueWebhooks] of this.subscriptions.entries()) {
       const subscription = queueWebhooks.get(webhookId);
-      if (subscription) return subscription;
+      if (subscription) return { subscription, queueName };
     }
     return null;
   }

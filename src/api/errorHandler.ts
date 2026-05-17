@@ -6,11 +6,26 @@ import { ValidationException } from './validation.js';
 
 export function errorHandler(
   err: Error & { type?: string; status?: number },
-  _req: Request,
+  req: Request,
   res: Response,
   _next: NextFunction
 ): void {
-  logger.error({ err }, 'Request error');
+  const params = (req.params ?? {}) as Record<string, string | undefined>;
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  logger.error(
+    {
+      err,
+      method: req.method,
+      path: req.path,
+      queueName:
+        params.queueName ??
+        (typeof body.queue_name === 'string' ? body.queue_name : undefined),
+      messageId:
+        params.messageId ??
+        (typeof body.message_id === 'string' ? body.message_id : undefined),
+    },
+    'Request error',
+  );
 
   // Handle Express body-parser errors
   if (err.type === 'entity.too.large' || err.status === 413) {

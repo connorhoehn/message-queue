@@ -815,7 +815,12 @@ export class QueueInstance {
           bodyToReturn = decompressed_buffer.toString('utf8');
         } catch (err) {
           logger.error(
-            { message_id: internalMessage.message_id, groupId, error: err },
+            {
+              queueName: this.config.queue_name,
+              messageId: internalMessage.message_id,
+              consumerGroup: groupId,
+              error: err,
+            },
             'Failed to decompress message (group path)',
           );
           throw new Error('Failed to decompress message');
@@ -995,7 +1000,11 @@ export class QueueInstance {
           bodyToReturn = decompressed_buffer.toString('utf8');
         } catch (err) {
           logger.error(
-            { message_id: internalMessage.message_id, error: err },
+            {
+              queueName: this.config.queue_name,
+              messageId: internalMessage.message_id,
+              error: err,
+            },
             'Failed to decompress message'
           );
           throw new Error('Failed to decompress message');
