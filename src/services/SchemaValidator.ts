@@ -179,12 +179,17 @@ export class SchemaValidator {
    * Caches the schema on first use; subsequent calls for the same
    * (eventName, version) pair hit the cache.  Separate from the
    * queue-keyed `setSchema/validate` API so the two coexist.
+   *
+   * Accepts either a JSON-encoded string (publish-side: raw message
+   * body) or an already-deserialized value (receive-side: the
+   * `payload` field already lifted out of the EventEnvelope).
+   * Strings are JSON.parse'd; any other value is validated as-is.
    */
   validateEvent(
     eventName: string,
     version: number,
     schema: object,
-    messageBody: string,
+    bodyOrPayload: unknown,
   ): { valid: boolean; errors?: Array<{ path: string; message: string }> } {
     const key = `event:${eventName}@${version}`;
 
@@ -193,13 +198,17 @@ export class SchemaValidator {
     }
 
     let parsed: unknown;
-    try {
-      parsed = JSON.parse(messageBody);
-    } catch {
-      return {
-        valid: false,
-        errors: [{ path: '/', message: 'message_body must be valid JSON when schema validation is enabled' }],
-      };
+    if (typeof bodyOrPayload === 'string') {
+      try {
+        parsed = JSON.parse(bodyOrPayload);
+      } catch {
+        return {
+          valid: false,
+          errors: [{ path: '/', message: 'message_body must be valid JSON when schema validation is enabled' }],
+        };
+      }
+    } else {
+      parsed = bodyOrPayload;
     }
 
     const cachedSchema = this.eventSchemas.get(key)!;

@@ -236,4 +236,63 @@ describe('SchemaValidator', () => {
     expect(invalidResult.valid).toBe(false);
     expect(invalidResult.errors).toBeDefined();
   });
+
+  // validateEvent — Phase 5 (publish-side) + Phase 21-c (receive-side).
+  // Accepts either a JSON-encoded string (publish path) or an already-
+  // deserialized payload (receive path). Both inputs must validate
+  // against the same schema with the same result.
+  describe('validateEvent', () => {
+    const schema = {
+      type: 'object',
+      properties: {
+        orderId: { type: 'string' },
+        amount: { type: 'number' },
+      },
+      required: ['orderId', 'amount'],
+    };
+
+    it('validates a JSON-encoded string body (publish-side)', () => {
+      const result = validator.validateEvent(
+        'order.created',
+        1,
+        schema,
+        JSON.stringify({ orderId: 'o1', amount: 42 }),
+      );
+      expect(result.valid).toBe(true);
+      expect(result.errors).toBeUndefined();
+    });
+
+    it('validates an already-parsed payload object (receive-side)', () => {
+      const result = validator.validateEvent(
+        'order.created',
+        1,
+        schema,
+        { orderId: 'o1', amount: 42 },
+      );
+      expect(result.valid).toBe(true);
+      expect(result.errors).toBeUndefined();
+    });
+
+    it('reports invalid when an already-parsed payload fails the schema', () => {
+      const result = validator.validateEvent(
+        'order.created',
+        1,
+        schema,
+        { orderId: 'o1' }, // missing required `amount`
+      );
+      expect(result.valid).toBe(false);
+      expect(result.errors).toBeDefined();
+      expect(result.errors!.length).toBeGreaterThan(0);
+    });
+
+    it('reports invalid-JSON only for malformed string input, not for objects', () => {
+      const stringResult = validator.validateEvent('order.created', 1, schema, 'not json{');
+      expect(stringResult.valid).toBe(false);
+      expect(stringResult.errors?.[0]?.message).toMatch(/valid JSON/);
+
+      // Objects skip the JSON.parse path entirely.
+      const objectResult = validator.validateEvent('order.created', 1, schema, { orderId: 'o1', amount: 42 });
+      expect(objectResult.valid).toBe(true);
+    });
+  });
 });
