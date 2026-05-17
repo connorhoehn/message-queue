@@ -14,6 +14,14 @@ export async function httpGet(path: string): Promise<unknown> {
   return response.json();
 }
 
+export async function httpGetText(path: string): Promise<string> {
+  const response = await fetch(`${baseUrl}${path}`);
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+  return response.text();
+}
+
 export async function httpPost(path: string, body: unknown): Promise<unknown> {
   const response = await fetch(`${baseUrl}${path}`, {
     method: 'POST',
