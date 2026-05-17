@@ -7,7 +7,6 @@
 import {
   CrossDCReplicator,
   InMemoryCrossDCCursorStore,
-  InMemoryChangeFeed,
 } from 'distributed-core/replication';
 import type { CrossDCReplicatorOptions, ChangeFeed, Mutation } from 'distributed-core/replication';
 import logger from '../logger.js';

@@ -1,7 +1,7 @@
 // Global endpoint-level rate limiting middleware
 
 import { Request, Response, NextFunction } from 'express';
-import { InMemoryQuotaManager, type QuotaLimits } from 'distributed-core/messaging-queue';
+import { InMemoryQuotaManager } from 'distributed-core/messaging-queue';
 import logger from '../logger.js';
 
 export interface EndpointRateLimitConfig {
