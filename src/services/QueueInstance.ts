@@ -984,7 +984,10 @@ export class QueueInstance {
             totalAttempts: approximate_receive_count,
           });
         }
-        metricsCollector.incrementMessagesSentToDlq();
+        metricsCollector.incrementDlqRouted(
+          this.config.queue_name,
+          'max_receive_count_exceeded',
+        );
 
         // Complete (remove from main queue)
         await this.batchedQueue.completeBatch([lease]);

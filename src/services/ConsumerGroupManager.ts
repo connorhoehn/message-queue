@@ -188,7 +188,7 @@ export class ConsumerGroupManager {
     this.heartbeatTracker.get(groupId)!.set(consumerId, Date.now());
 
     // Increment rebalance metric (join triggers rebalance in distributed-core)
-    metricsCollector.incrementConsumerGroupRebalance();
+    metricsCollector.incrementConsumerGroupRebalance(groupId);
 
     logger.info(
       { group_id: groupId, consumer_id: consumerId, partitions: result.partitions },
@@ -243,7 +243,7 @@ export class ConsumerGroupManager {
     }
 
     // Increment rebalance metric (leave triggers rebalance in distributed-core)
-    metricsCollector.incrementConsumerGroupRebalance();
+    metricsCollector.incrementConsumerGroupRebalance(groupId);
 
     logger.info({ group_id: groupId, consumer_id: consumerId }, 'Consumer left group');
 
