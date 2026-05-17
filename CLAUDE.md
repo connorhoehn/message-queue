@@ -15,10 +15,14 @@ message-queue is the **durable backbone (M2 platform milestone)** of the
 6-project platform. Every durable event ends up here:
 
 - `event-catalog`'s `DurableTransport` resolves to message-queue via
-  `MESSAGE_QUEUE_URL`. **Important:** queue routes are mounted under
-  `/api/v1`; consumers set `MESSAGE_QUEUE_URL=http://host:3000/api/v1`
-  so calls like `${MESSAGE_QUEUE_URL}/queues/{name}` resolve. Root-level
-  paths (`/health`, `/ready`, `/metrics`) sit outside the prefix.
+  `MESSAGE_QUEUE_URL`. **URL convention:** `MESSAGE_QUEUE_URL` is the
+  bare origin (e.g. `http://host:3000`); the `/api/v1` prefix lives in
+  the consumer's route paths, not in the env var. Consumer code
+  composes URLs as `${MESSAGE_QUEUE_URL}/api/v1/queues/{name}` for
+  queue ops, and `${MESSAGE_QUEUE_URL}/health` etc. for root-mounted
+  paths. This keeps operators out of versioning churn — when a future
+  v2 ships, consumers bump their pinned dep and the path constant
+  changes; deployments don't.
 - `platform-api`'s outbox-drainer drains the DDB outbox into message-queue.
 - Future: `platform-api` ingest source-of-truth flips here (platform-api
   Phase P4).
