@@ -766,54 +766,5 @@ export function createQueueRoutes(
     }
   });
 
-  // Admin: Get cluster rebalance status
-  router.get('/api/v1/cluster/rebalance/status', async (_req, res, next) => {
-    try {
-      const status = queueService.getRebalanceStatus();
-      res.json({
-        in_progress: status.inProgress,
-        last_completed_at: status.lastCompletedAt,
-        last_reason: status.lastReason,
-        total_transfers: status.totalTransfers,
-      });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Cluster status with replication lag
-  router.get('/api/v1/cluster/status', async (_req, res, next) => {
-    try {
-      const clusterStatus = await queueService.getClusterStatus();
-      res.json(clusterStatus);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  // Cross-DC replication endpoint - receives mutations from remote cluster
-  router.post('/api/v1/replicate', async (req, res, next) => {
-    try {
-      const { cluster_id, mutation, timestamp } = req.body;
-
-      if (!cluster_id || !mutation || !timestamp) {
-        res.status(400).json({ error: 'Missing required fields: cluster_id, mutation, timestamp' });
-        return;
-      }
-
-      // Extract queue operation from mutation and apply locally
-      // Last-write-wins conflict resolution based on timestamp
-      const applied = await queueService.applyReplicatedMutation(mutation, timestamp);
-
-      res.json({
-        success: true,
-        applied,
-        conflict: !applied, // Conflict if not applied (older mutation)
-      });
-    } catch (err) {
-      next(err);
-    }
-  });
-
   return router;
 }
