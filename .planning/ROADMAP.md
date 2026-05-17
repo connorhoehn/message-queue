@@ -9,8 +9,10 @@
 A TypeScript/Node.js SQS-compatible message queue service. Byte-pass-through
 durable transport — no schema validation at the queue layer (event-catalog
 owns schemas; message-queue owns delivery). Single-node Phase 1 shipped;
-multi-node Raft clustering Phase 2 in flight; production hardening +
-event-catalog integration in Phase 3/4.
+multi-node Raft clustering (formerly Phase 2) pivoted away from and removed
+2026-05-17 — see Phase 2 section below. Active work is Phase 4 (event-catalog
+binding) and Phase 5 (operational excellence), with Phase 3 production
+hardening backfilled as items mature.
 
 ## Platform context
 
@@ -40,34 +42,45 @@ What's done (Phase 1):
   batch operations (1–10).
 - ✅ Consumer groups with partition assignment (range + round-robin).
 - ✅ React 18 admin dashboard (Vite).
-- ✅ CLI tool (`event-catalog` bin).
-- ✅ distributed-core integration: `InMemoryBatchedQueue`, `InMemoryDedupStore`,
-  `InMemoryDelayedStore`, `InMemoryDeadLetterQueue`, `Cluster`, `RaftStateMachineBase`,
-  `MultiRaftCoordinator`, `HashPlacement`, `InMemoryQuotaManager`.
-- ✅ 79 test files (unit + integration + e2e Playwright + chaos + property + stress).
+- ✅ CLI tool (`mq` bin).
+- ✅ `distributed-core` integration (pinned `#v0.20.0`): `InMemoryBatchedQueue`,
+  `InMemoryDedupStore`, `InMemoryDelayedStore`, `InMemoryDeadLetterQueue`,
+  `HashPlacement`, `InMemoryQuotaManager`, `InMemorySchemaRegistry`,
+  `JsonSchemaValidator`. (`Cluster` / `RaftStateMachineBase` /
+  `MultiRaftCoordinator` were used by the retired Phase 2 cluster path
+  and are no longer imported.)
+- ✅ 86 jest test suites (unit + integration + e2e + property + stress
+  + benchmarks) plus a separate Playwright admin-UI e2e set.
 - ✅ OpenTelemetry tracing, Prometheus metrics, pino structured logs.
 - ✅ Tiltfile + Helm chart for K8s StatefulSet deployment.
 
-In flight (Phase 2):
+In flight (Phase 4 + Phase 5, partial):
 
-- 🔄 Raft cluster coordination (queue ownership via consensus).
-- 🔄 RaftConsumerGroup for replicated consumer-group offsets.
-- 🔄 DNS-based seed discovery for K8s.
-- 🔄 14/34 cluster integration test suites failing (timing + queue routing
-  bugs being addressed).
-- 🔄 Graceful shutdown with partition handoff (in progress).
+- ✅ Idempotent `PUT /api/v1/queues/{name}` (P4.1).
+- ✅ Operator CLI `mq admin stats [--queue=NAME]` (P5.2).
+- ✅ Prometheus counters for DLQ routing + consumer-group rebalance.
+- ✅ Structured error context (queueName, messageId, consumerGroup) on
+  `logger.error()` sites.
+- 🔄 Advisory per-queue JSON Schema declaration (P4.2).
+- 🔄 DLQ entries carry origin `EventDeclaration` reference (P4.3).
+- 🔄 Redrive contract honors idempotency keys (P4.4).
+- 🔄 Quotas user-facing surface (P5.1 — `InMemoryQuotaManager` wired; not
+  yet contracted).
 
 Gaps (the road to durable-backbone status):
 
-- ⚠ No event-catalog binding. Per-queue config (FIFO, retention, visibility,
-  partition key) is set at queue-create time but is not derived from schema
-  declarations. Event-catalog Phase E3 introduces declarable per-queue config;
-  message-queue needs to accept it.
-- ⚠ Cluster mode is experimental; single-node deployment is the production
-  recommendation today.
-- ⚠ No WAL persistence — messages live in memory + Raft log. Phase 3.
-- ⚠ Cross-DC replication not active (CrossDCReplicator referenced but stubbed).
-  Phase 3.
+- ⚠ Phase 4 binding work in progress — event-catalog DurableTransport
+  resolves to this service, but Phase 4.2–4.6 items above are still open.
+- ⚠ Single-node only. Multi-node coordination is no longer Raft-based;
+  future cluster design (if revisited) will be DDB-backed and is not yet
+  scoped.
+- ⚠ No WAL persistence — messages live in memory + DDB-backed stores when
+  configured (`storage_*` env). Phase 3.
+- ⚠ Cross-DC replication exists as a service primitive
+  (`src/services/CrossDCReplication.ts`) with its own test suite, but the
+  HTTP wire-up for cluster-mode triggering was retired alongside the Raft
+  removal. A standalone replication harness or operator-driven trigger
+  remains a Phase 3 item.
 
 ## Phases
 
@@ -85,28 +98,19 @@ and distributed-core integration.
 - distributed-core integration for queue primitives.
 - 80%+ test coverage.
 
-### Phase 2: Clustering + Multi-Node Coordination 🔄 IN PROGRESS
+### Phase 2: Clustering + Multi-Node Coordination — OBSOLETED 2026-05-17
 
-**Goal:** Extend single-node service to multi-node cluster with Raft consensus
-and distributed queue ownership.
+**Status:** Removed. The Raft cluster layer this phase was built on was
+dropped from `distributed-core` (commit `cd260cf` — "drop Raft layer
+entirely; payloads + leases + metadata now in DDB"), and the downstream
+cleanup in this repo landed in commits `38be83a` / `a6e465a` / `0dced75`
+/ `26f172c`. The deliverables originally listed here (Raft entity
+registry, RaftConsumerGroup, request forwarding, cluster integration
+test suite) no longer exist on `main`.
 
-**Status:** ~70% complete; test stabilization ongoing.
-
-**Deliverables:**
-- [x] Raft entity registry for distributed queue ownership.
-- [x] Consistent hashing for queue-to-node assignment.
-- [x] Request forwarding to owner nodes.
-- [x] Cluster-aware consumer groups (RaftConsumerGroup).
-- [x] DNS-based seed discovery for K8s StatefulSets.
-- [ ] Health/readiness probes (in progress).
-- [ ] Graceful shutdown with partition handoff (in progress).
-- [ ] Cluster integration tests stabilized (14/34 currently failing).
-- [ ] Production-grade shutdown and partition migration.
-
-**Exit criteria for Phase 2:**
-- All cluster integration tests passing.
-- Chaos test: kill a node mid-operation, verify zero message loss.
-- Documented runbook for cluster bootstrap, scaling up/down, recovery.
+Future multi-node coordination, if revisited, will be planned fresh
+once the event-catalog binding (Phase 4) stabilizes — likely DDB-backed
+ownership rather than Raft. This section is preserved for archaeology.
 
 ### Phase 3: Production Hardening (planned)
 
@@ -139,10 +143,11 @@ Closes the "convention vs. contract" gap.
 Depends on event-catalog Phase E3 (`queue`, `retention`, `fifo`, `partitionKey`,
 `dlqAfterAttempts` fields on `EventDeclaration`).
 
-- [ ] **P4.1 — Idempotent `PUT /api/v1/queues/{name}`.** Today `POST` creates
+- [x] **P4.1 — Idempotent `PUT /api/v1/queues/{name}`.** Today `POST` creates
   or 409s. Add PUT semantics: if not exists, create with given config; if
   exists with matching config, 200 noop; if exists with conflicting config,
-  409 with diff.
+  409 with diff. Shipped (see hub task #51 / `src/api/routes.ts:61-93` +
+  `test/integration/idempotent-put.test.ts`).
 - [ ] **P4.2 — Declarable schema (advisory).** message-queue stays
   byte-pass-through, but each queue can carry an *advisory* JSON Schema for
   audit / DLQ inspection use cases. Schema is stored as metadata; not enforced
@@ -178,8 +183,10 @@ hand-holding.
 
 - [ ] **P5.1 — Quotas enforcement.** Per-queue and per-client send/receive
   rate limits, with Prometheus metrics for throttling events.
-- [ ] **P5.2 — Operator CLI: `mq admin stats`.** Single command shows queue
-  counts, message counts, DLQ counts, leader/follower state, recent rebalances.
+- [x] **P5.2 — Operator CLI: `mq admin stats`.** Single command shows queue
+  counts, message counts, DLQ counts, and recent rebalances. Shipped (see
+  hub task #47 / `src/cli/commands/admin.ts`). Leader/follower state was
+  dropped from scope alongside the Raft removal.
 - [ ] **P5.3 — Backpressure protocol.** When queue depth exceeds threshold,
   reject sends with 429 + Retry-After. event-catalog's publish path must
   handle and retry.
@@ -202,15 +209,16 @@ hand-holding.
 
 ## Risks
 
-- **R1: distributed-core pin drift.** Pin in package.json is
-  `github:connorhoehn/distributed-core#v0.14.0` (per `.agent/CONSTITUTION.md`),
-  but gateway pins `#v0.14.2` and others float `#main`. Phase 2 work uses
-  `MultiRaftCoordinator`, `RaftStateMachineBase`, `InMemoryDedupStore` —
-  all subject to deprecation cull. **Mitigation:** bump pin to current
-  release tag (v0.14.2 or later) before Phase 4 ships.
-- **R2: Phase 2 cluster mode might surface deadlocks at scale.** 14/34
-  failing integration tests suggest unresolved race conditions. **Mitigation:**
-  don't ship Phase 4 until Phase 2 exit criteria met.
+- **R1: distributed-core pin drift.** Pin in `package.json` is currently
+  `github:connorhoehn/distributed-core#v0.20.0` (bumped from v0.19.6 in
+  task #767, commit `41d399b`). Other consumers may float `#main`;
+  reconcile before any new cross-repo binding ships. **Mitigation:** keep
+  the pin on a tagged release; bump in tandem with verified non-breaking
+  releases via the dispatched-task workflow.
+- **R2: Resolved 2026-05-17.** Phase 2 cluster mode was retired wholesale
+  rather than fixed in place; the formerly-failing cluster integration
+  test suites no longer exist. No active race-condition risk from the
+  retired surface.
 - **R3: P4.5 health-probe contract gets blurred.** event-catalog might want
   more detailed health info (per-queue depth, leader/follower state).
   **Mitigation:** keep `/health` simple (200/503); add `/health/detailed`
