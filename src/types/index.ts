@@ -138,6 +138,7 @@ export interface ChangeMessageVisibilityRequest {
 
 export interface ChangeMessageVisibilityResponse {
   success: boolean;
+  new_receipt_handle?: string;
 }
 
 export interface CreateQueueRequest {

@@ -936,11 +936,11 @@ export class QueueInstance {
         release();
       }
     } else {
-      leases = await this.batchedQueue.leaseBatch('worker', {
+      leases = [...await this.batchedQueue.leaseBatch('worker', {
         maxMessages,
         durationMs: visibilityTimeout * 1000,
         nowMs: Date.now(),
-      });
+      })];
     }
 
     for (const lease of leases) {
