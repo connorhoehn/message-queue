@@ -893,6 +893,13 @@ export class QueueInstance {
         const pendingCount = bq.pendingCount?.() ?? bq.pending?.length ?? 0;
         const skipped: Array<BatchLease<InternalMessage>> = [];
 
+        // Snapshot locked groups before the scan. A concurrent deleteMessage
+        // (or lease-expiry recovery) can free a group lock mid-scan; without
+        // a snapshot we would treat the just-unlocked group as available and
+        // could lease a later message from it while its earlier message is
+        // still finishing delete, violating per-group send order.
+        const lockedAtStart = new Set(this.fifoGroupLocks.keys());
+
         for (let i = 0; i < pendingCount && leases.length < maxMessages; i++) {
           const batch = await this.batchedQueue.leaseBatch('worker', {
             maxMessages: 1,
@@ -904,7 +911,7 @@ export class QueueInstance {
           const msg = lease.envelope.body;
           const gid = msg.message_group_id;
 
-          if (gid && (this.fifoGroupLocks.get(gid) || processedGroups.has(gid))) {
+          if (gid && (lockedAtStart.has(gid) || processedGroups.has(gid))) {
             skipped.push(lease);
             continue;
           }
@@ -1092,14 +1099,17 @@ export class QueueInstance {
     const lease = entry.lease;
     const internalMessage = lease.envelope.body;
 
-    // Release FIFO group lock
-    if (this.config.fifo_queue && internalMessage.message_group_id) {
-      this.fifoGroupLocks.delete(internalMessage.message_group_id);
-    }
-
     // Complete the lease (removes from queue)
     await this.batchedQueue.completeBatch([lease]);
     this.receiptHandles.delete(receipt_handle);
+
+    // Release FIFO group lock AFTER the inflight removal. Releasing earlier
+    // leaves a window where the lock is gone but the message is still
+    // in flight — a concurrent receive scan sees the group as free and can
+    // lease a later message from it out of per-group order.
+    if (this.config.fifo_queue && internalMessage.message_group_id) {
+      this.fifoGroupLocks.delete(internalMessage.message_group_id);
+    }
 
     // Phase 2: release durable lease. Non-fatal on failure — TTL is the
     // safety net.
