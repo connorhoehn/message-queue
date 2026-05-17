@@ -1326,6 +1326,9 @@ export class QueueInstance {
     if (now - this.lastPurgeTimestamp < 60000) {
       throw new Error('Purge in progress');
     }
+    // Reserve the rate-limit slot before the first await so concurrent
+    // purge calls in the same process observe it and bail out.
+    this.lastPurgeTimestamp = now;
 
     // InMemoryBatchedQueue doesn't expose a purge method
     // We need to drain all messages by leasing and completing them
@@ -1345,7 +1348,6 @@ export class QueueInstance {
     }
 
     this.receiptHandles.clear();
-    this.lastPurgeTimestamp = now;
 
     // Phase 2: also clear durable leases for this queue.
     try {

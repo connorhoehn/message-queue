@@ -538,5 +538,84 @@ describe('QueueInstance edge cases', () => {
       const successful = changes.filter(r => r.status === 'fulfilled');
       expect(successful.length).toBeGreaterThan(0);
     });
+
+    it('never delivers the same message to two concurrent receivers', async () => {
+      await queueInstance.sendMessage({
+        queue_name: 'edge-case-queue',
+        message_body: 'race-target',
+      });
+
+      const [r1, r2] = await Promise.all([
+        queueInstance.receiveMessage({
+          queue_name: 'edge-case-queue',
+          max_number_of_messages: 1,
+          visibility_timeout: 30,
+        }),
+        queueInstance.receiveMessage({
+          queue_name: 'edge-case-queue',
+          max_number_of_messages: 1,
+          visibility_timeout: 30,
+        }),
+      ]);
+
+      const ids = [...r1.messages, ...r2.messages].map((m) => m.message_id);
+      expect(ids).toHaveLength(1);
+      const handles = [...r1.messages, ...r2.messages].map(
+        (m) => m.receipt_handle,
+      );
+      expect(new Set(handles).size).toBe(handles.length);
+    });
+
+    it('rejects a second purgeQueue call within the rate-limit window', async () => {
+      await queueInstance.sendMessage({
+        queue_name: 'edge-case-queue',
+        message_body: 'purge-target',
+      });
+
+      const [first, second] = await Promise.allSettled([
+        queueInstance.purgeQueue({ queue_name: 'edge-case-queue' }),
+        queueInstance.purgeQueue({ queue_name: 'edge-case-queue' }),
+      ]);
+
+      const fulfilled = [first, second].filter(
+        (r) => r.status === 'fulfilled',
+      );
+      const rejected = [first, second].filter(
+        (r) => r.status === 'rejected',
+      );
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect((rejected[0] as PromiseRejectedResult).reason.message).toMatch(
+        /purge in progress/i,
+      );
+    });
+
+    it('does not delete in-flight messages when retention sweep runs', async () => {
+      await queueInstance.sendMessage({
+        queue_name: 'edge-case-queue',
+        message_body: 'in-flight-survivor',
+      });
+
+      const receive = await queueInstance.receiveMessage({
+        queue_name: 'edge-case-queue',
+        max_number_of_messages: 1,
+        visibility_timeout: 30,
+      });
+      expect(receive.messages).toHaveLength(1);
+
+      // Sweep with retentionMs=0 would normally cull every pending message,
+      // but the in-flight (leased) message must survive — only the consumer
+      // owns its fate while the lease is held.
+      const culled = queueInstance.deleteExpiredMessages(0);
+      expect(culled).toBe(0);
+
+      // The receiver can still complete the delete via its receipt handle.
+      await expect(
+        queueInstance.deleteMessage({
+          queue_name: 'edge-case-queue',
+          receipt_handle: receive.messages[0].receipt_handle,
+        }),
+      ).resolves.not.toThrow();
+    });
   });
 });
