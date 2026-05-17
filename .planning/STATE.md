@@ -40,8 +40,8 @@ backed ownership rather than Raft.
 - P4.2 declarable advisory JSON Schema per queue (not yet started).
 - P4.3 DLQ entries carry origin `EventDeclaration` reference (not yet started).
 - P4.4 redrive contract honors idempotency keys (not yet started).
-- P4.5 stable `/health` contract for event-catalog probe (shape exists; not yet contracted).
-- P4.6 `docs/event-catalog-binding.md` cross-link (not yet started).
+- P4.5 stable `/health` contract for event-catalog probe (shipped — see task #882, commit `bfb52a3`).
+- P4.6 `docs/event-catalog-binding.md` cross-link (shipped — see task #882, commit `bfb52a3`).
 
 **Finish Phase 5 (operational excellence):**
 - P5.1 per-queue / per-client quotas (`InMemoryQuotaManager` wired; surface not yet user-facing).
