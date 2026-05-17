@@ -57,7 +57,7 @@ export function createApp(queueService: QueueService, clusterManager?: ClusterMa
           url: req.url,
           requestId: req.requestId,
         }),
-        res: (res) => ({
+        res: (res: { statusCode: number }) => ({
           statusCode: res.statusCode,
         }),
       },
@@ -93,18 +93,19 @@ export function createApp(queueService: QueueService, clusterManager?: ClusterMa
 
     // If clustering disabled, return simple healthy
     if (!clusterManager) {
-      return res.json(health);
+      res.json(health);
+      return;
     }
 
     // Cluster-aware health: report cluster status
     const cluster = clusterManager.getCluster();
     if (!cluster) {
       health.status = 'unhealthy';
-      return res.status(503).json(health);
+      res.status(503).json(health);
+      return;
     }
 
-    const members = cluster.clusterManager.membership.getAllMembers();
-    const aliveMembers = members.filter(m => m.state === 'ALIVE');
+    const aliveMembers = cluster.clusterManager.getAliveMembers();
 
     // Wave 3: Raft removed. There is no leader/follower distinction in
     // the in-memory registry; durability is delegated to DDB. Cluster
@@ -118,7 +119,7 @@ export function createApp(queueService: QueueService, clusterManager?: ClusterMa
       peer_count: aliveMembers.length,
       leader_id: null,
       is_leader: false,
-      members: aliveMembers.map(m => m.nodeId),
+      members: aliveMembers.map(m => m.id),
       has_quorum: hasQuorum,
     };
 
@@ -133,7 +134,8 @@ export function createApp(queueService: QueueService, clusterManager?: ClusterMa
   app.get('/ready', (_req, res) => {
     // If clustering is disabled, always ready
     if (!clusterManager) {
-      return res.json({ status: 'ready' });
+      res.json({ status: 'ready' });
+      return;
     }
 
     // Cluster-aware readiness: cluster joined + peers discovered.
@@ -141,19 +143,21 @@ export function createApp(queueService: QueueService, clusterManager?: ClusterMa
     // ready as soon as the cluster facade is started.
     const cluster = clusterManager.getCluster();
     if (!cluster) {
-      return res.status(503).json({
+      res.status(503).json({
         status: 'not_ready',
         reason: 'cluster not initialized'
       });
+      return;
     }
 
     // Check ClusterManager reports healthy members
-    const members = cluster.clusterManager.getMembers();
-    if (members.length === 0) {
-      return res.status(503).json({
+    const aliveMembers = cluster.clusterManager.getAliveMembers();
+    if (aliveMembers.length === 0) {
+      res.status(503).json({
         status: 'not_ready',
         reason: 'no peers discovered',
       });
+      return;
     }
 
     // All checks pass
@@ -161,7 +165,7 @@ export function createApp(queueService: QueueService, clusterManager?: ClusterMa
       status: 'ready',
       cluster: {
         node_id: config.cluster?.nodeId,
-        peer_count: members.length,
+        peer_count: aliveMembers.length,
       },
     });
   });
