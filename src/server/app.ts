@@ -2,7 +2,7 @@
 
 import express from 'express';
 import cors from 'cors';
-import pinoHttp from 'pino-http';
+import { pinoHttp } from 'pino-http';
 import swaggerUi from 'swagger-ui-express';
 import logger from '../logger.js';
 import { loadConfig } from '../config.js';

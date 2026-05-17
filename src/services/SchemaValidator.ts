@@ -12,8 +12,12 @@
 
 import { InMemorySchemaRegistry, JsonSchemaValidator } from 'distributed-core/messaging-queue';
 import type { Schema, SchemaHandle } from 'distributed-core/messaging-queue';
-import Ajv from 'ajv';
-import addFormats from 'ajv-formats';
+import { Ajv } from 'ajv';
+import addFormatsPkg, { type FormatsPlugin } from 'ajv-formats';
+
+// ajv-formats v3 is CJS-shipped; under Node16 ESM resolution the default
+// import resolves to the module namespace, so unwrap `.default` when present.
+const addFormats = ((addFormatsPkg as unknown as { default?: FormatsPlugin }).default ?? addFormatsPkg) as FormatsPlugin;
 import logger from '../logger.js';
 
 /**
@@ -149,7 +153,7 @@ export class SchemaValidator {
 
     // Use the format-aware Ajv for the actual payload validation so that
     // format keywords (email, date-time, …) are enforced.
-    const compiled = this.formatsAjv.compile(entry.schema);
+    const compiled = this.formatsAjv.compile(entry.schema as object);
     const valid = compiled(parsedBody);
 
     if (valid) {

@@ -26,6 +26,7 @@ import type {
   ChangeMessageVisibilityResponse,
   RedriveMessageRequest,
   RedriveMessageResponse,
+  MessageAttributeValue,
 } from '../types/index.js';
 import { QueueInstance, type InternalMessage } from './QueueInstance.js';
 import { SchemaValidator } from './SchemaValidator.js';
@@ -295,14 +296,25 @@ export class QueueService {
       return localHandler();
     }
 
-    // Multi-node mode: forward to owner if not local
-    return this.cluster.router.handleOrForward<TRes>(
+    // Multi-node mode: forward to owner if not local.
+    // handleOrForward returns `undefined` after a successful forward (the
+    // request was dispatched one-way to the owner). Our callers expect a
+    // synchronous response, so surface a clear error rather than silently
+    // returning undefined — the proper request/response path lives on the
+    // peer-handler side of the forward.
+    const result = await this.cluster.router.handleOrForward<TRes>(
       queueName,
       topic,
       request,
       localHandler,
       { timeoutMs: 5000 }
     );
+    if (result === undefined) {
+      throw new Error(
+        `forwardOrHandle: request for queue "${queueName}" (topic "${topic}") was forwarded to remote owner but no synchronous response is available`
+      );
+    }
+    return result;
   }
 
   async createQueue(request: CreateQueueRequest): Promise<CreateQueueResponse> {
@@ -813,7 +825,7 @@ export class QueueService {
       }
 
       // Convert attributes back to message_attributes format
-      const messageAttributes: Record<string, { string_value?: string; data_type: string }> = {};
+      const messageAttributes: Record<string, MessageAttributeValue> = {};
       if (message.attributes) {
         for (const [key, value] of Object.entries(message.attributes)) {
           messageAttributes[key] = {
