@@ -139,101 +139,135 @@ export class QueueService {
     if (!this.cluster) {
       return;
     }
+    // v0.20.0 surface: cluster.peer is PeerMessaging | null. Capture both
+    // into locals so TS narrows across the closures and so we no-op if
+    // the peer plane isn't available on this cluster instance.
+    const peer = this.cluster.peer;
+    if (!peer) {
+      logger.warn('cluster.peer is null; skipping peer handler registration');
+      return;
+    }
 
-    // Register handlers for forwarded queue operations
-    this.cluster.peer.onPeerRequest('queue:sendMessage', async (payload: SendMessageRequest) => {
-      const queueInstance = this.queues.get(payload.queue_name);
-      if (!queueInstance) {
-        throw new Error(`Queue ${payload.queue_name} does not exist`);
-      }
-      return queueInstance.sendMessage(payload);
-    });
-
-    this.cluster.peer.onPeerRequest('queue:sendMessageBatch', async (payload: SendMessageBatchRequest) => {
-      const queueInstance = this.queues.get(payload.queue_name);
-      if (!queueInstance) {
-        throw new Error(`Queue ${payload.queue_name} does not exist`);
-      }
-      return queueInstance.sendMessageBatch(payload);
-    });
-
-    this.cluster.peer.onPeerRequest('queue:receiveMessage', async (payload: ReceiveMessageRequest) => {
-      const queueInstance = this.queues.get(payload.queue_name);
-      if (!queueInstance) {
-        throw new Error(`Queue ${payload.queue_name} does not exist`);
-      }
-      return queueInstance.receiveMessage(payload);
-    });
-
-    this.cluster.peer.onPeerRequest('queue:deleteMessage', async (payload: DeleteMessageRequest) => {
-      const queueInstance = this.queues.get(payload.queue_name);
-      if (!queueInstance) {
-        throw new Error(`Queue ${payload.queue_name} does not exist`);
-      }
-      return queueInstance.deleteMessage(payload);
-    });
-
-    this.cluster.peer.onPeerRequest('queue:changeMessageVisibility', async (payload: ChangeMessageVisibilityRequest) => {
-      const queueInstance = this.queues.get(payload.queue_name);
-      if (!queueInstance) {
-        throw new Error(`Queue ${payload.queue_name} does not exist`);
-      }
-      return queueInstance.changeMessageVisibility(payload);
-    });
-
-    this.cluster.peer.onPeerRequest('queue:getQueueAttributes', async (payload: GetQueueAttributesRequest) => {
-      const queueInstance = this.queues.get(payload.queue_name);
-      if (!queueInstance) {
-        throw new Error(`Queue ${payload.queue_name} does not exist`);
-      }
-      return queueInstance.getQueueAttributes(payload);
-    });
-
-    this.cluster.peer.onPeerRequest('queue:purgeQueue', async (payload: PurgeQueueRequest) => {
-      const queueInstance = this.queues.get(payload.queue_name);
-      if (!queueInstance) {
-        throw new Error(`Queue ${payload.queue_name} does not exist`);
-      }
-      return queueInstance.purgeQueue(payload);
-    });
-
-    this.cluster.peer.onPeerRequest('queue:deleteQueue', async (payload: DeleteQueueRequest) => {
-      const { queue_name } = payload;
-      const queueInstance = this.queues.get(queue_name);
-      if (!queueInstance) {
-        throw new Error(`Queue ${queue_name} does not exist`);
-      }
-      this.queues.delete(queue_name);
-      if (this.useDurableStore) {
-        try {
-          await this.messageStore.deleteQueue(queue_name);
-        } catch (err) {
-          logger.warn({ queue_name, err }, 'Durable deleteQueue failed (peer path); TTL will reap');
+    // v0.20.0 changed PeerRequestHandler to receive PeerMessageContext,
+    // so payload comes off ctx; type params on onPeerRequest pin the
+    // request/response shapes.
+    peer.onPeerRequest<SendMessageRequest, SendMessageResponse>(
+      'queue:sendMessage',
+      async ({ payload }) => {
+        const queueInstance = this.queues.get(payload.queue_name);
+        if (!queueInstance) {
+          throw new Error(`Queue ${payload.queue_name} does not exist`);
         }
+        return queueInstance.sendMessage(payload);
       }
-      // Phase 2: also clear durable leases.
-      try {
-        await this.leaseStore.clearQueue(queue_name);
-      } catch (err) {
-        logger.warn({ queue_name, err }, 'Durable lease clearQueue failed (peer path); TTL will reap');
-      }
-      // Phase 3: clear durable DLQ rows for the deleted queue.
-      try {
-        await this.dlqStore.clearDlqRecords(queue_name);
-      } catch (err) {
-        logger.warn({ queue_name, err }, 'Durable DLQ clearDlqRecords failed (peer path); TTL will reap');
-      }
-      // Phase 6: clear durable metadata row.
-      if (this.useDurableMetadata) {
-        try {
-          await this.queueMetadataStore.delete(queue_name);
-        } catch (err) {
-          logger.warn({ queue_name, err }, 'QueueMetadataStore delete failed (peer path; non-fatal)');
+    );
+
+    peer.onPeerRequest<SendMessageBatchRequest, SendMessageBatchResponse>(
+      'queue:sendMessageBatch',
+      async ({ payload }) => {
+        const queueInstance = this.queues.get(payload.queue_name);
+        if (!queueInstance) {
+          throw new Error(`Queue ${payload.queue_name} does not exist`);
         }
+        return queueInstance.sendMessageBatch(payload);
       }
-      logger.info({ queue_name }, 'Queue deleted');
-      return { success: true };
-    });
+    );
+
+    peer.onPeerRequest<ReceiveMessageRequest, ReceiveMessageResponse>(
+      'queue:receiveMessage',
+      async ({ payload }) => {
+        const queueInstance = this.queues.get(payload.queue_name);
+        if (!queueInstance) {
+          throw new Error(`Queue ${payload.queue_name} does not exist`);
+        }
+        return queueInstance.receiveMessage(payload);
+      }
+    );
+
+    peer.onPeerRequest<DeleteMessageRequest, DeleteMessageResponse>(
+      'queue:deleteMessage',
+      async ({ payload }) => {
+        const queueInstance = this.queues.get(payload.queue_name);
+        if (!queueInstance) {
+          throw new Error(`Queue ${payload.queue_name} does not exist`);
+        }
+        return queueInstance.deleteMessage(payload);
+      }
+    );
+
+    peer.onPeerRequest<ChangeMessageVisibilityRequest, ChangeMessageVisibilityResponse>(
+      'queue:changeMessageVisibility',
+      async ({ payload }) => {
+        const queueInstance = this.queues.get(payload.queue_name);
+        if (!queueInstance) {
+          throw new Error(`Queue ${payload.queue_name} does not exist`);
+        }
+        return queueInstance.changeMessageVisibility(payload);
+      }
+    );
+
+    peer.onPeerRequest<GetQueueAttributesRequest, GetQueueAttributesResponse>(
+      'queue:getQueueAttributes',
+      async ({ payload }) => {
+        const queueInstance = this.queues.get(payload.queue_name);
+        if (!queueInstance) {
+          throw new Error(`Queue ${payload.queue_name} does not exist`);
+        }
+        return queueInstance.getQueueAttributes(payload);
+      }
+    );
+
+    peer.onPeerRequest<PurgeQueueRequest, PurgeQueueResponse>(
+      'queue:purgeQueue',
+      async ({ payload }) => {
+        const queueInstance = this.queues.get(payload.queue_name);
+        if (!queueInstance) {
+          throw new Error(`Queue ${payload.queue_name} does not exist`);
+        }
+        return queueInstance.purgeQueue(payload);
+      }
+    );
+
+    peer.onPeerRequest<DeleteQueueRequest, { success: boolean }>(
+      'queue:deleteQueue',
+      async ({ payload }) => {
+        const { queue_name } = payload;
+        const queueInstance = this.queues.get(queue_name);
+        if (!queueInstance) {
+          throw new Error(`Queue ${queue_name} does not exist`);
+        }
+        this.queues.delete(queue_name);
+        if (this.useDurableStore) {
+          try {
+            await this.messageStore.deleteQueue(queue_name);
+          } catch (err) {
+            logger.warn({ queue_name, err }, 'Durable deleteQueue failed (peer path); TTL will reap');
+          }
+        }
+        // Phase 2: also clear durable leases.
+        try {
+          await this.leaseStore.clearQueue(queue_name);
+        } catch (err) {
+          logger.warn({ queue_name, err }, 'Durable lease clearQueue failed (peer path); TTL will reap');
+        }
+        // Phase 3: clear durable DLQ rows for the deleted queue.
+        try {
+          await this.dlqStore.clearDlqRecords(queue_name);
+        } catch (err) {
+          logger.warn({ queue_name, err }, 'Durable DLQ clearDlqRecords failed (peer path); TTL will reap');
+        }
+        // Phase 6: clear durable metadata row.
+        if (this.useDurableMetadata) {
+          try {
+            await this.queueMetadataStore.delete(queue_name);
+          } catch (err) {
+            logger.warn({ queue_name, err }, 'QueueMetadataStore delete failed (peer path; non-fatal)');
+          }
+        }
+        logger.info({ queue_name }, 'Queue deleted');
+        return { success: true };
+      }
+    );
 
     logger.info('Registered peer request handlers for queue operations');
   }
