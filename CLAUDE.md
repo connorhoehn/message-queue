@@ -15,7 +15,10 @@ message-queue is the **durable backbone (M2 platform milestone)** of the
 6-project platform. Every durable event ends up here:
 
 - `event-catalog`'s `DurableTransport` resolves to message-queue via
-  `MESSAGE_QUEUE_URL`.
+  `MESSAGE_QUEUE_URL`. **Important:** queue routes are mounted under
+  `/api/v1`; consumers set `MESSAGE_QUEUE_URL=http://host:3000/api/v1`
+  so calls like `${MESSAGE_QUEUE_URL}/queues/{name}` resolve. Root-level
+  paths (`/health`, `/ready`, `/metrics`) sit outside the prefix.
 - `platform-api`'s outbox-drainer drains the DDB outbox into message-queue.
 - Future: `platform-api` ingest source-of-truth flips here (platform-api
   Phase P4).
