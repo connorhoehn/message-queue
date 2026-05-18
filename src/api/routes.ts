@@ -11,6 +11,7 @@ import {
   validateVisibilityTimeout,
   validateDelaySeconds,
   validateMaxMessages,
+  validateIdempotencyKey,
 } from './validation.js';
 import { metricsCollector } from './metrics.js';
 import {
@@ -499,12 +500,23 @@ export function createQueueRoutes(
         reqAuth?.clientId ??
         req.ip ??
         'anonymous';
+      // Phase 4.4: Idempotency-Key header wins over body field.
+      const headerKey = req.header('idempotency-key');
+      const bodyKey =
+        typeof req.body.idempotency_key === 'string'
+          ? req.body.idempotency_key
+          : undefined;
+      const idempotencyKey = headerKey ?? bodyKey;
+      if (idempotencyKey !== undefined) {
+        validateIdempotencyKey(idempotencyKey);
+      }
       const response = await queueService.redriveMessages({
         source_queue_name: req.params.sourceName,
         target_queue_name: req.body.target_queue_name,
         max_messages: req.body.max_messages,
         min_age_seconds: req.body.min_age_seconds,
         actor,
+        idempotency_key: idempotencyKey,
       });
       res.json(response);
     } catch (err) {

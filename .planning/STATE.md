@@ -39,7 +39,7 @@ backed ownership rather than Raft.
 - P4.1 idempotent `PUT /api/v1/queues/{name}` (shipped — see task #51).
 - P4.2 declarable advisory JSON Schema per queue (not yet started).
 - P4.3 DLQ entries carry origin `EventDeclaration` reference (not yet started).
-- P4.4 redrive contract honors idempotency keys (not yet started).
+- P4.4 redrive contract honors idempotency keys (shipped — see task #893).
 - P4.5 stable `/health` contract for event-catalog probe (shipped — see task #882, commit `bfb52a3`).
 - P4.6 `docs/event-catalog-binding.md` cross-link (shipped — see task #882, commit `bfb52a3`).
 

@@ -47,6 +47,20 @@ import { InMemoryQueueMetadataStore } from '../storage/InMemoryQueueMetadataStor
 import { webhookManager } from './WebhookManager.js';
 import type { WebhookEventType, WebhookSubscription } from '../types/index.js';
 
+/**
+ * Phase 4.4: replay-window for redrive idempotency keys, in seconds.
+ * Default 24h. Operators set REDRIVE_IDEMPOTENCY_TTL_SECONDS to widen
+ * or narrow the window. Read per-call so tests can override at
+ * runtime; a non-integer or non-positive override falls back to the
+ * default rather than disabling the feature silently.
+ */
+function parseRedriveIdempotencyTtlSeconds(): number {
+  const raw = process.env.REDRIVE_IDEMPOTENCY_TTL_SECONDS;
+  if (!raw) return 86400;
+  const n = Number.parseInt(raw, 10);
+  return Number.isFinite(n) && n > 0 ? n : 86400;
+}
+
 /** Best-effort JSON stringify with circular-reference fallback. */
 function safeStringify(value: unknown): string {
   try {
@@ -797,6 +811,42 @@ export class QueueService {
       throw new Error(`Queue ${request.target_queue_name} does not exist`);
     }
 
+    // Phase 4.4: replay protection. If the caller supplied an
+    // idempotency_key, check the source queue's audit log for a recent
+    // matching audit row within the TTL window. The lookup is scoped
+    // to source-queue audit rows the operator owns; the audit log is
+    // already the canonical record of redrive outcomes, so no separate
+    // cache is needed.
+    const idempotencyKey = request.idempotency_key;
+    if (idempotencyKey !== undefined) {
+      const ttlSeconds = parseRedriveIdempotencyTtlSeconds();
+      const cutoffMs = Date.now() - ttlSeconds * 1000;
+      const recentAudits = await this.dlqStore.listAuditRecords(
+        request.source_queue_name,
+        100,
+      );
+      const replay = recentAudits.find(
+        (a) =>
+          a.idempotencyKey === idempotencyKey && a.auditAtMs >= cutoffMs,
+      );
+      if (replay) {
+        logger.info(
+          {
+            source: request.source_queue_name,
+            audit_id: replay.auditId,
+            idempotency_key: idempotencyKey,
+            cached_redriven: replay.redrivenCount,
+          },
+          'Redrive replay served from audit cache',
+        );
+        return {
+          messages_redriven: replay.redrivenCount,
+          audit_id: replay.auditId,
+          cached: true,
+        };
+      }
+    }
+
     const maxMessages = request.max_messages ?? 100;
     const minAgeMs = (request.min_age_seconds ?? 0) * 1000;
     let redrivenCount = 0;
@@ -888,6 +938,7 @@ export class QueueService {
       redrivenCount,
       minAgeSeconds: request.min_age_seconds,
       auditAtMs: Date.now(),
+      ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
     };
     try {
       await this.dlqStore.putAuditRecord(audit);
@@ -907,7 +958,14 @@ export class QueueService {
       'Messages redriven'
     );
 
-    return { messages_redriven: redrivenCount, audit_id: auditId };
+    const response: RedriveMessageResponse = {
+      messages_redriven: redrivenCount,
+      audit_id: auditId,
+    };
+    if (idempotencyKey !== undefined) {
+      response.cached = false;
+    }
+    return response;
   }
 
   /**

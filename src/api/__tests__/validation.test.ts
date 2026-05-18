@@ -6,6 +6,7 @@ import {
   validateDelaySeconds,
   validateRetentionPeriod,
   validateMaxMessages,
+  validateIdempotencyKey,
   ValidationException,
 } from '../validation.js';
 
@@ -243,6 +244,38 @@ describe('validation', () => {
       } catch (error) {
         expect((error as ValidationException).errors[0].message).toContain('between 1 and 10');
       }
+    });
+  });
+
+  describe('validateIdempotencyKey', () => {
+    it('accepts valid idempotency keys', () => {
+      expect(() => validateIdempotencyKey('abc-123')).not.toThrow();
+      expect(() => validateIdempotencyKey('audit_2026-05-17.A')).not.toThrow();
+      expect(() => validateIdempotencyKey('a')).not.toThrow();
+      expect(() => validateIdempotencyKey('A'.repeat(128))).not.toThrow();
+      expect(() => validateIdempotencyKey('client=1:run=42')).not.toThrow();
+    });
+
+    it('rejects empty key', () => {
+      expect(() => validateIdempotencyKey('')).toThrow(ValidationException);
+    });
+
+    it('rejects keys longer than 128 chars', () => {
+      expect(() => validateIdempotencyKey('a'.repeat(129))).toThrow(
+        ValidationException,
+      );
+    });
+
+    it('rejects unsupported characters', () => {
+      expect(() => validateIdempotencyKey('key with space')).toThrow(
+        ValidationException,
+      );
+      expect(() => validateIdempotencyKey('key/with/slash')).toThrow(
+        ValidationException,
+      );
+      expect(() => validateIdempotencyKey('emoji-🔥')).toThrow(
+        ValidationException,
+      );
     });
   });
 

@@ -444,6 +444,22 @@ describe('DdbDlqStore', () => {
       expect(item.minAgeSeconds).toBe(120);
       expect(item.auditAtMs).toBe(record.auditAtMs);
     });
+
+    it('omits idempotencyKey from the item when not supplied (backward-compatible shape)', async () => {
+      const { store, docSend } = await makeStore();
+      await store.putAuditRecord(makeAuditRecord());
+
+      const item = (docSend.mock.calls[0][0] as any).input.Item;
+      expect('idempotencyKey' in item).toBe(false);
+    });
+
+    it('persists idempotencyKey when supplied', async () => {
+      const { store, docSend } = await makeStore();
+      await store.putAuditRecord(makeAuditRecord({ idempotencyKey: 'k-1' }));
+
+      const item = (docSend.mock.calls[0][0] as any).input.Item;
+      expect(item.idempotencyKey).toBe('k-1');
+    });
   });
 
   // ---- listAuditRecords -----------------------------------------------------
@@ -515,6 +531,49 @@ describe('DdbDlqStore', () => {
 
       const result = await store.listAuditRecords('q');
       expect(result[0].minAgeSeconds).toBeUndefined();
+    });
+
+    it('maps idempotencyKey from the item when present', async () => {
+      const { store, docSend } = await makeStore();
+      docSend.mockResolvedValueOnce({
+        Items: [
+          {
+            auditId: 'au-ik',
+            sourceQueue: 'q',
+            targetQueue: 't',
+            actor: '',
+            requestedMax: 0,
+            redrivenCount: 0,
+            auditAtMs: 1_000_000,
+            idempotencyKey: 'k-from-ddb',
+          },
+        ],
+        LastEvaluatedKey: undefined,
+      });
+
+      const result = await store.listAuditRecords('q');
+      expect(result[0].idempotencyKey).toBe('k-from-ddb');
+    });
+
+    it('maps idempotencyKey=undefined when absent (legacy items)', async () => {
+      const { store, docSend } = await makeStore();
+      docSend.mockResolvedValueOnce({
+        Items: [
+          {
+            auditId: 'au-legacy',
+            sourceQueue: 'q',
+            targetQueue: 't',
+            actor: '',
+            requestedMax: 0,
+            redrivenCount: 0,
+            auditAtMs: 1_000_000,
+          },
+        ],
+        LastEvaluatedKey: undefined,
+      });
+
+      const result = await store.listAuditRecords('q');
+      expect(result[0].idempotencyKey).toBeUndefined();
     });
 
     it('maps minAgeSeconds=0 when item has 0', async () => {

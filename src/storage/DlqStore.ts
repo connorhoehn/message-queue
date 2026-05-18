@@ -97,6 +97,12 @@ export interface RedriveAuditRecord {
   readonly redrivenCount: number;
   readonly minAgeSeconds?: number;
   readonly auditAtMs: number;
+  /**
+   * Phase 4.4 replay protection. When present, a future redrive call
+   * against `sourceQueue` carrying the same `idempotency_key` will
+   * short-circuit and return this audit row instead of running.
+   */
+  readonly idempotencyKey?: string;
 }
 
 export interface DlqListOptions {

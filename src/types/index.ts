@@ -238,12 +238,26 @@ export interface RedriveMessageRequest {
   min_age_seconds?: number;
   /** MQ-Phase 3: best-effort caller identifier for the audit log. */
   actor?: string;
+  /**
+   * MQ-Phase 4.4: when supplied, replay protection. A subsequent
+   * redrive with the same key against the same source queue within
+   * REDRIVE_IDEMPOTENCY_TTL_SECONDS (default 24h) returns the original
+   * audit response without re-running the redrive.
+   */
+  idempotency_key?: string;
 }
 
 export interface RedriveMessageResponse {
   messages_redriven: number;
   /** MQ-Phase 3: audit row id written to the redrive log. */
   audit_id?: string;
+  /**
+   * MQ-Phase 4.4: present only when the caller supplied an
+   * idempotency_key. `true` means this response is a cached replay of
+   * a prior call; `false` means the redrive ran and the key was
+   * recorded.
+   */
+  cached?: boolean;
 }
 
 // ---- Webhook types ----

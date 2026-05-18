@@ -238,6 +238,11 @@ export class DdbDlqStore implements DlqStore {
           minAgeSeconds: record.minAgeSeconds,
           auditAtMs: record.auditAtMs,
           ttl: Math.floor(record.auditAtMs / 1000) + AUDIT_TTL_SECONDS,
+          // Phase 4.4: written only when present so legacy items (no
+          // idempotency_key supplied) stay byte-identical to pre-4.4 shape.
+          ...(record.idempotencyKey !== undefined
+            ? { idempotencyKey: record.idempotencyKey }
+            : {}),
         },
       }),
     );
@@ -272,6 +277,10 @@ export class DdbDlqStore implements DlqStore {
             ? undefined
             : Number(item.minAgeSeconds),
           auditAtMs: Number(item.auditAtMs),
+          idempotencyKey:
+            item.idempotencyKey === undefined || item.idempotencyKey === null
+              ? undefined
+              : String(item.idempotencyKey),
         });
         if (out.length >= limit) return out;
       }
