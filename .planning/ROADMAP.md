@@ -63,7 +63,9 @@ In flight (Phase 4 + Phase 5, partial):
   `logger.error()` sites.
 - 🔄 Advisory per-queue JSON Schema declaration (P4.2).
 - 🔄 DLQ entries carry origin `EventDeclaration` reference (P4.3).
-- 🔄 Redrive contract honors idempotency keys (P4.4).
+- ✅ Redrive contract honors idempotency keys (P4.4) — MQ shipped
+  (`dadf0b1`); event-catalog uses a different replay model so the
+  endpoint is currently only exercised via CLI / direct operators.
 - 🔄 Quotas user-facing surface (P5.1 — `InMemoryQuotaManager` wired; not
   yet contracted).
 
@@ -98,39 +100,91 @@ and distributed-core integration.
 - distributed-core integration for queue primitives.
 - 80%+ test coverage.
 
-### Phase 2: Clustering + Multi-Node Coordination — OBSOLETED 2026-05-17
+### Phase 2: Clustering + Multi-Node Coordination — RETIRED LOCALLY 2026-05-17
 
-**Status:** Removed. The Raft cluster layer this phase was built on was
-dropped from `distributed-core` (commit `cd260cf` — "drop Raft layer
-entirely; payloads + leases + metadata now in DDB"), and the downstream
-cleanup in this repo landed in commits `38be83a` / `a6e465a` / `0dced75`
-/ `26f172c`. The deliverables originally listed here (Raft entity
-registry, RaftConsumerGroup, request forwarding, cluster integration
-test suite) no longer exist on `main`.
+**Status:** Local cluster surface retired by message-queue. The original
+phase aimed to operate a Raft cluster within message-queue using
+distributed-core's `RaftStateMachineBase` / `MultiRaftCoordinator` /
+`RaftEntityRegistry`. That work was scoped out — **not because the
+upstream library removed Raft** (it didn't; Raft remains intact at
+`distributed-core@v0.20.0` and is in production use by
+`managed-nosql-store@v0.12.0`), but because:
 
-Future multi-node coordination, if revisited, will be planned fresh
-once the event-catalog binding (Phase 4) stabilizes — likely DDB-backed
-ownership rather than Raft. This section is preserved for archaeology.
+- The 21 failing cluster integration tests (cluster-formation, failover,
+  consumer-groups, request-forwarding) were carrying real correctness
+  debt with no clean path to single-node analogues (triage in commit
+  `833f78c`).
+- The platform-primitives audit
+  (`.agent/PLATFORM-PRIMITIVES-2026-05-13.md`) argued for DDB-backed
+  leases (`LeasedKVLock` against a linearizable store) over Raft for
+  singleton-leader work — sibling service LVS hit a real split-brain
+  bug with the CRDT/lease-over-gossip shape.
+- The active roadmap focus (Phase 4 event-catalog binding, Phase 5
+  ops excellence) doesn't require a self-hosted Raft cluster.
+
+Downstream cleanup commits: `38be83a` (forwardingMiddleware,
+PriorityQueueInstance), `a6e465a` (broken cluster admin routes, `mq
+cluster` CLI), `0dced75` (admin UI cluster-topology), `26f172c`
+(admin UI replication-status). The orphaned cluster test suites were
+`describe.skip()`'d, not deleted.
+
+**Correction (2026-05-18):** Prior versions of this document cited
+`distributed-core` commit `cd260cf` ("drop Raft layer entirely") as the
+trigger. That commit does not exist in `distributed-core`'s history;
+the upstream-removal narrative was wrong. Raft is fully present in
+distributed-core today (`src/cluster/raft/`, exported from
+`src/index.ts:470-499`). The local retirement stands on its own
+merits, but the rationale recorded here is now accurate.
+
+Future multi-node coordination, if revisited, will likely **not**
+re-introduce a self-managed Raft cluster in message-queue — see Phase 3
+for the managed-nosql-store substrate option.
 
 ### Phase 3: Production Hardening (planned)
 
-**Goal:** WAL persistence, cross-DC replication, advanced observability,
-performance benchmarks. Required for M2 platform milestone.
+**Goal:** Durable persistence, cross-DC replication, advanced
+observability, performance benchmarks. Required for M2 platform
+milestone.
+
+**Canonical substrate: `managed-nosql-store` (decided 2026-05-18,
+STATE.md D2).** Phase 3 commits to `managed-nosql-store@v0.12.0+` as
+the durability backend. The five existing `Ddb*Store.ts` files
+(`DdbMessageStore`, `DdbLeaseStore`, `DdbDlqStore`,
+`DdbConsumerOffsetStore`, `DdbQueueMetadataStore`) use
+`@aws-sdk/client-dynamodb` and point at managed-nosql-store via
+`DYNAMODB_ENDPOINT=http://mns:8000` — **zero application changes**.
+managed-nosql-store handles Raft consensus, leader election, WAL
+persistence, and snapshots transparently. AWS DynamoDB remains a
+**fallback** via the same code path (drop the env var) — zero
+lock-in to managed-nosql-store, but the canonical platform answer
+is one. Rationale: drives managed-nosql-store maturity through real
+consumer load; eliminates a permanent two-backend test matrix; aligns
+message-queue with the platform's self-hosted-primitives trajectory
+(distributed-core, managed-nosql-store, service-runtime).
 
 **Deliverables:**
-- [ ] WAL persistence with Raft snapshots (durability across restart).
-- [ ] Cross-DC replication via distributed-core's `CrossDCReplicator`.
-- [ ] Advanced observability (full OpenTelemetry tracing of message lifecycle,
-  custom Grafana dashboards).
-- [ ] Performance benchmarks (10k+ msgs/sec per node sustained).
-- [ ] Chaos testing battery (node failures, network partitions, slow disk).
-- [ ] K8s Helm chart polish (NetworkPolicy, PodDisruptionBudget, ServiceMonitor).
+- [ ] Smoke test the `Ddb*Store` suite against a local
+  `managed-nosql-store` container (Sprint 4, ~1 day).
+- [ ] Cross-DC replication via distributed-core's `CrossDCReplicator`
+  (the library primitive already lives in
+  `src/services/CrossDCReplication.ts` with a passing integration
+  test suite; HTTP wire-up was retired with the cluster surface and
+  needs a fresh operator-driven trigger).
+- [ ] Advanced observability (full OpenTelemetry tracing of message
+  lifecycle, custom Grafana dashboards).
+- [ ] Performance benchmarks (10k+ msgs/sec per node sustained against
+  the chosen durable backend).
+- [ ] Chaos testing battery (node failures, network partitions, slow
+  disk) — leverage managed-nosql-store's chaos harness if adopted.
+- [ ] K8s Helm chart polish (NetworkPolicy, PodDisruptionBudget,
+  ServiceMonitor — partially shipped, see `helm/message-queue/templates/`).
 - [ ] SLA monitoring + alerting (queue depth, DLQ rate, p99 latency).
 
 **Exit criteria for Phase 3:**
-- 10k msgs/sec sustained for 1 hour with zero loss.
-- Node failure → no message loss; client reconnects to new leader within
-  5 seconds.
+- 10k msgs/sec sustained for 1 hour with zero loss against the chosen
+  durable backend.
+- Crash + restart → no message loss (DDB-backed stores hydrate on
+  startup; verified by `DurableBackedBatchedQueue` tests).
 - Cross-DC replication lag <1s under normal load.
 
 ### Phase 4: Event-Catalog Binding + Schema-Aware Queues (added 2026-05-13)
@@ -156,16 +210,25 @@ Depends on event-catalog Phase E3 (`queue`, `retention`, `fifo`, `partitionKey`,
   goes to DLQ, store a reference to the `EventDeclaration` (name + version)
   so the event-catalog admin UI's DLQ browser can render the schema next
   to the payload.
-- [ ] **P4.4 — Redrive contract for event-catalog.** event-catalog's DLQ
-  browser will call `POST /api/v1/queues/{name}/redrive` with idempotency
-  keys. Verify the existing endpoint accepts and honors them.
-- [ ] **P4.5 — `MESSAGE_QUEUE_URL` health probe.** event-catalog needs to
-  detect when message-queue is unreachable and degrade gracefully (queue
-  the publish locally, retry). Expose a stable `/health` endpoint shape
-  (already exists, just contract it).
-- [ ] **P4.6 — Documentation cross-link.** `docs/event-catalog-binding.md`
-  explains the contract between the two services. Cross-link from
-  event-catalog's `docs/architecture.md`.
+- [x] **P4.4 — Redrive contract for event-catalog. MQ side shipped;
+  event-catalog handoff queued (decided 2026-05-18, STATE.md D1 →
+  option a).** MQ ships `Idempotency-Key` on `POST /api/v1/queues/:name/redrive`
+  (commit `dadf0b1`). event-catalog's current DLQ replay re-publishes
+  via `durable.publish()` (`src/server/routes.ts:1293-1324`) — they
+  will switch to MQ's `/redrive` endpoint to consolidate audit +
+  idempotency on the durable backbone. Handoff write-up Sprint 1;
+  event-catalog implementation on their own timeline. Pattern:
+  every future consumer with DLQ needs converges on this surface.
+- [x] **P4.5 — `MESSAGE_QUEUE_URL` health probe.** Shipped commit
+  `bfb52a3`. event-catalog's `DurableTransport.connect()`
+  (`src/client/durable.ts:109`) calls `${MESSAGE_QUEUE_URL}/health`.
+  Contract: 2xx healthy, 503 degraded/unhealthy; cluster shape
+  documented in `docs/event-catalog-binding.md`.
+- [~] **P4.6 — Documentation cross-link.** **Half done** (verified
+  2026-05-18). MQ side shipped `docs/event-catalog-binding.md`
+  (commit `bfb52a3`). event-catalog's `docs/architecture.md`
+  mentions message-queue 7 times but does not link to or cite the
+  binding doc. Reverse-link still owed by event-catalog.
 
 **Exit criteria for Phase 4:**
 - event-catalog can declare a queue with `EventDeclaration.queue = 'social-posts'`
@@ -187,9 +250,17 @@ hand-holding.
   counts, message counts, DLQ counts, and recent rebalances. Shipped (see
   hub task #47 / `src/cli/commands/admin.ts`). Leader/follower state was
   dropped from scope alongside the Raft removal.
-- [ ] **P5.3 — Backpressure protocol.** When queue depth exceeds threshold,
-  reject sends with 429 + Retry-After. event-catalog's publish path must
-  handle and retry.
+- [ ] **P5.3 — Backpressure protocol. ⚠ M2-BLOCKING per platform-api
+  needs.** When queue depth exceeds threshold, reject sends with 429
+  + Retry-After. **Sequencing (decided 2026-05-18, STATE.md D3):**
+  MQ ships emission side first; event-catalog follows on its own
+  timeline. 429+Retry-After is additive — consumers that don't honor
+  it still work (just less gracefully) so no coupled-change overhead
+  is required. **Pattern:** MQ owns its contract; consumers adapt.
+  **Why M2-blocking:** platform-api's `outbox-drainer` retries
+  failed publishes 3x then marks rows FAILED — silent DLQ explosion
+  risk under load. Both sides must land before platform-api Phase P4
+  source-of-truth flip can ship.
 - [ ] **P5.4 — Audit log durability.** Today AuditLog is in-process; persist
   to durable storage so audit survives crash.
 - [ ] **P5.5 — WebSocket admin updates.** Today WebSocketService pushes
@@ -215,10 +286,26 @@ hand-holding.
   reconcile before any new cross-repo binding ships. **Mitigation:** keep
   the pin on a tagged release; bump in tandem with verified non-breaking
   releases via the dispatched-task workflow.
-- **R2: Resolved 2026-05-17.** Phase 2 cluster mode was retired wholesale
-  rather than fixed in place; the formerly-failing cluster integration
-  test suites no longer exist. No active race-condition risk from the
-  retired surface.
+- **R2: Resolved 2026-05-17 (rationale corrected 2026-05-18).** Phase 2
+  cluster mode was retired locally by message-queue. The previously
+  recorded reason ("upstream distributed-core dropped Raft in commit
+  `cd260cf`") was incorrect — Raft is intact in distributed-core and
+  in production use by managed-nosql-store. The correct rationale is
+  in the Phase 2 section: failing-test debt + platform-primitives
+  guidance toward DDB-backed leases. No active race-condition risk
+  from the retired surface.
+- **R5: Resolved 2026-05-18.** event-catalog ↔ MQ DLQ-model
+  mismatch resolved in favor of consolidating on MQ's `/redrive`
+  (STATE.md D1 → option a). Until event-catalog ships the consumer
+  side, individual publishes can still occur twice if event-catalog's
+  batch replay loop crashes mid-batch — operational risk acceptable
+  pending handoff.
+- **R6: Platform-api backpressure cascade (raised 2026-05-18, dup of
+  R4 with added urgency).** platform-api outbox-drainer has no 429
+  handling. P5.3 must ship on **both** sides (MQ emits 429+Retry-After;
+  event-catalog DurableTransport honors them) before platform-api
+  Phase P4 (source-of-truth flip) can ship without risking silent
+  DLQ explosion under load.
 - **R3: P4.5 health-probe contract gets blurred.** event-catalog might want
   more detailed health info (per-queue depth, leader/follower state).
   **Mitigation:** keep `/health` simple (200/503); add `/health/detailed`

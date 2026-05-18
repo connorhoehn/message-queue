@@ -189,10 +189,13 @@ never silent-commit constitution changes.
 ## Cross-repo contracts
 
 `distributed-core` is a sibling agent-hub repo at
-`/Users/connor.hoehn/projects/distributed-core`. Pin via npm git URL:
-`"distributed-core": "github:connorhoehn/distributed-core#v0.14.0"`.
-Cross-repo integration uses git-published artifacts only per
-worker-template.md rules — no filesystem coupling.
+`/Users/connorhoehn/Projects/distributed-core`. Current pin (verified
+2026-05-18): `"distributed-core": "github:connorhoehn/distributed-core#v0.20.0"`
+(bumped from v0.14.0 in task #767, commit `41d399b`). Cross-repo
+integration uses git-published artifacts only per worker-template.md
+rules — no filesystem coupling. **Note:** sibling `managed-nosql-store`
+currently pins `v0.19.3` — reconcile before any cross-repo durability
+binding ships.
 
 ## Kill-switch
 

@@ -4,8 +4,10 @@
 
 **Phase 4: Event-Catalog Binding + Phase 5: Operational Excellence**
 
-**Status:** ACTIVE — Phase 1 shipped; Phase 2 (Raft clustering) pivoted
-away from and removed; Phase 4 prep partially landed; Phase 5
+**Status:** ACTIVE — Phase 1 shipped; Phase 2 (self-managed Raft
+clustering) retired locally (upstream Raft still alive in
+distributed-core / managed-nosql-store; see Phase 2 section below for
+the corrected rationale); Phase 4 prep partially landed; Phase 5
 observability work partially landed.
 
 ## Phase 1 Status: COMPLETE
@@ -18,20 +20,29 @@ Phase 1 delivered:
 - `distributed-core` integration for queue primitives (pinned `#v0.20.0`).
 - 80%+ test coverage. Full jest run: 86 suites green.
 
-## Phase 2 Status: OBSOLETED (2026-05-17)
+## Phase 2 Status: RETIRED LOCALLY (2026-05-17, rationale corrected 2026-05-18)
 
-Phase 2's original goal (multi-node Raft clustering) was abandoned. The
-Raft cluster layer was removed wholesale in `distributed-core` commit
-`cd260cf` ("drop Raft layer entirely; payloads + leases + metadata now in
-DDB"), and this repo's downstream cleanup landed in commits
-`38be83a` / `a6e465a` / `0dced75` / `26f172c` (orphaned scaffolding,
-broken cluster routes, admin UI cluster-topology page, admin UI
-replication-status page). Cluster integration test suites referenced by
-prior planning no longer exist; their absence is by design, not bug.
+Phase 2's original goal (multi-node Raft clustering operated *inside*
+message-queue) was scoped out. The local cluster surface was removed
+in commits `38be83a` / `a6e465a` / `0dced75` / `26f172c` (orphaned
+scaffolding, broken cluster routes, admin UI cluster-topology page,
+admin UI replication-status page). Cluster integration test suites
+were `describe.skip()`'d with `TODO(wave3-mq-5)` markers (commit
+`833f78c`); the source remains for archaeology.
 
-Future multi-node coordination, if revisited, will be planned fresh
-once the event-catalog binding (Phase 4) stabilizes — likely as DDB-
-backed ownership rather than Raft.
+**Correction (2026-05-18):** Prior versions claimed `distributed-core`
+removed the Raft layer in commit `cd260cf`. That commit does not exist;
+Raft is intact in distributed-core (`v0.20.0`, exported from
+`src/cluster/raft/` and `src/index.ts:470-499`) and is in production
+use by `managed-nosql-store@v0.12.0`. The local retirement was driven
+by failing-test debt and the platform-primitives audit's preference
+for DDB-backed leases over self-managed consensus — not by an upstream
+removal. See `.planning/ROADMAP.md` Phase 2 for the full rationale.
+
+Future multi-node coordination, if revisited, will not re-introduce
+a self-managed Raft cluster in message-queue. The likely substrate is
+`managed-nosql-store` as the DDB-wire backend for the existing
+`Ddb*Store.ts` files — see ROADMAP Phase 3.
 
 ## Next Milestone
 
@@ -39,14 +50,24 @@ backed ownership rather than Raft.
 - P4.1 idempotent `PUT /api/v1/queues/{name}` (shipped — see task #51).
 - P4.2 declarable advisory JSON Schema per queue (not yet started).
 - P4.3 DLQ entries carry origin `EventDeclaration` reference (not yet started).
-- P4.4 redrive contract honors idempotency keys (shipped — see task #893).
-- P4.5 stable `/health` contract for event-catalog probe (shipped — see task #882, commit `bfb52a3`).
-- P4.6 `docs/event-catalog-binding.md` cross-link (shipped — see task #882, commit `bfb52a3`).
+- P4.4 redrive contract honors idempotency keys (MQ side shipped —
+  see task #893, commit `dadf0b1`; consumer model mismatch:
+  event-catalog DLQ replay re-publishes via `durable.publish()` and
+  does not call MQ's redrive endpoint — see ROADMAP R5).
+- P4.5 stable `/health` contract for event-catalog probe (shipped —
+  see task #882, commit `bfb52a3`; event-catalog wired at
+  `src/client/durable.ts:109`).
+- P4.6 `docs/event-catalog-binding.md` cross-link (MQ side shipped —
+  task #882, commit `bfb52a3`; event-catalog `docs/architecture.md`
+  reverse-link still owed by event-catalog).
 
 **Finish Phase 5 (operational excellence):**
 - P5.1 per-queue / per-client quotas (`InMemoryQuotaManager` wired; surface not yet user-facing).
 - P5.2 operator CLI `mq admin stats` (shipped — see task #47).
-- P5.3 backpressure protocol with 429 + Retry-After (not yet started).
+- P5.3 backpressure protocol with 429 + Retry-After (not yet started;
+  **⚠ M2-blocking** — platform-api `outbox-drainer` has no 429
+  handling and silently DLQs after 3 retries under MQ throttling;
+  ROADMAP R6).
 - P5.4 audit log durable persistence (not yet started).
 - P5.5 WebSocket admin updates fan-out validation (single-node only today).
 
@@ -74,3 +95,28 @@ backed ownership rather than Raft.
 ## Active Blockers
 
 None currently.
+
+## Resolved Decisions (2026-05-18)
+
+All three resolved in favor of strengthening MQ's durable-backbone
+position. Long-term-growth logic: consolidate authority for MQ-owned
+concerns (redrive, durability backend, contract evolution) rather
+than fragmenting them.
+
+- **D1 → wire event-catalog to MQ's `/redrive`.** Single authoritative
+  redrive surface for the platform; every future consumer (platform-api
+  admin, pipeline-worker admin, ops CLI) compounds on the same audit +
+  idempotency + observability story. Handoff to event-catalog tracked
+  in Sprint 1.
+- **D2 → managed-nosql-store as canonical durability backend.**
+  Phase 3 commits to managed-nosql-store cluster for prod durability.
+  AWS DynamoDB remains a fallback via the same code path
+  (`DYNAMODB_ENDPOINT` swap on the `Ddb*Store.ts` files) — zero
+  lock-in, but the canonical answer is one. Drives managed-nosql-store
+  maturity through real consumer load; eliminates "test against two
+  backends forever" overhead.
+- **D3 → MQ ships P5.3 first; event-catalog follows on its own
+  timeline.** Establishes the pattern: MQ defines contracts, consumers
+  adapt. 429+Retry-After is additive (consumers that don't honor it
+  still work, just less gracefully) — no coupled-change overhead
+  required. Handoff to event-catalog tracked in Sprint 2.

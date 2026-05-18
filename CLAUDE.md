@@ -44,7 +44,7 @@ The full 6-project platform target topology is in audit memory at
 ```bash
 npm run dev              # tsx watch on src/server/index.ts
 docker compose up        # single-node + admin UI
-docker compose -f docker-compose.cluster.yml up   # 3-node Raft cluster
+docker compose -f docker-compose.cluster.yml up   # 3-node cluster (membership + hash placement; no Raft consensus locally)
 ```
 
 Service listens on `PORT` (default `3000`). Cluster mode requires
@@ -52,12 +52,28 @@ Service listens on `PORT` (default `3000`). Cluster mode requires
 
 ## Dependencies
 
-- **`distributed-core`** — pinned to `#v0.14.0` (per `.agent/CONSTITUTION.md`).
-  Imports: `Cluster`, `InMemoryBatchedQueue`, `InMemoryDedupStore`,
-  `InMemoryDelayedStore`, `InMemoryDeadLetterQueue`, `RaftStateMachineBase`,
-  `MultiRaftCoordinator`, `HashPlacement`, `InMemoryQuotaManager`.
-  Drift hazard: other consumers float `#main`. Reconcile before Phase 4
-  event-catalog binding ships.
+- **`distributed-core`** — pinned to `#v0.20.0` (bumped from v0.14.0 in
+  task #767, commit `41d399b`). Imports today: `Cluster`, `HashPlacement`,
+  `InMemoryBatchedQueue`, `BatchedQueue`, `Envelope`, `BatchLease`,
+  `InMemoryDedupStore`, `DedupStore`, `InMemoryDelayedStore`,
+  `DelayedStore`, `DelayedSweeper`, `InMemoryDeadLetterQueue`,
+  `DeadLetterQueue`, `InMemoryConsumerGroup`, `OffsetStore`,
+  `InMemorySchemaRegistry`, `JsonSchemaValidator`, `InMemoryQuotaManager`,
+  `CrossDCReplicator`, `InMemoryCrossDCCursorStore`.
+  Raft primitives (`RaftStateMachineBase`, `MultiRaftCoordinator`,
+  `RaftEntityRegistry`) are **still exported by distributed-core** but
+  message-queue no longer imports them — see Phase 2 obsoleted notes in
+  `.planning/ROADMAP.md`.
+  Drift hazard: managed-nosql-store pins `v0.19.3`; reconcile if/when a
+  managed-nosql-store adoption path opens for message-queue durability
+  (ROADMAP Phase 3).
+
+- **`managed-nosql-store`** (sibling repo at
+  `/Users/connorhoehn/Projects/managed-nosql-store`, **not a dependency
+  today**) — self-hosted DDB-wire-compatible NoSQL store v0.12.0 built
+  on distributed-core's Raft. Candidate substrate for message-queue's
+  Phase 3 durability story; `Ddb*Store.ts` files can point at it via
+  `DYNAMODB_ENDPOINT` with zero code changes.
 
 ## Hub coordination
 
