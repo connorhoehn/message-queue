@@ -61,7 +61,10 @@ In flight (Phase 4 + Phase 5, partial):
 - ✅ Prometheus counters for DLQ routing + consumer-group rebalance.
 - ✅ Structured error context (queueName, messageId, consumerGroup) on
   `logger.error()` sites.
-- 🔄 Advisory per-queue JSON Schema declaration (P4.2).
+- ✅ Advisory per-queue JSON Schema declaration (P4.2) — shipped
+  commit `7a765e0`. Inline schemas default to advisory; opt-in
+  enforcement via `?enforce=true` on the PUT route or
+  `message_schema_enforce: true` on the QueueConfiguration.
 - ✅ DLQ entries carry origin `EventDeclaration` reference (P4.3) —
   shipped commit `e9913b5`.
 - ✅ Redrive contract honors idempotency keys (P4.4) — MQ shipped
@@ -203,10 +206,16 @@ Depends on event-catalog Phase E3 (`queue`, `retention`, `fifo`, `partitionKey`,
   exists with matching config, 200 noop; if exists with conflicting config,
   409 with diff. Shipped (see hub task #51 / `src/api/routes.ts:61-93` +
   `test/integration/idempotent-put.test.ts`).
-- [ ] **P4.2 — Declarable schema (advisory).** message-queue stays
-  byte-pass-through, but each queue can carry an *advisory* JSON Schema for
-  audit / DLQ inspection use cases. Schema is stored as metadata; not enforced
-  at send. Operators can opt into enforcement via per-queue setting.
+- [x] **P4.2 — Declarable schema (advisory).** Shipped commit
+  `7a765e0`. Inline schemas (PUT `/queues/:name/schema` or
+  `QueueConfiguration.message_schema`) default to advisory: stored
+  for inspection / future DLQ enrichment but not enforced on send.
+  Opt-in enforcement via `?enforce=true` query on PUT or
+  `message_schema_enforce: true` on the queue config.
+  GET response extended to `{ schema, enforce }`. Behavior change:
+  prior code that PUT a schema expecting auto-rejection must now
+  pass `?enforce=true`. Full coverage in
+  `test/integration/schema-advisory.test.ts` (10 cases).
 - [x] **P4.3 — DLQ entries carry origin event declaration.** Shipped
   commit `e9913b5`. When a producer sends with `event_name` (+
   optional `schema_version`), MQ stamps them onto the envelope's

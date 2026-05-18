@@ -48,7 +48,9 @@ a self-managed Raft cluster in message-queue. The likely substrate is
 
 **Finish Phase 4 (event-catalog binding):**
 - P4.1 idempotent `PUT /api/v1/queues/{name}` (shipped — see task #51).
-- P4.2 declarable advisory JSON Schema per queue (not yet started).
+- P4.2 declarable advisory JSON Schema per queue (shipped commit
+  `7a765e0`; advisory-by-default + opt-in enforcement via
+  `?enforce=true` query or `message_schema_enforce: true` config flag).
 - P4.3 DLQ entries carry origin `EventDeclaration` reference (shipped
   commit `e9913b5`; eventDeclaration field on DlqRecord, plumbed
   through send + batch-send + DdbDlqStore).
