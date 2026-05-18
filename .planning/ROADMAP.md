@@ -62,7 +62,8 @@ In flight (Phase 4 + Phase 5, partial):
 - ✅ Structured error context (queueName, messageId, consumerGroup) on
   `logger.error()` sites.
 - 🔄 Advisory per-queue JSON Schema declaration (P4.2).
-- 🔄 DLQ entries carry origin `EventDeclaration` reference (P4.3).
+- ✅ DLQ entries carry origin `EventDeclaration` reference (P4.3) —
+  shipped commit `e9913b5`.
 - ✅ Redrive contract honors idempotency keys (P4.4) — MQ shipped
   (`dadf0b1`); event-catalog uses a different replay model so the
   endpoint is currently only exercised via CLI / direct operators.
@@ -206,10 +207,14 @@ Depends on event-catalog Phase E3 (`queue`, `retention`, `fifo`, `partitionKey`,
   byte-pass-through, but each queue can carry an *advisory* JSON Schema for
   audit / DLQ inspection use cases. Schema is stored as metadata; not enforced
   at send. Operators can opt into enforcement via per-queue setting.
-- [ ] **P4.3 — DLQ entries carry origin event declaration.** When a message
-  goes to DLQ, store a reference to the `EventDeclaration` (name + version)
-  so the event-catalog admin UI's DLQ browser can render the schema next
-  to the payload.
+- [x] **P4.3 — DLQ entries carry origin event declaration.** Shipped
+  commit `e9913b5`. When a producer sends with `event_name` (+
+  optional `schema_version`), MQ stamps them onto the envelope's
+  system_attributes and surfaces `eventDeclaration: { name, version? }`
+  on any resulting DlqRecord. Wired through both single send and
+  batch send; persists via DdbDlqStore (`evtName` / `evtVersion`
+  attrs, omitted when absent). Full integration test coverage in
+  `test/integration/dlq-event-declaration.test.ts`.
 - [x] **P4.4 — Redrive contract for event-catalog. MQ side shipped;
   event-catalog handoff queued (decided 2026-05-18, STATE.md D1 →
   option a).** MQ ships `Idempotency-Key` on `POST /api/v1/queues/:name/redrive`

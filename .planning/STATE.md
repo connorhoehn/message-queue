@@ -49,7 +49,9 @@ a self-managed Raft cluster in message-queue. The likely substrate is
 **Finish Phase 4 (event-catalog binding):**
 - P4.1 idempotent `PUT /api/v1/queues/{name}` (shipped — see task #51).
 - P4.2 declarable advisory JSON Schema per queue (not yet started).
-- P4.3 DLQ entries carry origin `EventDeclaration` reference (not yet started).
+- P4.3 DLQ entries carry origin `EventDeclaration` reference (shipped
+  commit `e9913b5`; eventDeclaration field on DlqRecord, plumbed
+  through send + batch-send + DdbDlqStore).
 - P4.4 redrive contract honors idempotency keys (MQ side shipped —
   see task #893, commit `dadf0b1`; consumer model mismatch:
   event-catalog DLQ replay re-publishes via `durable.publish()` and
