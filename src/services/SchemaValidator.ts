@@ -61,6 +61,15 @@ export class SchemaValidator {
   private readonly handles: Map<string, SchemaHandle> = new Map();
 
   /**
+   * P4.2: per-queue enforce flag. Tracked separately from the registry
+   * because the registry only stores the schema itself. A queue with a
+   * schema but no enforce flag is in advisory mode — the schema is
+   * available for inspection / DLQ enrichment but `validate()` results
+   * are not gated by `QueueInstance`.
+   */
+  private readonly enforcing: Set<string> = new Set();
+
+  /**
    * Per-event schema cache for `validateEvent`.  Keys are
    * `event:<eventName>@<version>`.
    */
@@ -78,8 +87,12 @@ export class SchemaValidator {
    * Registers the schema into DC's InMemorySchemaRegistry under
    * `queue:<queueName>`.  The format-aware Ajv is used to verify the schema
    * is compilable, matching the previous throw-on-invalid-schema behaviour.
+   *
+   * P4.2: pass `opts.enforce = true` to register the schema as
+   * authoritative (sends that fail validation are rejected). Default
+   * is advisory — schema stored as metadata only.
    */
-  setSchema(queueName: string, schema: object): void {
+  setSchema(queueName: string, schema: object, opts?: { enforce?: boolean }): void {
     // Validate the schema is compilable using the format-aware Ajv.  This
     // surfaces errors like `type: 'invalid-type'` at registration time — the
     // same behaviour callers relied on with the old Ajv.compile() path.
@@ -104,7 +117,27 @@ export class SchemaValidator {
     }
     this.handles.set(queueName, handle);
 
-    logger.info({ queueName }, 'Message schema configured');
+    // P4.2: enforce flag is opt-in. Default false = advisory mode.
+    if (opts?.enforce) {
+      this.enforcing.add(queueName);
+    } else {
+      this.enforcing.delete(queueName);
+    }
+
+    logger.info(
+      { queueName, enforce: opts?.enforce === true },
+      'Message schema configured',
+    );
+  }
+
+  /**
+   * P4.2 — true iff the queue has both a registered schema AND
+   * opt-in enforcement enabled. `QueueInstance` consults this on the
+   * send hot path; advisory schemas (no enforce) skip validation
+   * entirely.
+   */
+  isEnforcing(queueName: string): boolean {
+    return this.handles.has(queueName) && this.enforcing.has(queueName);
   }
 
   /**
@@ -112,6 +145,7 @@ export class SchemaValidator {
    */
   clearSchema(queueName: string): void {
     this.handles.delete(queueName);
+    this.enforcing.delete(queueName);
     logger.info({ queueName }, 'Message schema cleared');
   }
 

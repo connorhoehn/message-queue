@@ -804,10 +804,11 @@ describe('QueueService - schema registry (wave19-d2)', () => {
     expect(response.message_id).toBeDefined();
   });
 
-  test('rejects message that fails schema validation', async () => {
+  test('rejects message that fails schema validation (enforce mode)', async () => {
+    // P4.2: rejection requires opt-in enforcement.
     await queueService.createQueue({
       queue_name: 'schema-strict-queue',
-      configuration: { message_schema: schema },
+      configuration: { message_schema: schema, message_schema_enforce: true },
     });
 
     // Missing required 'payload' field
@@ -819,6 +820,22 @@ describe('QueueService - schema registry (wave19-d2)', () => {
         message_body: invalidBody,
       }),
     ).rejects.toThrow(/SchemaValidationError/);
+  });
+
+  test('advisory schema (no enforce) accepts invalid messages — P4.2', async () => {
+    // P4.2 default: schema is metadata-only when enforce is unset.
+    await queueService.createQueue({
+      queue_name: 'schema-advisory-queue',
+      configuration: { message_schema: schema },
+    });
+
+    const invalidBody = JSON.stringify({ eventType: 'user.created' });
+    const response = await queueService.sendMessage({
+      queue_name: 'schema-advisory-queue',
+      message_body: invalidBody,
+    });
+    expect(response.message_id).toBeDefined();
+    expect(queueService.isQueueSchemaEnforced('schema-advisory-queue')).toBe(false);
   });
 
   test('queues without message_schema accept any JSON body', async () => {

@@ -168,15 +168,21 @@ export function createQueueRoutes(
     }
   });
 
-  // Per-queue inline JSON Schema — set, get, delete
+  // Per-queue inline JSON Schema — set, get, delete.
+  //
+  // P4.2: schemas default to advisory (stored for inspection, not
+  // enforced on send). Pass `?enforce=true` on PUT to opt into
+  // strict server-side validation. GET returns both the schema and
+  // the current `enforce` state.
   router.put('/queues/:queueName/schema', authManager.requireAdminPermission(), async (req, res, next) => {
     try {
       if (!req.body || typeof req.body !== 'object') {
         res.status(400).json({ error: 'Request body must be a JSON Schema object' });
         return;
       }
-      queueService.setQueueSchema(req.params.queueName, req.body);
-      res.json({ success: true });
+      const enforce = req.query.enforce === 'true';
+      queueService.setQueueSchema(req.params.queueName, req.body, { enforce });
+      res.json({ success: true, enforce });
     } catch (err) {
       next(err);
     }
@@ -189,7 +195,8 @@ export function createQueueRoutes(
         res.status(404).json({ error: 'No schema configured for this queue' });
         return;
       }
-      res.json({ schema });
+      const enforce = queueService.isQueueSchemaEnforced(req.params.queueName);
+      res.json({ schema, enforce });
     } catch (err) {
       next(err);
     }

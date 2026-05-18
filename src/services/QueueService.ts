@@ -350,10 +350,12 @@ export class QueueService {
       ...configuration,
     };
 
-    // Register message_schema with the shared schema registry so that
-    // QueueInstance can enforce it on every sendMessage call.
+    // P4.2: register message_schema with the shared schema registry.
+    // The enforce flag is config-driven; advisory is the default.
     if (config.message_schema) {
-      this.schemaValidator.setSchema(queue_name, config.message_schema);
+      this.schemaValidator.setSchema(queue_name, config.message_schema, {
+        enforce: config.message_schema_enforce === true,
+      });
     }
 
     const batchedQueue: BatchedQueue<InternalMessage> = this.useDurableStore
@@ -429,7 +431,9 @@ export class QueueService {
         queueName: queue_name,
       });
       if (config.message_schema) {
-        this.schemaValidator.setSchema(queue_name, config.message_schema);
+        this.schemaValidator.setSchema(queue_name, config.message_schema, {
+          enforce: config.message_schema_enforce === true,
+        });
       }
       const queueInstance = new QueueInstance(config, batchedQueue, this.schemaValidator, this.leaseStore);
       if (config.redrive_policy) {
@@ -1184,12 +1188,21 @@ export class QueueService {
     return this.shutdownAll(timeoutMs);
   }
 
-  setQueueSchema(queueName: string, schema: object): void {
-    this.schemaValidator.setSchema(queueName, schema);
+  setQueueSchema(
+    queueName: string,
+    schema: object,
+    opts?: { enforce?: boolean },
+  ): void {
+    this.schemaValidator.setSchema(queueName, schema, opts);
   }
 
   getQueueSchema(queueName: string): object | null {
     return this.schemaValidator.getSchema(queueName);
+  }
+
+  /** P4.2 — true iff schema is set AND enforcement is opt-in enabled. */
+  isQueueSchemaEnforced(queueName: string): boolean {
+    return this.schemaValidator.isEnforcing(queueName);
   }
 
   clearQueueSchema(queueName: string): void {

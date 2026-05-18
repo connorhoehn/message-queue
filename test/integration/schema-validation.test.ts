@@ -85,9 +85,11 @@ describe('Schema Validation Integration', () => {
 
   describe('Message validation', () => {
     beforeEach(async () => {
-      // Set schema for these tests
+      // P4.2: schema validation is now opt-in. These tests assert
+      // enforcement behavior, so set ?enforce=true to keep them
+      // exercising the strict path.
       await request(app)
-        .put(`/api/v1/queues/${queueName}/schema`)
+        .put(`/api/v1/queues/${queueName}/schema?enforce=true`)
         .send(userSchema)
         .expect(200);
     });

@@ -151,10 +151,13 @@ describe('QueueInstance edge cases', () => {
         mockSchemaValidator as any
       );
 
-      // Verify setSchema was called with queue name and schema
+      // Verify setSchema was called with queue name, schema, and the
+      // P4.2 advisory/enforce flag (default false when
+      // message_schema_enforce is not set on the config).
       expect(mockSchemaValidator.setSchema).toHaveBeenCalledWith(
         'edge-case-queue',
-        configWithSchema.message_schema
+        configWithSchema.message_schema,
+        { enforce: false }
       );
     });
 
@@ -162,6 +165,9 @@ describe('QueueInstance edge cases', () => {
       const mockSchemaValidator = {
         setSchema: jest.fn(),
         hasSchema: jest.fn().mockReturnValue(true),
+        // P4.2: enforcement is opt-in; QueueInstance checks isEnforcing
+        // before running validate(). Mock both.
+        isEnforcing: jest.fn().mockReturnValue(true),
         validate: jest.fn()
           .mockReturnValueOnce({ valid: false, errors: ['Missing required field: orderId'] })
           .mockReturnValueOnce({ valid: true })
@@ -178,6 +184,7 @@ describe('QueueInstance edge cases', () => {
           },
           required: ['orderId'],
         },
+        message_schema_enforce: true,
       };
 
       const queue = new InMemoryBatchedQueue<InternalMessage>();

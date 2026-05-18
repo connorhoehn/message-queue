@@ -29,8 +29,20 @@ export interface QueueConfiguration {
   content_based_deduplication: boolean;
   deduplication_scope?: 'queue' | 'messageGroup';
   fifo_throughput_limit?: 'perQueue' | 'perMessageGroupId';
-  /** JSON Schema object used to validate message bodies server-side. */
+  /**
+   * JSON Schema object used to validate message bodies server-side.
+   *
+   * P4.2: when set, defaults to **advisory** — schema is registered
+   * for inspection / DLQ enrichment but NOT enforced on send. To
+   * enforce, also set `message_schema_enforce: true`.
+   */
   message_schema?: Record<string, unknown>;
+  /**
+   * P4.2: opt-in inline-schema enforcement. When true and
+   * `message_schema` is set, sends that fail validation are rejected
+   * with `SchemaValidationError`. Default false (advisory).
+   */
+  message_schema_enforce?: boolean;
 }
 
 export interface RedrivePolicy {

@@ -179,7 +179,13 @@ export class QueueInstance {
     this.leaseStore = leaseStore ?? new InMemoryLeaseStore();
     this.schemaValidator = schemaValidator ?? undefined;
     if (schemaValidator && config.message_schema) {
-      schemaValidator.setSchema(config.queue_name, config.message_schema);
+      // P4.2: propagate config-level enforce flag (default false =
+      // advisory). Operators can flip to enforcement either at queue
+      // creation via `message_schema_enforce: true` or later via
+      // `PUT /queues/:name/schema?enforce=true`.
+      schemaValidator.setSchema(config.queue_name, config.message_schema, {
+        enforce: config.message_schema_enforce === true,
+      });
     }
     this.dedupStore = new InMemoryDedupStore();
     this.delayedStore = new InMemoryDelayedStore();
@@ -243,8 +249,14 @@ export class QueueInstance {
       throw new Error('Message body exceeds max size');
     }
 
-    // Schema validation (if wired and a schema is registered for this queue)
-    if (this.schemaValidator && this.schemaValidator.hasSchema(this.config.queue_name)) {
+    // Schema validation (P4.2: only enforced when the queue has
+    // opt-in enforcement enabled; advisory schemas are stored for
+    // inspection but skipped on the send hot path).
+    if (
+      this.schemaValidator &&
+      this.schemaValidator.isEnforcing &&
+      this.schemaValidator.isEnforcing(this.config.queue_name)
+    ) {
       const result = this.schemaValidator.validate(this.config.queue_name, message_body);
       if (!result.valid) {
         throw new Error(`SchemaValidationError: ${result.errors?.join(', ') ?? 'invalid'}`);
@@ -444,7 +456,12 @@ export class QueueInstance {
           throw new Error('Message body exceeds max size');
         }
 
-        if (this.schemaValidator && this.schemaValidator.hasSchema(this.config.queue_name)) {
+        // P4.2: enforce only when opt-in (see single-send path).
+        if (
+          this.schemaValidator &&
+          this.schemaValidator.isEnforcing &&
+          this.schemaValidator.isEnforcing(this.config.queue_name)
+        ) {
           const result = this.schemaValidator.validate(this.config.queue_name, entry.message_body);
           if (!result.valid) {
             throw new Error(`SchemaValidationError: ${result.errors?.join(', ') ?? 'invalid'}`);
