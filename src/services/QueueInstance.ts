@@ -338,6 +338,10 @@ export class QueueInstance {
         SentTimestamp: Date.now().toString(),
         SenderId: 'system',
         ...(compressed && { Compressed: 'true' }),
+        ...(request.event_name ? { EventName: request.event_name } : {}),
+        ...(request.schema_version !== undefined
+          ? { SchemaVersion: String(request.schema_version) }
+          : {}),
       },
       md5_of_body,
       sent_timestamp,
@@ -479,7 +483,14 @@ export class QueueInstance {
                 ])
               )
             : {},
-          system_attributes: { SentTimestamp: Date.now().toString(), SenderId: 'system' },
+          system_attributes: {
+            SentTimestamp: Date.now().toString(),
+            SenderId: 'system',
+            ...(entry.event_name ? { EventName: entry.event_name } : {}),
+            ...(entry.schema_version !== undefined
+              ? { SchemaVersion: String(entry.schema_version) }
+              : {}),
+          },
           md5_of_body,
           sent_timestamp: new Date().toISOString(),
           approximate_receive_count: 0,

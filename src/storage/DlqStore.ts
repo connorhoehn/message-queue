@@ -86,6 +86,16 @@ export interface DlqRecord {
   readonly error: string;
   readonly attempts: number;
   readonly deadAtMs: number;
+  /**
+   * P4.3 — origin event-catalog declaration when the producer supplied
+   * `event_name` / `schema_version` on send. Lets the catalog's DLQ
+   * browser render the schema next to the payload. Absent for messages
+   * sent without catalog context.
+   */
+  readonly eventDeclaration?: {
+    readonly name: string;
+    readonly version?: number;
+  };
 }
 
 export interface RedriveAuditRecord {

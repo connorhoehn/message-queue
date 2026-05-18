@@ -133,6 +133,14 @@ export class DdbDlqStore implements DlqStore {
           attempts: record.attempts,
           deadAtMs: record.deadAtMs,
           ttl: Math.floor(record.deadAtMs / 1000) + DLQ_TTL_SECONDS,
+          // P4.3 — origin event-catalog declaration. Attrs are omitted
+          // when absent to keep older rows untouched.
+          ...(record.eventDeclaration?.name
+            ? { evtName: record.eventDeclaration.name }
+            : {}),
+          ...(record.eventDeclaration?.version !== undefined
+            ? { evtVersion: record.eventDeclaration.version }
+            : {}),
         },
       }),
     );
@@ -160,6 +168,9 @@ export class DdbDlqStore implements DlqStore {
       for (const item of items) {
         const deadAtMs = Number(item.deadAtMs);
         if (minAgeMs > 0 && Date.now() - deadAtMs < minAgeMs) continue;
+        const evtName = item.evtName === undefined ? undefined : String(item.evtName);
+        const evtVersion =
+          item.evtVersion === undefined ? undefined : Number(item.evtVersion);
         out.push({
           messageId: String(item.messageId),
           queueName: String(item.queueName),
@@ -168,6 +179,14 @@ export class DdbDlqStore implements DlqStore {
           error: String(item.error ?? ''),
           attempts: Number(item.attempts ?? 0),
           deadAtMs,
+          ...(evtName
+            ? {
+                eventDeclaration: {
+                  name: evtName,
+                  ...(Number.isFinite(evtVersion) ? { version: evtVersion as number } : {}),
+                },
+              }
+            : {}),
         });
         if (out.length >= limit) return out;
       }

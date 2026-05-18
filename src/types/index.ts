@@ -47,6 +47,14 @@ export interface SendMessageRequest {
   message_deduplication_id?: string;
   producer_id?: string;
   sequence_number?: number;
+  /**
+   * P4.3 — origin event-catalog declaration. When present, propagated
+   * into the envelope's system_attributes and surfaced on any
+   * resulting DLQ record so operators can render the schema next to
+   * the payload in the catalog's DLQ browser.
+   */
+  event_name?: string;
+  schema_version?: number;
 }
 
 export interface MessageAttributeValue {
@@ -208,6 +216,9 @@ export interface SendMessageBatchEntry {
   delay_seconds?: number;
   message_group_id?: string;
   message_deduplication_id?: string;
+  /** P4.3 — see SendMessageRequest.event_name. */
+  event_name?: string;
+  schema_version?: number;
 }
 
 export interface SendMessageBatchResponse {

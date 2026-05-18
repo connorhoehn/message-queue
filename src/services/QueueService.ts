@@ -978,6 +978,25 @@ export class QueueService {
     dlqQueueName: string,
     envelope: { id: string; body?: unknown; attemptCount?: number },
   ): Promise<void> {
+    // P4.3 — surface the origin event-catalog declaration if the
+    // producer stamped EventName / SchemaVersion on system_attributes
+    // (QueueInstance does this when SendMessageRequest carries
+    // event_name / schema_version).
+    const sysAttrs =
+      (envelope.body as { system_attributes?: Record<string, string> } | undefined)
+        ?.system_attributes ?? {};
+    const eventName = sysAttrs.EventName;
+    const schemaVersionRaw = sysAttrs.SchemaVersion;
+    let eventDeclaration: DlqRecord['eventDeclaration'];
+    if (eventName) {
+      const parsedVersion =
+        schemaVersionRaw !== undefined ? Number(schemaVersionRaw) : undefined;
+      eventDeclaration = {
+        name: eventName,
+        ...(Number.isFinite(parsedVersion) ? { version: parsedVersion as number } : {}),
+      };
+    }
+
     const record: DlqRecord = {
       messageId: envelope.id,
       queueName: dlqQueueName,
@@ -986,6 +1005,7 @@ export class QueueService {
       error: 'Max receive count exceeded',
       attempts: Number(envelope.attemptCount ?? 0),
       deadAtMs: Date.now(),
+      ...(eventDeclaration ? { eventDeclaration } : {}),
     };
     try {
       await this.dlqStore.putDlqRecord(record);
