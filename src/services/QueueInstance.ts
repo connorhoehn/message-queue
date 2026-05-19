@@ -43,6 +43,7 @@ import crypto from 'crypto';
 import { gzip, gunzip } from 'zlib';
 import { promisify } from 'util';
 import { EventEmitter } from 'events';
+import { trace, SpanStatusCode, type Span } from '@opentelemetry/api';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
 import { InMemoryLeaseStore } from '../storage/InMemoryLeaseStore.js';
@@ -56,6 +57,20 @@ import type { SchemaValidator } from './SchemaValidator.js';
  * minutes.
  */
 const MAX_WAIT_TIME_SECONDS = 20;
+
+const tracer = trace.getTracer('message-queue');
+
+/**
+ * Helper to record an exception on a span and mark it ERROR. Used by all
+ * `startActiveSpan` callbacks so we get consistent error semantics.
+ */
+function recordSpanError(span: Span, err: unknown): void {
+  span.recordException(err as Error);
+  span.setStatus({
+    code: SpanStatusCode.ERROR,
+    message: err instanceof Error ? err.message : String(err),
+  });
+}
 
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
@@ -230,6 +245,32 @@ export class QueueInstance {
   }
 
   async sendMessage(request: SendMessageRequest): Promise<SendMessageResponse> {
+    return tracer.startActiveSpan('mq.queue.send', async (span) => {
+      span.setAttribute('mq.queue_name', this.config.queue_name);
+      span.setAttribute(
+        'mq.message_size_bytes',
+        Buffer.byteLength(request.message_body, 'utf8'),
+      );
+      if (request.event_name) {
+        span.setAttribute('mq.event_name', request.event_name);
+      }
+      if (request.delay_seconds !== undefined) {
+        span.setAttribute('mq.delay_seconds', request.delay_seconds);
+      }
+      span.setAttribute('mq.fifo', this.config.fifo_queue === true);
+      try {
+        const result = await this.sendMessageImpl(request);
+        return result;
+      } catch (err) {
+        recordSpanError(span, err);
+        throw err;
+      } finally {
+        span.end();
+      }
+    });
+  }
+
+  private async sendMessageImpl(request: SendMessageRequest): Promise<SendMessageResponse> {
     if (this.isShuttingDown) {
       throw new Error('Queue is shutting down');
     }
@@ -437,6 +478,23 @@ export class QueueInstance {
   }
 
   async sendMessageBatch(request: SendMessageBatchRequest): Promise<SendMessageBatchResponse> {
+    return tracer.startActiveSpan('mq.queue.send_batch', async (span) => {
+      span.setAttribute('mq.queue_name', this.config.queue_name);
+      span.setAttribute('mq.batch_size', request.entries.length);
+      span.setAttribute('mq.fifo', this.config.fifo_queue === true);
+      try {
+        const result = await this.sendMessageBatchImpl(request);
+        return result;
+      } catch (err) {
+        recordSpanError(span, err);
+        throw err;
+      } finally {
+        span.end();
+      }
+    });
+  }
+
+  private async sendMessageBatchImpl(request: SendMessageBatchRequest): Promise<SendMessageBatchResponse> {
     if (this.isShuttingDown) {
       throw new Error('Queue is shutting down');
     }
@@ -645,6 +703,23 @@ export class QueueInstance {
   }
 
   async receiveMessage(request: ReceiveMessageRequest): Promise<ReceiveMessageResponse> {
+    return tracer.startActiveSpan('mq.queue.receive', async (span) => {
+      span.setAttribute('mq.queue_name', this.config.queue_name);
+      span.setAttribute('mq.max_messages', request.max_number_of_messages ?? 1);
+      try {
+        const result = await this.receiveMessageImpl(request);
+        span.setAttribute('mq.received_count', result.messages.length);
+        return result;
+      } catch (err) {
+        recordSpanError(span, err);
+        throw err;
+      } finally {
+        span.end();
+      }
+    });
+  }
+
+  private async receiveMessageImpl(request: ReceiveMessageRequest): Promise<ReceiveMessageResponse> {
     if (this.isShuttingDown) {
       throw new Error('Queue is shutting down');
     }
@@ -990,35 +1065,51 @@ export class QueueInstance {
         this.config.redrive_policy &&
         approximate_receive_count > this.config.redrive_policy.max_receive_count
       ) {
-        logger.info(
-          { message_id: internalMessage.message_id, queue: this.config.queue_name },
-          'Message moved to DLQ (max receive count exceeded)'
-        );
+        await tracer.startActiveSpan('mq.dlq.route', async (dlqSpan) => {
+          dlqSpan.setAttribute('mq.source_queue', this.config.queue_name);
+          dlqSpan.setAttribute(
+            'mq.dlq_queue',
+            this.config.redrive_policy?.dead_letter_target_arn ?? 'unknown',
+          );
+          dlqSpan.setAttribute('mq.message_id', internalMessage.message_id);
+          dlqSpan.setAttribute('mq.attempts', approximate_receive_count);
+          try {
+            logger.info(
+              { message_id: internalMessage.message_id, queue: this.config.queue_name },
+              'Message moved to DLQ (max receive count exceeded)'
+            );
 
-        // Stamp DLQ provenance metadata before routing
-        internalMessage.system_attributes.SourceQueue = this.config.queue_name;
-        internalMessage.system_attributes.OriginalSentTimestamp =
-          internalMessage.sent_timestamp ?? new Date().toISOString();
-        internalMessage.system_attributes.OriginalMessageId = internalMessage.message_id;
+            // Stamp DLQ provenance metadata before routing
+            internalMessage.system_attributes.SourceQueue = this.config.queue_name;
+            internalMessage.system_attributes.OriginalSentTimestamp =
+              internalMessage.sent_timestamp ?? new Date().toISOString();
+            internalMessage.system_attributes.OriginalMessageId = internalMessage.message_id;
 
-        // Move to DLQ
-        if (this.dlqCallback) {
-          await this.dlqCallback(lease.envelope);
-        }
-        if (this.deadLetterQueue) {
-          await this.deadLetterQueue.put(lease.envelope, {
-            lastError: 'Max receive count exceeded',
-            failedAtMs: Date.now(),
-            totalAttempts: approximate_receive_count,
-          });
-        }
-        metricsCollector.incrementDlqRouted(
-          this.config.queue_name,
-          'max_receive_count_exceeded',
-        );
+            // Move to DLQ
+            if (this.dlqCallback) {
+              await this.dlqCallback(lease.envelope);
+            }
+            if (this.deadLetterQueue) {
+              await this.deadLetterQueue.put(lease.envelope, {
+                lastError: 'Max receive count exceeded',
+                failedAtMs: Date.now(),
+                totalAttempts: approximate_receive_count,
+              });
+            }
+            metricsCollector.incrementDlqRouted(
+              this.config.queue_name,
+              'max_receive_count_exceeded',
+            );
 
-        // Complete (remove from main queue)
-        await this.batchedQueue.completeBatch([lease]);
+            // Complete (remove from main queue)
+            await this.batchedQueue.completeBatch([lease]);
+          } catch (err) {
+            recordSpanError(dlqSpan, err);
+            throw err;
+          } finally {
+            dlqSpan.end();
+          }
+        });
         continue;
       }
 
@@ -1086,6 +1177,24 @@ export class QueueInstance {
   }
 
   async deleteMessage(request: DeleteMessageRequest): Promise<DeleteMessageResponse> {
+    return tracer.startActiveSpan('mq.queue.delete_message', async (span) => {
+      span.setAttribute('mq.queue_name', this.config.queue_name);
+      try {
+        const result = await this.deleteMessageImpl(request, span);
+        return result;
+      } catch (err) {
+        recordSpanError(span, err);
+        throw err;
+      } finally {
+        span.end();
+      }
+    });
+  }
+
+  private async deleteMessageImpl(
+    request: DeleteMessageRequest,
+    span: Span,
+  ): Promise<DeleteMessageResponse> {
     if (this.isShuttingDown) {
       throw new Error('Queue is shutting down');
     }
@@ -1119,6 +1228,7 @@ export class QueueInstance {
       // entry was lost across the restart). The actual envelope delete
       // path is best-effort via the DurableBackedBatchedQueue contract.
       await this.leaseStore.release(this.config.queue_name, receipt_handle, durable.claimedBy);
+      span.setAttribute('mq.message_id', durable.messageId);
       logger.debug(
         { receipt_handle, message_id: durable.messageId, queue: this.config.queue_name },
         'Durable-only lease released (cross-process delete)',
@@ -1138,6 +1248,7 @@ export class QueueInstance {
 
     const lease = entry.lease;
     const internalMessage = lease.envelope.body;
+    span.setAttribute('mq.message_id', internalMessage.message_id);
 
     // Complete the lease (removes from queue)
     await this.batchedQueue.completeBatch([lease]);
