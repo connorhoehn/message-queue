@@ -172,3 +172,65 @@ groups:
           description: "Node {{ $labels.instance }} data partition is {{ $value | humanizePercentage }} full."
           runbook_url: "https://github.com/message-queue/docs/runbooks/disk-usage-high.md"
           impact: "Risk of disk full. May cause write failures and data loss. Expand volume or purge old data."
+
+  - name: mq-rate-limit
+    interval: 30s
+    rules:
+      # Rationale: mq_backpressure_emitted_total counts 429s emitted when a queue's
+      # in-flight or depth threshold is tripped (P5.3). Baseline for a healthy queue
+      # under steady load is 0/sec — backpressure only fires when consumers can't
+      # keep up. > 1 429/sec sustained for 2m means it's no longer a transient spike
+      # (e.g. a single burst during deploy) but persistent producer/consumer mismatch
+      # that warrants operator action. 2m `for:` filters out brief traffic spikes.
+      - alert: MQBackpressureSpike
+        expr: sum(rate(mq_backpressure_emitted_total[5m])) by (queue) > 1
+        for: 2m
+        labels:
+          severity: warning
+          component: message-queue
+          category: rate-limit
+        annotations:
+          summary: "Queue {{ $labels.queue }} sustained backpressure (429s)"
+          description: "Queue {{ $labels.queue }} is emitting {{ $value }} backpressure 429s/sec over 5m. Queue depth or in-flight has tripped its threshold and producers are being throttled."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/backpressure-spike.md"
+          impact: "Producers are receiving 429s and dropping or retrying. Scale consumers, raise the backpressure threshold, or investigate stuck consumers."
+
+      # Rationale: mq_quota_throttled_total counts per-client quota rejections (P5.1)
+      # split by direction (send/receive). A correctly-sized quota should rarely
+      # throttle a well-behaved client — occasional bursts are expected, sustained
+      # throttling is not. 10 throttles/sec sustained for 2m by (client_id, direction)
+      # indicates a client genuinely exceeding its allocation, not a one-off spike.
+      # Per-client labelling so operators can identify the offender without grepping logs.
+      - alert: MQQuotaThrottleSpike
+        expr: sum(rate(mq_quota_throttled_total[5m])) by (client_id, direction) > 10
+        for: 2m
+        labels:
+          severity: warning
+          component: message-queue
+          category: rate-limit
+        annotations:
+          summary: "Client {{ $labels.client_id }} exceeding {{ $labels.direction }} quota"
+          description: "Client {{ $labels.client_id }} is being throttled {{ $value }} times/sec on {{ $labels.direction }} over 5m. Either the client has a runaway producer/consumer or the quota is undersized for its workload."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/quota-throttle-spike.md"
+          impact: "Client requests are being rejected with quota errors. Raise the client's quota or investigate the client for a runaway loop."
+
+      # Rationale: mq_audit_write_failed_total should be exactly 0 in a healthy system —
+      # audit log writes are the durability contract for compliance/forensics, and any
+      # failure means the audit trail has a hole. Threshold is `> 0` (any failure at all)
+      # with a 5m `for:` to avoid paging on a single transient DDB blip that auto-recovers.
+      # If failures persist for 5m, the durable backing store is degraded.
+      # TODO(P5.x): producer for mq_audit_write_failed_total is not yet wired. Rule is
+      # pre-staged so it activates the moment the metric ships. Until then this rule
+      # will simply never fire (no series == no evaluation result).
+      - alert: MQAuditWriteFailureRate
+        expr: sum(rate(mq_audit_write_failed_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          component: message-queue
+          category: rate-limit
+        annotations:
+          summary: "Audit log writes are failing"
+          description: "Audit log writes are failing at {{ $value }}/sec sustained over 5m. The durable backing store for audit events is degraded."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/audit-write-failure.md"
+          impact: "Audit trail has gaps. Compliance and forensic guarantees are broken until writes recover."
