@@ -66,14 +66,20 @@ a self-managed Raft cluster in message-queue. The likely substrate is
   reverse-link still owed by event-catalog).
 
 **Finish Phase 5 (operational excellence):**
-- P5.1 per-queue / per-client quotas (`InMemoryQuotaManager` wired; surface not yet user-facing).
+- P5.1 per-client quotas user-facing surface (shipped commit
+  `34d9b9f`; metric + single-fetch endpoint + `mq quotas` CLI;
+  per-queue rate limits out of scope — upstream limitation).
 - P5.2 operator CLI `mq admin stats` (shipped — see task #47).
 - P5.3 backpressure protocol with 429 + Retry-After (MQ side shipped
   commit `66de7f6`; `mq_backpressure_emitted_total{queue}` counter
   live; event-catalog DurableTransport consumer-side queued in
   Handoff 3; ROADMAP R6 still open pending consumer adoption).
-- P5.4 audit log durable persistence (not yet started).
-- P5.5 WebSocket admin updates fan-out validation (single-node only today).
+- P5.4 audit log durable persistence (shipped commit `adcad98`;
+  pluggable AuditStore + InMemory/Ddb impls; first producer wired
+  on quota admin routes; GET /admin/audit read endpoint).
+- P5.5 WebSocket admin updates cross-pod fan-out (BLOCKED post-Raft
+  retirement — no broadcast primitive exists; redesign options
+  documented in ROADMAP. No action this sprint).
 
 ## Recent Progress (Last 7 days, 2026-05-10 → 2026-05-17)
 

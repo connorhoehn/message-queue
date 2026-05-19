@@ -70,8 +70,10 @@ In flight (Phase 4 + Phase 5, partial):
 - ✅ Redrive contract honors idempotency keys (P4.4) — MQ shipped
   (`dadf0b1`); event-catalog uses a different replay model so the
   endpoint is currently only exercised via CLI / direct operators.
-- 🔄 Quotas user-facing surface (P5.1 — `InMemoryQuotaManager` wired; not
-  yet contracted).
+- ✅ Quotas user-facing surface (P5.1) — shipped commit `34d9b9f`.
+  `mq_quota_throttled_total{client_id,direction}` metric, single-
+  client `GET /admin/quotas/:clientId`, top-level `mq quotas` CLI.
+  Per-queue rate limits remain out of scope (upstream limitation).
 
 Gaps (the road to durable-backbone status):
 
@@ -258,8 +260,14 @@ Depends on event-catalog Phase E3 (`queue`, `retention`, `fifo`, `partitionKey`,
 ingest engine can use it as authoritative source-of-truth without operator
 hand-holding.
 
-- [ ] **P5.1 — Quotas enforcement.** Per-queue and per-client send/receive
-  rate limits, with Prometheus metrics for throttling events.
+- [x] **P5.1 — Quotas enforcement (per-client).** Shipped commit
+  `34d9b9f`. Operator surface: `PUT/GET/DELETE /api/v1/admin/quotas/:clientId`
+  + `GET /api/v1/admin/quotas` list + `mq quotas {list|get|set|delete}`
+  CLI + Prometheus `mq_quota_throttled_total{client_id,direction}`
+  counter at `/metrics`. **Per-queue rate limits remain out of
+  scope** — upstream `distributed-core/InMemoryQuotaManager` models
+  quotas per-identity only. File upstream request if/when a
+  per-queue need surfaces.
 - [x] **P5.2 — Operator CLI: `mq admin stats`.** Single command shows queue
   counts, message counts, DLQ counts, and recent rebalances. Shipped (see
   hub task #47 / `src/cli/commands/admin.ts`). Leader/follower state was
@@ -277,11 +285,31 @@ hand-holding.
   in `.agent/EVENT-CATALOG-HANDOFFS-2026-05-18.md` (Handoff 3).
   Until that ships, platform-api's outbox-drainer remains exposed to
   the silent-DLQ cascade documented in R6.
-- [ ] **P5.4 — Audit log durability.** Today AuditLog is in-process; persist
-  to durable storage so audit survives crash.
-- [ ] **P5.5 — WebSocket admin updates.** Today WebSocketService pushes
-  real-time updates to admin UI. Validate cross-pod fan-out works in cluster
-  mode.
+- [x] **P5.4 — Audit log durability.** Shipped commit `adcad98`.
+  `AuditLog` now delegates to a pluggable `AuditStore`
+  (`InMemoryAuditStore` default; `DdbAuditStore` for durable
+  prod). First real producer wired: quota admin routes emit
+  `quota:set` / `quota:clear` entries with old/new values. Read
+  via `GET /api/v1/admin/audit?limit=N&offset=M`. Producer wire-up
+  for the rest of the admin surface (ACLs, queue lifecycle, schema,
+  redrive) deferred — pattern is established, add incrementally
+  as audit use cases come online.
+- [-] **P5.5 — WebSocket admin updates (cross-pod fan-out). BLOCKED —
+  needs redesign post-Raft retirement (verified 2026-05-19).**
+  `WebSocketService` is pure in-process today: `subscriptions: Map<queueName, QueueSubscription[]>`
+  with subscribers being local `WebSocket` instances. The ROADMAP
+  item assumed Raft was the cross-pod broadcast primitive. With
+  the Phase 2 retirement no broadcast mechanism exists; validating
+  fan-out is impossible against the current architecture.
+  **Redesign options for a future phase:**
+  (a) Redis pub/sub as the WS fan-out backbone (simplest, adds a
+      runtime dep);
+  (b) distributed-core peer-message API to push queue events
+      across the cluster (no extra dep, requires upstream contract);
+  (c) Sticky-session load-balancer affinity per queueName (avoids
+      the problem; constrains scaling).
+  No action this sprint; revisit when multi-pod WS becomes a real
+  operator need.
 
 ## Decisions made
 
