@@ -43,7 +43,8 @@ import crypto from 'crypto';
 import { gzip, gunzip } from 'zlib';
 import { promisify } from 'util';
 import { EventEmitter } from 'events';
-import { trace, SpanStatusCode, type Span } from '@opentelemetry/api';
+import { withSpan } from 'distributed-core';
+import { type Span } from '@opentelemetry/api';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
 import { InMemoryLeaseStore } from '../storage/InMemoryLeaseStore.js';
@@ -57,20 +58,6 @@ import type { SchemaValidator } from './SchemaValidator.js';
  * minutes.
  */
 const MAX_WAIT_TIME_SECONDS = 20;
-
-const tracer = trace.getTracer('message-queue');
-
-/**
- * Helper to record an exception on a span and mark it ERROR. Used by all
- * `startActiveSpan` callbacks so we get consistent error semantics.
- */
-function recordSpanError(span: Span, err: unknown): void {
-  span.recordException(err as Error);
-  span.setStatus({
-    code: SpanStatusCode.ERROR,
-    message: err instanceof Error ? err.message : String(err),
-  });
-}
 
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
@@ -245,29 +232,19 @@ export class QueueInstance {
   }
 
   async sendMessage(request: SendMessageRequest): Promise<SendMessageResponse> {
-    return tracer.startActiveSpan('mq.queue.send', async (span) => {
-      span.setAttribute('mq.queue_name', this.config.queue_name);
-      span.setAttribute(
-        'mq.message_size_bytes',
-        Buffer.byteLength(request.message_body, 'utf8'),
-      );
-      if (request.event_name) {
-        span.setAttribute('mq.event_name', request.event_name);
-      }
-      if (request.delay_seconds !== undefined) {
-        span.setAttribute('mq.delay_seconds', request.delay_seconds);
-      }
-      span.setAttribute('mq.fifo', this.config.fifo_queue === true);
-      try {
-        const result = await this.sendMessageImpl(request);
-        return result;
-      } catch (err) {
-        recordSpanError(span, err);
-        throw err;
-      } finally {
-        span.end();
-      }
-    });
+    return withSpan(
+      'mq.queue.send',
+      {
+        'mq.queue_name': this.config.queue_name,
+        'mq.message_size_bytes': Buffer.byteLength(request.message_body, 'utf8'),
+        'mq.event_name': request.event_name,
+        'mq.delay_seconds': request.delay_seconds,
+        'mq.fifo': this.config.fifo_queue === true,
+      },
+      async () => {
+        return this.sendMessageImpl(request);
+      },
+    );
   }
 
   private async sendMessageImpl(request: SendMessageRequest): Promise<SendMessageResponse> {
@@ -478,20 +455,17 @@ export class QueueInstance {
   }
 
   async sendMessageBatch(request: SendMessageBatchRequest): Promise<SendMessageBatchResponse> {
-    return tracer.startActiveSpan('mq.queue.send_batch', async (span) => {
-      span.setAttribute('mq.queue_name', this.config.queue_name);
-      span.setAttribute('mq.batch_size', request.entries.length);
-      span.setAttribute('mq.fifo', this.config.fifo_queue === true);
-      try {
-        const result = await this.sendMessageBatchImpl(request);
-        return result;
-      } catch (err) {
-        recordSpanError(span, err);
-        throw err;
-      } finally {
-        span.end();
-      }
-    });
+    return withSpan(
+      'mq.queue.send_batch',
+      {
+        'mq.queue_name': this.config.queue_name,
+        'mq.batch_size': request.entries.length,
+        'mq.fifo': this.config.fifo_queue === true,
+      },
+      async () => {
+        return this.sendMessageBatchImpl(request);
+      },
+    );
   }
 
   private async sendMessageBatchImpl(request: SendMessageBatchRequest): Promise<SendMessageBatchResponse> {
@@ -703,20 +677,18 @@ export class QueueInstance {
   }
 
   async receiveMessage(request: ReceiveMessageRequest): Promise<ReceiveMessageResponse> {
-    return tracer.startActiveSpan('mq.queue.receive', async (span) => {
-      span.setAttribute('mq.queue_name', this.config.queue_name);
-      span.setAttribute('mq.max_messages', request.max_number_of_messages ?? 1);
-      try {
+    return withSpan(
+      'mq.queue.receive',
+      {
+        'mq.queue_name': this.config.queue_name,
+        'mq.max_messages': request.max_number_of_messages ?? 1,
+      },
+      async (span) => {
         const result = await this.receiveMessageImpl(request);
         span.setAttribute('mq.received_count', result.messages.length);
         return result;
-      } catch (err) {
-        recordSpanError(span, err);
-        throw err;
-      } finally {
-        span.end();
-      }
-    });
+      },
+    );
   }
 
   private async receiveMessageImpl(request: ReceiveMessageRequest): Promise<ReceiveMessageResponse> {
@@ -1065,15 +1037,16 @@ export class QueueInstance {
         this.config.redrive_policy &&
         approximate_receive_count > this.config.redrive_policy.max_receive_count
       ) {
-        await tracer.startActiveSpan('mq.dlq.route', async (dlqSpan) => {
-          dlqSpan.setAttribute('mq.source_queue', this.config.queue_name);
-          dlqSpan.setAttribute(
-            'mq.dlq_queue',
-            this.config.redrive_policy?.dead_letter_target_arn ?? 'unknown',
-          );
-          dlqSpan.setAttribute('mq.message_id', internalMessage.message_id);
-          dlqSpan.setAttribute('mq.attempts', approximate_receive_count);
-          try {
+        await withSpan(
+          'mq.dlq.route',
+          {
+            'mq.source_queue': this.config.queue_name,
+            'mq.dlq_queue':
+              this.config.redrive_policy?.dead_letter_target_arn ?? 'unknown',
+            'mq.message_id': internalMessage.message_id,
+            'mq.attempts': approximate_receive_count,
+          },
+          async () => {
             logger.info(
               { message_id: internalMessage.message_id, queue: this.config.queue_name },
               'Message moved to DLQ (max receive count exceeded)'
@@ -1103,13 +1076,8 @@ export class QueueInstance {
 
             // Complete (remove from main queue)
             await this.batchedQueue.completeBatch([lease]);
-          } catch (err) {
-            recordSpanError(dlqSpan, err);
-            throw err;
-          } finally {
-            dlqSpan.end();
-          }
-        });
+          },
+        );
         continue;
       }
 
@@ -1177,18 +1145,15 @@ export class QueueInstance {
   }
 
   async deleteMessage(request: DeleteMessageRequest): Promise<DeleteMessageResponse> {
-    return tracer.startActiveSpan('mq.queue.delete_message', async (span) => {
-      span.setAttribute('mq.queue_name', this.config.queue_name);
-      try {
-        const result = await this.deleteMessageImpl(request, span);
-        return result;
-      } catch (err) {
-        recordSpanError(span, err);
-        throw err;
-      } finally {
-        span.end();
-      }
-    });
+    return withSpan(
+      'mq.queue.delete_message',
+      {
+        'mq.queue_name': this.config.queue_name,
+      },
+      async (span) => {
+        return this.deleteMessageImpl(request, span);
+      },
+    );
   }
 
   private async deleteMessageImpl(
