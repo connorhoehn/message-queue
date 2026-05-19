@@ -1,0 +1,49 @@
+# docker-compose.smoke.yml
+#
+# Phase 3 / Decision D2 smoke-test harness: bring up a
+# managed-nosql-store@v0.12.0 container exposing the DynamoDB wire
+# protocol on :8000, so message-queue's existing Ddb*Store adapters
+# can be exercised UNCHANGED via DYNAMODB_ENDPOINT=http://localhost:8000.
+#
+# Image pinned to the published GHCR build that managed-nosql-store
+# ships from its docker-compose.example.yml (kept in sync with the
+# Dockerfile in /Users/connorhoehn/Projects/managed-nosql-store/).
+#
+# Operator workflow:
+#   docker compose -f docker-compose.smoke.yml up -d
+#   MQ_MNS_SMOKE=true MESSAGE_QUEUE_STORE=ddb \
+#     MESSAGE_QUEUE_TABLE=mq-smoke \
+#     MQ_MNS_ENDPOINT=http://localhost:8000 \
+#     npx jest test/integration/managed-nosql-smoke.test.ts
+#   docker compose -f docker-compose.smoke.yml down -v
+#
+# This file is INTENTIONALLY isolated from the main docker-compose.yml
+# so it doesn't interfere with the normal dev loop (single-node MQ on
+# :3000 + admin UI on :5179).
+
+version: "3.9"
+
+services:
+  managed-nosql-store:
+    image: ghcr.io/connorhoehn/managed-nosql-store:v0.12.0
+    container_name: mq-smoke-mns
+    ports:
+      - "8000:8000"
+    environment:
+      PORT: "8000"
+      HOST: "0.0.0.0"
+    healthcheck:
+      # Same probe shape the managed-nosql-store example uses: send a
+      # bare DDB ListTables call and treat HTTP 200 as alive.
+      test:
+        - "CMD-SHELL"
+        - >-
+          wget -qO- http://localhost:8000/
+          --post-data '{}'
+          --header 'X-Amz-Target: DynamoDB_20120810.ListTables'
+          --header 'Content-Type: application/x-amz-json-1.0' || exit 1
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+    restart: unless-stopped
