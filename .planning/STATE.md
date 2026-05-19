@@ -68,10 +68,10 @@ a self-managed Raft cluster in message-queue. The likely substrate is
 **Finish Phase 5 (operational excellence):**
 - P5.1 per-queue / per-client quotas (`InMemoryQuotaManager` wired; surface not yet user-facing).
 - P5.2 operator CLI `mq admin stats` (shipped — see task #47).
-- P5.3 backpressure protocol with 429 + Retry-After (not yet started;
-  **⚠ M2-blocking** — platform-api `outbox-drainer` has no 429
-  handling and silently DLQs after 3 retries under MQ throttling;
-  ROADMAP R6).
+- P5.3 backpressure protocol with 429 + Retry-After (MQ side shipped
+  commit `66de7f6`; `mq_backpressure_emitted_total{queue}` counter
+  live; event-catalog DurableTransport consumer-side queued in
+  Handoff 3; ROADMAP R6 still open pending consumer adoption).
 - P5.4 audit log durable persistence (not yet started).
 - P5.5 WebSocket admin updates fan-out validation (single-node only today).
 

@@ -264,17 +264,19 @@ hand-holding.
   counts, message counts, DLQ counts, and recent rebalances. Shipped (see
   hub task #47 / `src/cli/commands/admin.ts`). Leader/follower state was
   dropped from scope alongside the Raft removal.
-- [ ] **P5.3 — Backpressure protocol. ⚠ M2-BLOCKING per platform-api
-  needs.** When queue depth exceeds threshold, reject sends with 429
-  + Retry-After. **Sequencing (decided 2026-05-18, STATE.md D3):**
-  MQ ships emission side first; event-catalog follows on its own
-  timeline. 429+Retry-After is additive — consumers that don't honor
-  it still work (just less gracefully) so no coupled-change overhead
-  is required. **Pattern:** MQ owns its contract; consumers adapt.
-  **Why M2-blocking:** platform-api's `outbox-drainer` retries
-  failed publishes 3x then marks rows FAILED — silent DLQ explosion
-  risk under load. Both sides must land before platform-api Phase P4
-  source-of-truth flip can ship.
+- [~] **P5.3 — Backpressure protocol. MQ side SHIPPED commit
+  `66de7f6`; event-catalog consumer-side queued.** When queue depth
+  exceeds `backpressure_threshold`, MQ now rejects sends with HTTP
+  429 + `Retry-After` header + structured body. Counter
+  `mq_backpressure_emitted_total{queue}` exposed at `/metrics`.
+  Wire shape: `QueueConfiguration.backpressure_threshold` (depth
+  at/above which 429 fires; default 0 = disabled) +
+  `backpressure_retry_after_seconds` (default 5).
+  **Remaining:** event-catalog's `DurableTransport.publish()` must
+  parse Retry-After and back off with jittered retry — handoff drafted
+  in `.agent/EVENT-CATALOG-HANDOFFS-2026-05-18.md` (Handoff 3).
+  Until that ships, platform-api's outbox-drainer remains exposed to
+  the silent-DLQ cascade documented in R6.
 - [ ] **P5.4 — Audit log durability.** Today AuditLog is in-process; persist
   to durable storage so audit survives crash.
 - [ ] **P5.5 — WebSocket admin updates.** Today WebSocketService pushes
