@@ -102,6 +102,32 @@ a self-managed Raft cluster in message-queue. The likely substrate is
 - Added `docs/benchmarks/batched-queue-baseline.md` reference baseline
   for `InMemoryBatchedQueue` send/receive throughput.
 
+## Sprint 4 (Phase 3 production hardening) — landed 2026-05-19
+
+Six surfaces shipped in parallel:
+- Observability — Grafana panels + Prometheus alerts for backpressure /
+  quota / DLQ counters (commit immediately follows the metric ships).
+- D2 smoke — env-gated `managed-nosql-store` lifecycle test +
+  isolated `docker-compose.smoke.yml` + operator runbook. Default-skip
+  verified. No `src/` changes (premise: zero code change for backend
+  swap).
+- Helm polish — security context (non-root uid 10001, read-only
+  rootfs, drop ALL caps), liveness/readiness/startup split,
+  topologySpreadConstraints, soft podAntiAffinity, NOTES rewrite.
+  `helm lint` clean for base / 3-node / 5-node value sets.
+- Benchmark — `test/benchmarks/throughput.bench.ts` (skipped unless
+  `BENCH_RUN=true`). 5-second smoke on M3 Max memory backend:
+  1002 TPS achieved, end-to-end p99=6ms, loss=0.
+- OTel — `mq.queue.send`, `send_batch`, `receive`, `delete_message`,
+  `mq.dlq.route` spans in QueueInstance with semantic attributes;
+  no regressions in 40 unit tests.
+- Chaos — 9-test single-node battery covering storage failure,
+  long-poll abort, shutdown-mid-send. All pass <10s each.
+
+Cross-DC HTTP wire-up: design selected (hybrid config + admin
+HTTP control); implementation deferred to Sprint 5. See ROADMAP
+Phase 3 for the full spec.
+
 ## Active Blockers
 
 None currently.

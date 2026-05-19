@@ -171,11 +171,31 @@ message-queue with the platform's self-hosted-primitives trajectory
 **Deliverables:**
 - [ ] Smoke test the `Ddb*Store` suite against a local
   `managed-nosql-store` container (Sprint 4, ~1 day).
-- [ ] Cross-DC replication via distributed-core's `CrossDCReplicator`
-  (the library primitive already lives in
-  `src/services/CrossDCReplication.ts` with a passing integration
-  test suite; HTTP wire-up was retired with the cluster surface and
-  needs a fresh operator-driven trigger).
+- [~] Cross-DC replication via distributed-core's `CrossDCReplicator`.
+  Library primitive lives in `src/services/CrossDCReplication.ts`
+  with passing integration tests. Design proposal **selected
+  2026-05-19 (option C — hybrid config + HTTP control):**
+  - Deployment-time: `REPLICATION_PAIRS` JSON env var holds an array
+    of `{source_cluster_id, target_cluster_id, target_base_url,
+    queues, policy, auth_token?}`. Parsed in `src/config.ts`.
+  - Boot-time: `src/server/app.ts` instantiates a
+    `Map<"source:target", CrossDCReplicationService>` from config
+    (initialized but not started; idempotent across pod restarts).
+  - Runtime: three new admin routes —
+    `POST /api/v1/admin/replication/start { source_cluster_id, target_cluster_id }`,
+    `POST /api/v1/admin/replication/stop` (same body),
+    `GET /api/v1/admin/replication/status` (optional source/target
+    query; returns `{active, policy, queues, lag_ms,
+    last_mutation_at, stats}` per pair).
+  - Auth: `authManager.requireAdminPermission()`.
+  - Audit: start/stop emit AuditLog entries (P5.4 producer pattern).
+  - No upstream `CrossDCReplication.ts` changes — already exposes
+    `initialize / startReplication / stopReplication /
+    getReplicationStatus / getReplicationLag`.
+  - Implementation deferred to Sprint 5 (this is design-only as of
+    2026-05-19); test plan covers config-validation, start/stop
+    lifecycle, 400 on unknown pair, 409 on double-start, status
+    aggregation.
 - [ ] Advanced observability (full OpenTelemetry tracing of message
   lifecycle, custom Grafana dashboards).
 - [ ] Performance benchmarks (10k+ msgs/sec per node sustained against
