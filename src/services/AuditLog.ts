@@ -1,52 +1,91 @@
-// Audit logging for admin operations
+// Audit logging for admin operations.
+//
+// P5.4: gained pluggable durable persistence via `AuditStore`. Default
+// is `InMemoryAuditStore` (zero behavior change for unconfigured
+// deployments). Operators wire a `DdbAuditStore` to survive crashes.
+//
+// The class wraps an async store but exposes a sync `log()` for the
+// hot path so admin handlers don't need to await. Errors are
+// swallowed + logged warn — audit failure must not block the admin
+// operation itself.
 
-export interface AuditEntry {
-  timestamp: string;
-  client_id: string;
-  operation: string;
-  target_resource: string;
-  old_value?: unknown;
-  new_value?: unknown;
-}
+import type { AuditEntry, AuditStore } from '../storage/AuditStore.js';
+import { InMemoryAuditStore } from '../storage/InMemoryAuditStore.js';
+import logger from '../logger.js';
+
+export type { AuditEntry } from '../storage/AuditStore.js';
 
 export interface AuditLogOptions {
+  /** Override the backing store. Defaults to `InMemoryAuditStore`. */
+  store?: AuditStore;
+  /**
+   * Max entries the default in-memory store retains. Ignored when an
+   * explicit store is provided.
+   */
   maxEntries?: number;
 }
 
 export class AuditLog {
-  private entries: AuditEntry[] = [];
-  private readonly maxEntries: number;
+  private readonly store: AuditStore;
+  private initialized = false;
 
   constructor(options: AuditLogOptions = {}) {
-    this.maxEntries = options.maxEntries ?? 10000;
+    this.store =
+      options.store ??
+      new InMemoryAuditStore({ maxEntries: options.maxEntries ?? 10_000 });
   }
 
+  private async ensureInit(): Promise<void> {
+    if (this.initialized) return;
+    await this.store.init();
+    this.initialized = true;
+  }
+
+  /**
+   * Fire-and-forget admin-op log. Producer never awaits; persistence
+   * happens on the microtask queue. If the durable write fails we
+   * warn-log rather than throw so the originating admin call is not
+   * affected by audit-backend outages.
+   */
   log(entry: Omit<AuditEntry, 'timestamp'>): void {
     const fullEntry: AuditEntry = {
       ...entry,
       timestamp: new Date().toISOString(),
     };
-
-    this.entries.push(fullEntry);
-
-    // Keep only most recent entries
-    if (this.entries.length > this.maxEntries) {
-      this.entries = this.entries.slice(-this.maxEntries);
-    }
+    void this.ensureInit()
+      .then(() => this.store.put(fullEntry))
+      .catch((err) =>
+        logger.warn(
+          { operation: fullEntry.operation, err },
+          'AuditLog persistence failed (non-fatal)',
+        ),
+      );
   }
 
-  getEntries(limit: number = 100, offset: number = 0): AuditEntry[] {
-    return this.entries.slice(Math.max(0, this.entries.length - offset - limit), this.entries.length - offset).reverse();
+  async getEntries(limit: number = 100, offset: number = 0): Promise<AuditEntry[]> {
+    await this.ensureInit();
+    return this.store.list({ limit, offset });
   }
 
-  getCount(): number {
-    return this.entries.length;
+  async getCount(): Promise<number> {
+    await this.ensureInit();
+    return this.store.count();
   }
 
-  clear(): void {
-    this.entries = [];
+  async clear(): Promise<void> {
+    await this.ensureInit();
+    await this.store.clear();
+  }
+
+  /** Test-only escape hatch: wait for any pending fire-and-forget log calls. */
+  async flush(): Promise<void> {
+    await this.ensureInit();
+    // The microtask queue drains naturally; awaiting a resolved
+    // promise here yields once which is enough for tests to observe
+    // a previously-issued put.
+    await Promise.resolve();
   }
 }
 
-// Singleton instance
+// Singleton — default in-memory until a durable store is wired in.
 export const auditLog = new AuditLog();

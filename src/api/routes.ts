@@ -15,6 +15,7 @@ import {
 } from './validation.js';
 import { metricsCollector } from './metrics.js';
 import { BackpressureError } from '../services/BackpressureError.js';
+import { auditLog } from '../services/AuditLog.js';
 import {
   applySchemaValidation,
   SchemaValidationError,
@@ -735,7 +736,20 @@ export function createQueueRoutes(
   // Admin: Set client quota
   router.put('/admin/quotas/:clientId', async (req, res, next) => {
     try {
+      const prior = await quotaEnforcer.getClientQuota(req.params.clientId);
       await quotaEnforcer.setClientQuota(req.params.clientId, req.body);
+      // P5.4 — durable audit. Fire-and-forget; persistence handled
+      // off-the-hot-path so admin call latency is unchanged.
+      auditLog.log({
+        client_id:
+          (req.headers['x-client-id'] as string | undefined) ??
+          (req.headers['x-api-key'] as string | undefined) ??
+          'unknown',
+        operation: 'quota:set',
+        target_resource: `client_id=${req.params.clientId}`,
+        old_value: prior?.limits,
+        new_value: req.body,
+      });
       res.json({ success: true });
     } catch (err) {
       next(err);
@@ -745,7 +759,17 @@ export function createQueueRoutes(
   // Admin: Clear client quota
   router.delete('/admin/quotas/:clientId', async (req, res, next) => {
     try {
+      const prior = await quotaEnforcer.getClientQuota(req.params.clientId);
       await quotaEnforcer.clearClientQuota(req.params.clientId);
+      auditLog.log({
+        client_id:
+          (req.headers['x-client-id'] as string | undefined) ??
+          (req.headers['x-api-key'] as string | undefined) ??
+          'unknown',
+        operation: 'quota:clear',
+        target_resource: `client_id=${req.params.clientId}`,
+        old_value: prior?.limits,
+      });
       res.json({ success: true });
     } catch (err) {
       next(err);
@@ -757,6 +781,23 @@ export function createQueueRoutes(
     try {
       const quotas = await quotaEnforcer.listQuotas();
       res.json({ quotas });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // P5.4 — admin audit log read. Newest-first, paginated. Returns
+  // entries from whichever AuditStore backs the singleton AuditLog
+  // (defaults to in-memory; DdbAuditStore opt-in via wiring).
+  router.get('/admin/audit', async (req, res, next) => {
+    try {
+      const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
+      const offset = req.query.offset === undefined ? 0 : Number(req.query.offset);
+      const entries = await auditLog.getEntries(
+        Number.isFinite(limit) ? limit : 100,
+        Number.isFinite(offset) ? offset : 0,
+      );
+      res.json({ entries });
     } catch (err) {
       next(err);
     }
