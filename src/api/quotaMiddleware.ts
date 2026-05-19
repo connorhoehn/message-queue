@@ -3,6 +3,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { InMemoryQuotaManager, type QuotaLimits } from 'distributed-core/messaging-queue';
 import logger from '../logger.js';
+import { metricsCollector } from './metrics.js';
 
 export interface QuotaConfig {
   enabled: boolean;
@@ -35,6 +36,19 @@ export class QuotaEnforcer {
   }
 
   /**
+   * P5.1 — fetch a single client's quota row (limits + usage).
+   * Returns null when no quota is configured for the client.
+   */
+  async getClientQuota(
+    clientId: string,
+  ): Promise<{ limits: QuotaLimits; usage: unknown } | null> {
+    const limits = await this.quotaManager.getQuota(clientId);
+    if (!limits) return null;
+    const usage = await this.quotaManager.getUsage(clientId);
+    return { limits, usage };
+  }
+
+  /**
    * Get all configured quotas.
    */
   async listQuotas() {
@@ -63,6 +77,9 @@ export class QuotaEnforcer {
 
       if (!result.allowed) {
         const retryAfterSec = result.retryAfterMs ? Math.ceil(result.retryAfterMs / 1000) : 1;
+        // P5.1 — surface throttle on /metrics so operators can spot
+        // runaway clients without scraping logs.
+        metricsCollector.incrementQuotaThrottled(clientId, 'produce');
         logger.warn(
           { clientId, messageCount, retryAfterSec },
           'Send quota exceeded'
@@ -98,6 +115,7 @@ export class QuotaEnforcer {
 
       if (!result.allowed) {
         const retryAfterSec = result.retryAfterMs ? Math.ceil(result.retryAfterMs / 1000) : 1;
+        metricsCollector.incrementQuotaThrottled(clientId, 'consume');
         logger.warn(
           { clientId, maxMessages, retryAfterSec },
           'Receive quota exceeded'

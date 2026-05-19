@@ -762,6 +762,22 @@ export function createQueueRoutes(
     }
   });
 
+  // P5.1 — single-client quota read.
+  router.get('/admin/quotas/:clientId', async (req, res, next) => {
+    try {
+      const row = await quotaEnforcer.getClientQuota(req.params.clientId);
+      if (!row) {
+        res
+          .status(404)
+          .json({ error: `No quota configured for client '${req.params.clientId}'` });
+        return;
+      }
+      res.json({ client_id: req.params.clientId, ...row });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Admin: Set queue ACL
   router.put('/admin/acls/:queueName', async (req, res, next) => {
     try {

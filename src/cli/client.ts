@@ -46,6 +46,19 @@ export async function httpDelete(path: string): Promise<unknown> {
   return response.json();
 }
 
+export async function httpPut(path: string, body: unknown): Promise<unknown> {
+  const response = await fetch(`${baseUrl}${path}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    const error = await response.json();
+    throw new Error(`HTTP ${response.status}: ${JSON.stringify(error)}`);
+  }
+  return response.json();
+}
+
 export async function httpPatch(path: string, body: unknown): Promise<unknown> {
   const response = await fetch(`${baseUrl}${path}`, {
     method: 'PATCH',
