@@ -43,6 +43,21 @@ export interface QueueConfiguration {
    * with `SchemaValidationError`. Default false (advisory).
    */
   message_schema_enforce?: boolean;
+  /**
+   * P5.3: when the queue's approximate depth reaches this value,
+   * subsequent sends are rejected with `BackpressureError` (HTTP 429
+   * + `Retry-After`). Absent / 0 = no backpressure (default).
+   *
+   * M2-blocking from platform-api's perspective: outbox-drainer
+   * silently DLQ's failed publishes after 3 retries, so MQ must
+   * signal "slow down" rather than 5xx-fail when depth runs hot.
+   */
+  backpressure_threshold?: number;
+  /**
+   * P5.3: value for the `Retry-After` response header (seconds)
+   * when backpressure fires. Default 5.
+   */
+  backpressure_retry_after_seconds?: number;
 }
 
 export interface RedrivePolicy {

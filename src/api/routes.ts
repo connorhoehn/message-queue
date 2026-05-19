@@ -14,6 +14,7 @@ import {
   validateIdempotencyKey,
 } from './validation.js';
 import { metricsCollector } from './metrics.js';
+import { BackpressureError } from '../services/BackpressureError.js';
 import {
   applySchemaValidation,
   SchemaValidationError,
@@ -263,6 +264,16 @@ export function createQueueRoutes(
         res.status(err.status).json(err.errorPayload);
         return;
       }
+      if (err instanceof BackpressureError) {
+        res.setHeader('Retry-After', String(err.retryAfterSeconds));
+        res.status(err.status).json({
+          error: 'Backpressure',
+          message: err.message,
+          retry_after_seconds: err.retryAfterSeconds,
+          queue: err.queueName,
+        });
+        return;
+      }
       next(err);
     }
   });
@@ -284,6 +295,16 @@ export function createQueueRoutes(
       });
       res.status(200).json(response);
     } catch (err) {
+      if (err instanceof BackpressureError) {
+        res.setHeader('Retry-After', String(err.retryAfterSeconds));
+        res.status(err.status).json({
+          error: 'Backpressure',
+          message: err.message,
+          retry_after_seconds: err.retryAfterSeconds,
+          queue: err.queueName,
+        });
+        return;
+      }
       next(err);
     }
   });

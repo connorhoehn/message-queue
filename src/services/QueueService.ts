@@ -46,6 +46,8 @@ import type { QueueMetadataStore } from '../storage/QueueMetadataStore.js';
 import { InMemoryQueueMetadataStore } from '../storage/InMemoryQueueMetadataStore.js';
 import { webhookManager } from './WebhookManager.js';
 import type { WebhookEventType, WebhookSubscription } from '../types/index.js';
+import { BackpressureError } from './BackpressureError.js';
+import { metricsCollector } from '../api/metrics.js';
 
 /**
  * Phase 4.4: replay-window for redrive idempotency keys, in seconds.
@@ -601,6 +603,10 @@ export class QueueService {
         if (!queueInstance) {
           throw new Error(`Queue ${request.queue_name} does not exist`);
         }
+        // P5.3 — backpressure gate. Reject before enqueue when the
+        // queue is over its configured depth threshold so callers can
+        // back off with jittered retry rather than overflowing.
+        this.checkBackpressure(request.queue_name, queueInstance);
         const result = await queueInstance.sendMessage(request);
         // Fire queue_depth_exceeded webhooks asynchronously after send.
         const depth = queueInstance.approximateMessageCount();
@@ -641,6 +647,8 @@ export class QueueService {
         if (!queueInstance) {
           throw new Error(`Queue ${request.queue_name} does not exist`);
         }
+        // P5.3 — same backpressure gate as the single-send path.
+        this.checkBackpressure(request.queue_name, queueInstance);
         return queueInstance.sendMessageBatch(request);
       }
     );
@@ -970,6 +978,37 @@ export class QueueService {
       response.cached = false;
     }
     return response;
+  }
+
+  /**
+   * P5.3 — backpressure gate. Reads the queue's
+   * `backpressure_threshold` (and optional retry-after) off the
+   * QueueInstance config; throws BackpressureError when the
+   * approximate depth meets or exceeds the threshold. Bumps the
+   * Prometheus counter so operators can dashboard throttling
+   * activity. No-op when threshold is absent / 0.
+   */
+  private checkBackpressure(queueName: string, queueInstance: QueueInstance): void {
+    const config = queueInstance.getConfig();
+    const threshold = config.backpressure_threshold ?? 0;
+    if (threshold <= 0) return;
+    const depth = queueInstance.approximateMessageCount();
+    if (depth < threshold) return;
+    const retryAfterSeconds = Math.max(
+      1,
+      Math.floor(config.backpressure_retry_after_seconds ?? 5),
+    );
+    metricsCollector.incrementBackpressureEmitted(queueName);
+    logger.warn(
+      { queueName, depth, threshold, retryAfterSeconds },
+      'Backpressure 429 — queue depth at/above threshold',
+    );
+    throw new BackpressureError({
+      queueName,
+      observedDepth: depth,
+      threshold,
+      retryAfterSeconds,
+    });
   }
 
   /**
