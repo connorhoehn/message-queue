@@ -1,6 +1,7 @@
 // QueueService — core orchestrator wrapping distributed-core primitives
 
 import type { Cluster } from 'distributed-core';
+import { withTimeout, OperationTimeoutError } from 'distributed-core';
 import { InMemoryBatchedQueue, type BatchedQueue } from 'distributed-core/messaging-queue';
 import logger from '../logger.js';
 import type {
@@ -1253,10 +1254,15 @@ export class QueueService {
     const shutdownPromises = Array.from(this.queues.values()).map((queue) => queue.shutdown());
 
     if (timeoutMs) {
-      await Promise.race([
-        Promise.all(shutdownPromises),
-        new Promise((resolve) => setTimeout(resolve, timeoutMs)),
-      ]);
+      try {
+        await withTimeout(Promise.all(shutdownPromises), timeoutMs);
+      } catch (err) {
+        if (!(err instanceof OperationTimeoutError)) {
+          throw err;
+        }
+        // Timeout reached — preserve prior behavior: log and proceed; in-flight
+        // shutdown promises continue in the background.
+      }
     } else {
       await Promise.all(shutdownPromises);
     }
