@@ -14,6 +14,7 @@ data:
   DEFAULT_RETENTION_PERIOD: {{ .Values.config.defaultRetentionPeriod | quote }}
   METRICS_ENABLED: {{ .Values.config.metricsEnabled | quote }}
   CONSUMER_GROUP_PARTITIONS: {{ .Values.config.consumerGroupPartitions | quote }}
+  CLUSTER_ENABLED: {{ .Values.config.clusterEnabled | default "true" | quote }}
   CLUSTER_TRANSPORT: {{ .Values.config.clusterTransport | quote }}
   CLUSTER_BASE_PORT: {{ .Values.config.clusterBasePort | quote }}
   RAFT_DATA_DIR: {{ .Values.config.raftDataDir | quote }}

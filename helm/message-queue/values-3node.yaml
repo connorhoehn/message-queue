@@ -1,18 +1,12 @@
-# 3-node cluster configuration (default production setup)
+# 3-node cluster (default production topology).
+# Inherits resources / probes / security defaults from values.yaml.
 replicaCount: 3
-
-resources:
-  requests:
-    cpu: 100m
-    memory: 256Mi
-  limits:
-    cpu: 500m
-    memory: 512Mi
 
 config:
   consumerGroupPartitions: 10
   replicationFactor: 3
 
+# 2-of-3 keeps Raft quorum during voluntary disruptions.
 podDisruptionBudget:
   enabled: true
   minAvailable: 2

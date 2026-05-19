@@ -1,18 +1,20 @@
-# 5-node cluster configuration (high availability / higher throughput)
+# 5-node cluster (higher throughput / additional fault tolerance).
+# Bumps resources above the base values.yaml defaults.
 replicaCount: 5
 
 resources:
   requests:
-    cpu: 200m
-    memory: 512Mi
-  limits:
-    cpu: 1000m
+    cpu: 500m
     memory: 1Gi
+  limits:
+    cpu: 2000m
+    memory: 4Gi
 
 config:
   consumerGroupPartitions: 20
   replicationFactor: 3
 
+# 3-of-5 keeps Raft quorum during voluntary disruptions.
 podDisruptionBudget:
   enabled: true
   minAvailable: 3

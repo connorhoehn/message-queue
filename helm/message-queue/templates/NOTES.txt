@@ -1,92 +1,93 @@
-Thank you for installing {{ .Chart.Name }} version {{ .Chart.Version }}!
+{{ .Chart.Name }} {{ .Chart.AppVersion }} has been installed as release "{{ .Release.Name }}" in namespace "{{ .Release.Namespace }}".
 
-Your message queue cluster has been deployed in the {{ .Release.Namespace }} namespace.
-
-==============================================================================
-ACCESSING THE MESSAGE QUEUE
-==============================================================================
-
-1. Port-forward the HTTP API to your local machine:
-
-   kubectl port-forward -n {{ .Release.Namespace }} svc/{{ include "message-queue.fullname" . }} 3000:3000
-
-   The API will be available at: http://localhost:3000
-
-2. Access the Admin UI:
-
-   Open your browser to: http://localhost:3000/admin
-
-3. Verify cluster health:
-
-   curl http://localhost:3000/health
-
-   Expected response:
-   {
-     "status": "healthy",
-     "cluster": {
-       "role": "leader|follower",
-       "peers": 3,
-       "term": 1
-     }
-   }
-
-4. Check Raft cluster status:
-
-   curl http://localhost:3000/api/v1/cluster/status
-
-   This shows node roles, shard assignments, and peer connectivity.
+Replicas: {{ .Values.replicaCount }}  (StatefulSet: {{ include "message-queue.fullname" . }})
 
 ==============================================================================
-SMOKE TEST
+1. PORT-FORWARD THE HTTP API
 ==============================================================================
 
-Run this quick test to verify your installation:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "message-queue.fullname" . }} \
+    {{ .Values.service.httpPort }}:{{ .Values.service.httpPort }} \
+    {{ .Values.service.adminPort }}:{{ .Values.service.adminPort }}
 
-# Create a test queue
-curl -X POST http://localhost:3000/api/v1/queues \
-  -H "Content-Type: application/json" \
-  -d '{"queue_name":"test-queue","configuration":{"fifo_queue":false}}'
-
-# Send a message
-curl -X POST http://localhost:3000/api/v1/queues/test-queue/messages \
-  -H "Content-Type: application/json" \
-  -d '{"message_body":"Hello from message-queue!"}'
-
-# Receive the message
-curl "http://localhost:3000/api/v1/queues/test-queue/messages?max_number_of_messages=1"
-
-# Delete the queue
-curl -X DELETE http://localhost:3000/api/v1/queues/test-queue
+  API:        http://localhost:{{ .Values.service.httpPort }}
+  Admin UI:   http://localhost:{{ .Values.service.adminPort }}
+  Metrics:    http://localhost:{{ .Values.service.httpPort }}/metrics
+  OpenAPI:    http://localhost:{{ .Values.service.httpPort }}/api-docs
 
 ==============================================================================
-MONITORING
+2. VERIFY CLUSTER HEALTH
 ==============================================================================
 
-Prometheus metrics are available at:
-  http://localhost:3000/metrics
+  # Liveness (tolerant — passes when process is alive, even if degraded)
+  curl http://localhost:{{ .Values.service.httpPort }}/health
 
-Key metrics to watch:
-- messages_sent_total: Total messages sent
-- messages_received_total: Total messages received
-- messages_in_flight: Current in-flight count
-- mq_cluster_peers: Number of cluster peers
-- mq_raft_is_leader: Whether this node is the Raft leader
+  # Readiness (strict — only passes when this pod can serve traffic)
+  curl http://localhost:{{ .Values.service.httpPort }}/ready
+
+  # Raft cluster status (leader, peers, shard assignments)
+  curl http://localhost:{{ .Values.service.httpPort }}/api/v1/cluster/status
+
+  Or watch pod readiness directly:
+  kubectl -n {{ .Release.Namespace }} get pods -l app.kubernetes.io/instance={{ .Release.Name }} -w
+
+==============================================================================
+3. SEND A TEST MESSAGE
+==============================================================================
+
+  # Create a queue
+  curl -X POST http://localhost:{{ .Values.service.httpPort }}/api/v1/queues \
+    -H "Content-Type: application/json" \
+    -d '{"queue_name":"smoke-test","configuration":{"fifo_queue":false}}'
+
+  # Publish
+  curl -X POST http://localhost:{{ .Values.service.httpPort }}/api/v1/queues/smoke-test/messages \
+    -H "Content-Type: application/json" \
+    -d '{"message_body":"hello from helm"}'
+
+  # Consume
+  curl "http://localhost:{{ .Values.service.httpPort }}/api/v1/queues/smoke-test/messages?max_number_of_messages=1"
+
+  # Tear down
+  curl -X DELETE http://localhost:{{ .Values.service.httpPort }}/api/v1/queues/smoke-test
+
+==============================================================================
+4. MONITORING
+==============================================================================
+
+Prometheus metrics: http://localhost:{{ .Values.service.httpPort }}/metrics
+
+Key series:
+  - mq_messages_sent_total        publish throughput
+  - mq_messages_received_total    receive throughput
+  - mq_messages_in_flight         outstanding visibility leases
+  - mq_cluster_peers              gossip peer count
+  - mq_raft_is_leader{shard=...}  per-shard leadership
 
 {{- if .Values.monitoring.serviceMonitor.enabled }}
 
-A ServiceMonitor has been created for Prometheus Operator auto-discovery.
+A ServiceMonitor has been created — Prometheus Operator will auto-discover
+this release. Confirm with:
+
+  kubectl -n {{ .Release.Namespace }} get servicemonitor {{ include "message-queue.fullname" . }}
+{{- else }}
+
+ServiceMonitor is disabled. To enable Prometheus Operator scraping:
+
+  helm upgrade {{ .Release.Name }} <chart> --set monitoring.serviceMonitor.enabled=true
 {{- end }}
 
 ==============================================================================
-NEXT STEPS
+5. OPERATIONAL NOTES
 ==============================================================================
 
-- View the admin UI dashboard: http://localhost:3000/admin
-- Check queue metrics: http://localhost:3000/metrics
-- Read the API docs: http://localhost:3000/api-docs
-- Install the CLI: npm install -g @{{ .Values.image.repository }}/cli
+- Rolling updates respect PodDisruptionBudget (minAvailable={{ .Values.podDisruptionBudget.minAvailable }}).
+- The StatefulSet uses Parallel pod management — pods start concurrently
+  on install. Seed nodes are derived from the headless service:
+    {{ include "message-queue.seedNodes" . }}
+- Raft data persists at {{ .Values.config.raftDataDir }} on a PVC of size
+  {{ .Values.persistence.size }}{{ if .Values.persistence.storageClass }} (storageClass: {{ .Values.persistence.storageClass }}){{ end }}.
+- Pods run as non-root (uid 10001) with a read-only root filesystem; /tmp
+  is an emptyDir.
 
-For more information, visit:
-  https://github.com/{{ .Values.image.repository }}/message-queue
-
-==============================================================================
+For full operator docs see: https://github.com/{{ .Values.image.repository }}/message-queue

@@ -11,13 +11,16 @@ service:
   clusterPort: 9090
   adminPort: 5179
 
+# Resource requests / limits applied to each StatefulSet pod. Tuned for
+# a 3-node MQ carrying moderate throughput; bump memory limit for
+# workloads with large in-flight backlogs or wide fan-out consumer groups.
 resources:
   requests:
-    cpu: 100m
-    memory: 256Mi
-  limits:
-    cpu: 500m
+    cpu: 200m
     memory: 512Mi
+  limits:
+    cpu: 1000m
+    memory: 2Gi
 
 config:
   logLevel: info
@@ -28,6 +31,7 @@ config:
   metricsEnabled: "true"
   consumerGroupPartitions: 10
   # Cluster config
+  clusterEnabled: "true"
   clusterTransport: tcp
   clusterBasePort: 9090
   raftDataDir: /data/raft
@@ -42,24 +46,94 @@ persistence:
 
 podDisruptionBudget:
   enabled: true
+  # Keep quorum during voluntary disruptions (rolling updates, node drains).
+  # For a 3-node Raft cluster, 2 == 50%+1; for 5-node clusters override
+  # in values-5node.yaml.
   minAvailable: 2
 
+# Liveness probes use /health (cluster-aware but tolerant of degraded
+# states — a follower that lost leader contact still reports healthy).
+# Readiness probes use /ready (strict — pod is removed from Service
+# endpoints if it cannot serve traffic).
 probes:
   liveness:
-    initialDelaySeconds: 10
-    periodSeconds: 10
-    timeoutSeconds: 3
-    failureThreshold: 3
+    initialDelaySeconds: 30
+    periodSeconds: 15
+    timeoutSeconds: 5
+    failureThreshold: 5
+    successThreshold: 1
   readiness:
-    initialDelaySeconds: 5
+    initialDelaySeconds: 10
     periodSeconds: 5
     timeoutSeconds: 3
     failureThreshold: 3
+    successThreshold: 1
   startup:
     initialDelaySeconds: 5
     periodSeconds: 5
     timeoutSeconds: 3
-    failureThreshold: 12
+    failureThreshold: 24
+
+# Pod-level security context (applied to the whole pod / volumes).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+
+# Container-level security context (applied to each container).
+# readOnlyRootFilesystem requires writable mounts for /data (PVC)
+# and /tmp (emptyDir, mounted by the StatefulSet template).
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  readOnlyRootFilesystem: true
+  allowPrivilegeEscalation: false
+  privileged: false
+  capabilities:
+    drop:
+      - ALL
+
+# Spread pods across topology domains. Zone-level spread is the most
+# common safety net; ScheduleAnyway keeps small clusters schedulable
+# even when only one zone is available.
+topologySpreadConstraints:
+  enabled: true
+  constraints:
+    - maxSkew: 1
+      topologyKey: topology.kubernetes.io/zone
+      whenUnsatisfiable: ScheduleAnyway
+      labelSelectorFromSelectorLabels: true
+    - maxSkew: 1
+      topologyKey: kubernetes.io/hostname
+      whenUnsatisfiable: ScheduleAnyway
+      labelSelectorFromSelectorLabels: true
+
+# Prefer scheduling each MQ pod on a distinct host. Soft constraint so
+# single-host dev clusters still schedule.
+affinity:
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          topologyKey: kubernetes.io/hostname
+          labelSelectorFromSelectorLabels: true
+      - weight: 50
+        podAffinityTerm:
+          topologyKey: topology.kubernetes.io/zone
+          labelSelectorFromSelectorLabels: true
+
+nodeSelector: {}
+tolerations: []
+
+# Extra envs / volumes / volumeMounts for advanced overrides.
+extraEnv: []
+extraVolumes: []
+extraVolumeMounts: []
 
 ingress:
   enabled: false
@@ -100,4 +174,3 @@ monitoring:
     annotations: {}
     relabelings: []
     metricRelabelings: []
-
