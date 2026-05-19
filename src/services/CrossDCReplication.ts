@@ -9,6 +9,7 @@ import {
   InMemoryCrossDCCursorStore,
 } from 'distributed-core/replication';
 import type { CrossDCReplicatorOptions, ChangeFeed, Mutation } from 'distributed-core/replication';
+import { retryWithBackoff } from 'distributed-core';
 import logger from '../logger.js';
 import type { QueueService } from './QueueService.js';
 
@@ -94,6 +95,10 @@ export class CrossDCReplicationService {
   /**
    * Apply a mutation to the remote cluster via HTTP POST.
    * Implements retry with exponential backoff for transient failures.
+   *
+   * Uses DC v0.23 `retryWithBackoff`. Jitter migrated from one-sided
+   * `[0, +10%]` to DC's symmetric `[-10%, +10%]` — semantic shift within
+   * standard jitter design space; no test asserts the old shape.
    */
   private async applyMutationToRemote(remoteClusterId: string, mutation: unknown): Promise<void> {
     if (!this.config) {
@@ -104,47 +109,55 @@ export class CrossDCReplicationService {
     const initialBackoffMs = this.config.retryPolicy?.initialBackoffMs ?? 100;
     const maxBackoffMs = this.config.retryPolicy?.maxBackoffMs ?? 10000;
 
-    let attempt = 0;
-    let backoffMs = initialBackoffMs;
-
-    while (attempt < maxRetries) {
-      try {
-        await this.postMutationToRemote(mutation);
-        this.applySuccessCount++;
-        logger.debug(
-          { remote_cluster: remoteClusterId, attempt: attempt + 1 },
-          'Mutation applied to remote cluster'
-        );
-        return;
-      } catch (error) {
-        attempt++;
-        this.applyFailureCount++;
-
-        const isRetryable = this.isRetryableError(error);
-        const isLastAttempt = attempt >= maxRetries;
-
-        logger.warn(
-          {
-            remote_cluster: remoteClusterId,
-            attempt,
-            max_retries: maxRetries,
-            retryable: isRetryable,
-            error: error instanceof Error ? error.message : 'Unknown',
+    try {
+      await retryWithBackoff(
+        async () => {
+          await this.postMutationToRemote(mutation);
+        },
+        {
+          maxAttempts: maxRetries,
+          initialDelayMs: initialBackoffMs,
+          maxDelayMs: maxBackoffMs,
+          jitter: 0.1,
+          shouldRetry: (error) => this.isRetryableError(error),
+          onRetry: (error, attempt) => {
+            this.applyFailureCount++;
+            logger.warn(
+              {
+                remote_cluster: remoteClusterId,
+                attempt,
+                max_retries: maxRetries,
+                retryable: true,
+                error: error instanceof Error ? error.message : 'Unknown',
+              },
+              'Failed to apply mutation to remote cluster'
+            );
           },
-          'Failed to apply mutation to remote cluster'
-        );
-
-        if (!isRetryable || isLastAttempt) {
-          throw new Error(
-            `Failed to replicate mutation to ${remoteClusterId} after ${attempt} attempts: ${error instanceof Error ? error.message : 'Unknown'}`
-          );
         }
-
-        // Exponential backoff with jitter
-        const jitter = Math.random() * backoffMs * 0.1;
-        await new Promise((resolve) => setTimeout(resolve, backoffMs + jitter));
-        backoffMs = Math.min(backoffMs * 2, maxBackoffMs);
-      }
+      );
+      this.applySuccessCount++;
+      logger.debug(
+        { remote_cluster: remoteClusterId },
+        'Mutation applied to remote cluster'
+      );
+    } catch (error) {
+      // Final attempt failed — increment failure count for the last attempt
+      // (onRetry only fires on attempts that will be retried, not the final
+      // throw), then log + rethrow with consistent wrapping.
+      this.applyFailureCount++;
+      const isRetryable = this.isRetryableError(error);
+      logger.warn(
+        {
+          remote_cluster: remoteClusterId,
+          max_retries: maxRetries,
+          retryable: isRetryable,
+          error: error instanceof Error ? error.message : 'Unknown',
+        },
+        'Failed to apply mutation to remote cluster'
+      );
+      throw new Error(
+        `Failed to replicate mutation to ${remoteClusterId} after ${maxRetries} attempts: ${error instanceof Error ? error.message : 'Unknown'}`
+      );
     }
   }
 

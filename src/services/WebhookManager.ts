@@ -207,7 +207,13 @@ export class WebhookManager {
             'Webhook delivery failed after max retries'
           );
         } else {
-          // Calculate exponential backoff
+          // Calculate exponential backoff.
+          //
+          // Note: NOT using DC v0.23 `retryWithBackoff` here. That primitive
+          // is a synchronous in-process `await` loop; this manager uses a
+          // deferred queue processed by a 5s interval scheduler so failed
+          // deliveries don't block the trigger path. Migrating would require
+          // redesigning the scheduler, which is out of scope.
           const backoff = Math.min(
             this.initialBackoffMs * Math.pow(2, attempt.attemptCount),
             this.maxBackoffMs

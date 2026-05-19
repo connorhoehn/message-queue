@@ -2,6 +2,7 @@
 
 import pino from 'pino';
 import { trace } from '@opentelemetry/api';
+import { isProduction } from 'distributed-core';
 import { loadConfig } from './config.js';
 
 const config = loadConfig();
@@ -9,7 +10,7 @@ const config = loadConfig();
 export const logger = pino({
   level: config.logLevel,
   transport:
-    process.env.NODE_ENV !== 'production'
+    !isProduction()
       ? {
           target: 'pino-pretty',
           options: {
