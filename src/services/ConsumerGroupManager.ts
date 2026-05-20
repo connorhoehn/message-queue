@@ -20,6 +20,7 @@ import {
   RangeAssignor,
   RoundRobinAssignor,
 } from 'distributed-core/messaging-queue';
+import { PeriodicSweep } from 'distributed-core';
 import { loadConfig } from '../config.js';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
@@ -118,15 +119,18 @@ export class ConsumerGroupManager {
   private readonly sessionTimeoutMs = 30000; // 30 seconds
   // Track last heartbeat time for session timeout detection
   private readonly heartbeatTracker = new Map<string, Map<string, number>>(); // groupId -> consumerId -> lastHeartbeatMs
-  private sessionTimeoutCheckInterval?: NodeJS.Timeout;
+  private readonly sessionTimeoutSweep: PeriodicSweep;
 
   constructor(opts: ConsumerGroupManagerOptions = {}) {
     this.consumerOffsets = opts.consumerOffsets ?? new InMemoryConsumerOffsetStore();
     this.dcOffsetStore = new OffsetStoreAdapter(this.consumerOffsets);
     // Start periodic session timeout check
-    this.sessionTimeoutCheckInterval = setInterval(() => {
-      this.checkSessionTimeouts();
-    }, 5000); // Check every 5 seconds
+    this.sessionTimeoutSweep = new PeriodicSweep({
+      intervalMs: 5000,
+      fn: () => this.checkSessionTimeouts(),
+      onError: (err) => logger.warn({ err }, 'session timeout check failed'),
+    });
+    this.sessionTimeoutSweep.start();
   }
 
   /**
@@ -310,10 +314,7 @@ export class ConsumerGroupManager {
 
   async shutdown(): Promise<void> {
     // Stop session timeout check interval
-    if (this.sessionTimeoutCheckInterval) {
-      clearInterval(this.sessionTimeoutCheckInterval);
-      this.sessionTimeoutCheckInterval = undefined;
-    }
+    await this.sessionTimeoutSweep.stop();
 
     // Stop all consumer groups
     for (const [groupId, group] of this.groups.entries()) {

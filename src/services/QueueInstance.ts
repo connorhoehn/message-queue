@@ -43,7 +43,7 @@ import crypto from 'crypto';
 import { gzip, gunzip } from 'zlib';
 import { promisify } from 'util';
 import { EventEmitter } from 'events';
-import { withSpan } from 'distributed-core';
+import { withSpan, PeriodicSweep } from 'distributed-core';
 import { type Span } from '@opentelemetry/api';
 import logger from '../logger.js';
 import { metricsCollector } from '../api/metrics.js';
@@ -124,7 +124,7 @@ export class QueueInstance {
   // cannot corrupt per-group ordering (SQS FIFO semantics).
   private fifoReceiveMutex: Promise<void> = Promise.resolve();
   private dlqCallback?: (envelope: Envelope<InternalMessage>) => Promise<void>;
-  private leaseExpirySweepInterval?: NodeJS.Timeout;
+  private readonly leaseSweep: PeriodicSweep;
   private isShuttingDown = false;
   private readonly leaseStore: LeaseStore;
   private readonly schemaValidator?: SchemaValidator;
@@ -215,9 +215,12 @@ export class QueueInstance {
     this.delayedSweeper.start();
 
     // Start background lease expiry sweep (runs every 1s)
-    this.leaseExpirySweepInterval = setInterval(() => {
-      this.recoverExpiredLeases();
-    }, 1000);
+    this.leaseSweep = new PeriodicSweep({
+      intervalMs: 1000,
+      fn: () => this.recoverExpiredLeases(),
+      onError: (err) => logger.warn({ err, queue: this.config.queue_name }, 'lease expiry sweep failed'),
+    });
+    this.leaseSweep.start();
 
     // Initialize DLQ if redrive policy configured
     if (config.redrive_policy) {
@@ -1511,10 +1514,7 @@ export class QueueInstance {
     await this.delayedSweeper.stop();
 
     // Stop lease expiry sweep
-    if (this.leaseExpirySweepInterval) {
-      clearInterval(this.leaseExpirySweepInterval);
-      this.leaseExpirySweepInterval = undefined;
-    }
+    void this.leaseSweep.stop();
 
     // Wake any long-poll waiters so they observe `isShuttingDown` and
     // resolve with an empty response instead of hanging until their

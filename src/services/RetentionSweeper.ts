@@ -1,10 +1,11 @@
 // Message retention sweeper - deletes expired messages
 
+import { PeriodicSweep } from 'distributed-core';
 import logger from '../logger.js';
 import type { QueueService } from './QueueService.js';
 
 export class RetentionSweeper {
-  private intervalId: NodeJS.Timeout | null = null;
+  private readonly sweeper: PeriodicSweep;
   private readonly sweepIntervalMs: number;
 
   constructor(
@@ -12,34 +13,29 @@ export class RetentionSweeper {
     sweepIntervalSeconds: number = 300 // Default: 5 minutes
   ) {
     this.sweepIntervalMs = sweepIntervalSeconds * 1000;
+    this.sweeper = new PeriodicSweep({
+      intervalMs: this.sweepIntervalMs,
+      fn: () => this.sweep(),
+      onError: (err) => logger.error({ err }, 'Retention sweep failed'),
+    });
   }
 
   start(): void {
-    if (this.intervalId) {
+    if (this.sweeper.isRunning()) {
       logger.warn({ intervalSeconds: this.sweepIntervalMs / 1000 }, 'Retention sweeper already running');
       return;
     }
-
     logger.info({ intervalSeconds: this.sweepIntervalMs / 1000 }, 'Starting retention sweeper');
-
-    this.intervalId = setInterval(() => {
-      this.sweep().catch((err) => {
-        logger.error({ err }, 'Retention sweep failed');
-      });
-    }, this.sweepIntervalMs);
-
+    this.sweeper.start();
     // Run immediately on start
-    this.sweep().catch((err) => {
-      logger.error({ err }, 'Initial retention sweep failed');
+    void this.sweep().catch((err) => {
+      logger.error({ err }, 'Retention sweep failed');
     });
   }
 
   stop(): void {
-    if (this.intervalId) {
-      clearInterval(this.intervalId);
-      this.intervalId = null;
-      logger.info('Retention sweeper stopped');
-    }
+    void this.sweeper.stop();
+    logger.info('Retention sweeper stopped');
   }
 
   private async sweep(): Promise<void> {

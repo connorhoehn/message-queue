@@ -1,5 +1,6 @@
 // WebhookManager — handles webhook subscriptions and delivery with retry
 
+import { PeriodicSweep } from 'distributed-core';
 import { v4 as uuidv4 } from 'uuid';
 import logger from '../logger.js';
 import type {
@@ -18,23 +19,23 @@ interface WebhookDeliveryAttempt {
 export class WebhookManager {
   private subscriptions: Map<string, Map<string, WebhookSubscription>> = new Map(); // queueName -> webhookId -> subscription
   private retryQueue: WebhookDeliveryAttempt[] = [];
-  private retryInterval?: NodeJS.Timeout;
+  private readonly retrySweep: PeriodicSweep;
   private readonly maxRetries = 5;
   private readonly initialBackoffMs = 1000;
   private readonly maxBackoffMs = 60000;
 
   constructor() {
     // Start retry processor
-    this.retryInterval = setInterval(() => {
-      this.processRetries();
-    }, 5000); // Check every 5 seconds
+    this.retrySweep = new PeriodicSweep({
+      intervalMs: 5000,
+      fn: () => this.processRetries(),
+      onError: (err) => logger.warn({ err }, 'webhook retry sweep failed'),
+    });
+    this.retrySweep.start();
   }
 
   shutdown(): void {
-    if (this.retryInterval) {
-      clearInterval(this.retryInterval);
-      this.retryInterval = undefined;
-    }
+    void this.retrySweep.stop();
   }
 
   createWebhook(
