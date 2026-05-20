@@ -9,7 +9,7 @@ import {
   InMemoryCrossDCCursorStore,
 } from 'distributed-core/replication';
 import type { CrossDCReplicatorOptions, ChangeFeed, Mutation } from 'distributed-core/replication';
-import { retryWithBackoff } from 'distributed-core';
+import { retryWithBackoff, isNetworkTransient } from 'distributed-core';
 import logger from '../logger.js';
 import type { QueueService } from './QueueService.js';
 
@@ -119,7 +119,7 @@ export class CrossDCReplicationService {
           initialDelayMs: initialBackoffMs,
           maxDelayMs: maxBackoffMs,
           jitter: 0.1,
-          shouldRetry: (error) => this.isRetryableError(error),
+          shouldRetry: (error) => isNetworkTransient(error),
           onRetry: (error, attempt) => {
             this.applyFailureCount++;
             logger.warn(
@@ -145,7 +145,7 @@ export class CrossDCReplicationService {
       // (onRetry only fires on attempts that will be retried, not the final
       // throw), then log + rethrow with consistent wrapping.
       this.applyFailureCount++;
-      const isRetryable = this.isRetryableError(error);
+      const isRetryable = isNetworkTransient(error);
       logger.warn(
         {
           remote_cluster: remoteClusterId,
@@ -204,30 +204,6 @@ export class CrossDCReplicationService {
         'Mutation conflict resolved via last-write-wins'
       );
     }
-  }
-
-  /**
-   * Determine if an error is retryable (transient network/server error).
-   */
-  private isRetryableError(error: unknown): boolean {
-    if (error instanceof Error) {
-      const message = error.message.toLowerCase();
-      // Network errors, timeouts, 5xx server errors are retryable
-      if (
-        message.includes('timeout') ||
-        message.includes('econnrefused') ||
-        message.includes('enotfound') ||
-        message.includes('fetch failed') ||
-        message.includes('http 5')
-      ) {
-        return true;
-      }
-      // 4xx client errors (except 429 rate limit) are not retryable
-      if (message.includes('http 4') && !message.includes('http 429')) {
-        return false;
-      }
-    }
-    return true; // Default to retryable for unknown errors
   }
 
   async startReplication(): Promise<void> {
