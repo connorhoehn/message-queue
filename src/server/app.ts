@@ -184,11 +184,12 @@ export function createApp(queueService: QueueService, clusterManager?: ClusterMa
     res.json(swaggerSpec);
   });
 
-  // Phase 5 (wave3-mq-7): wire optional schema validation. When
-  // SCHEMA_VALIDATION_ENABLED=false (default), the schemaValidation
-  // option is omitted and the publish path behaves identically to
-  // pre-Phase-5. When enabled, the publish handler will look up the
-  // event in event-catalog and apply the per-event validationMode.
+  // Phase 5 (wave3-mq-7): wire schema validation. Enabled by default; set
+  // SCHEMA_VALIDATION_ENABLED=false to disable (e.g. in testing environments).
+  // When disabled, the schemaValidation option is omitted and the publish
+  // path behaves identically to pre-Phase-5. When enabled, the publish
+  // handler will look up the event in event-catalog and apply the
+  // per-event validationMode.
   let routesOptions: Parameters<typeof createQueueRoutes>[3] = {};
   if (config.schemaValidationEnabled) {
     routesOptions = {
