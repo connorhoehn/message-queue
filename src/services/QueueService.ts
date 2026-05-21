@@ -48,8 +48,9 @@ import { InMemoryQueueMetadataStore } from '../storage/InMemoryQueueMetadataStor
 import { webhookManager } from './WebhookManager.js';
 import type { WebhookEventType, WebhookSubscription } from '../types/index.js';
 import { BackpressureError } from './BackpressureError.js';
-import { QueueDepthExceededError } from './QueueDepthExceededError.js';
+import { QueueDepthExceededError, computeRetryAfter } from './QueueDepthExceededError.js';
 import { metricsCollector } from '../api/metrics.js';
+import { queueAuditLog } from './QueueAuditLog.js';
 
 /**
  * Phase 4.4: replay-window for redrive idempotency keys, in seconds.
@@ -618,6 +619,15 @@ export class QueueService {
         webhookManager.triggerEvent(request.queue_name, 'queue_depth_exceeded', {
           queue_depth: depth,
         }).catch(() => {});
+        // P5 Phase 2 — per-queue audit trail (fire-and-forget).
+        queueAuditLog.append({
+          queueId: request.queue_name,
+          operation: 'enqueue',
+          messageId: result.message_id,
+          producerId: request.producer_id,
+          depth,
+          timestamp: new Date().toISOString(),
+        });
         return result;
       }
     );
@@ -671,7 +681,18 @@ export class QueueService {
         if (!queueInstance) {
           throw new Error(`Queue ${request.queue_name} does not exist`);
         }
-        return queueInstance.receiveMessage(request);
+        const result = await queueInstance.receiveMessage(request);
+        // P5 Phase 2 — audit each dequeued message (fire-and-forget).
+        for (const msg of result.messages) {
+          queueAuditLog.append({
+            queueId: request.queue_name,
+            operation: 'dequeue',
+            messageId: msg.message_id,
+            consumerId: request.consumer_group_id,
+            timestamp: new Date().toISOString(),
+          });
+        }
+        return result;
       }
     );
   }
@@ -686,7 +707,17 @@ export class QueueService {
         if (!queueInstance) {
           throw new Error(`Queue ${request.queue_name} does not exist`);
         }
-        return queueInstance.deleteMessage(request);
+        const result = await queueInstance.deleteMessage(request);
+        // P5 Phase 2 — audit the delete (fire-and-forget).
+        // receipt_handle is used as the messageId proxy here since the
+        // route layer only has the handle; the handle encodes the real ID.
+        queueAuditLog.append({
+          queueId: request.queue_name,
+          operation: 'delete',
+          messageId: request.receipt_handle,
+          timestamp: new Date().toISOString(),
+        });
+        return result;
       }
     );
   }
@@ -998,11 +1029,19 @@ export class QueueService {
     if (maxDepth <= 0) return;
     const currentDepth = queueInstance.totalMessageCount();
     if (currentDepth < maxDepth) return;
+    const retryAfter = computeRetryAfter(currentDepth, maxDepth);
     logger.warn(
-      { queueName, currentDepth, maxDepth },
+      { queueName, currentDepth, maxDepth, retryAfter },
       'QUEUE_DEPTH_EXCEEDED — hard depth quota reached; send rejected',
     );
-    throw new QueueDepthExceededError({ queueId: queueName, currentDepth, maxDepth });
+    // P5 Phase 2 — audit the depth_exceeded rejection (fire-and-forget).
+    queueAuditLog.append({
+      queueId: queueName,
+      operation: 'depth_exceeded',
+      depth: currentDepth,
+      timestamp: new Date().toISOString(),
+    });
+    throw new QueueDepthExceededError({ queueId: queueName, currentDepth, maxDepth, retryAfter });
   }
 
   /**
@@ -1109,6 +1148,18 @@ export class QueueService {
     limit: number = 50,
   ): Promise<RedriveAuditRecord[]> {
     return this.dlqStore.listAuditRecords(sourceQueue, limit);
+  }
+
+  /**
+   * P5 Phase 2 — list per-queue operation audit records (enqueue /
+   * dequeue / delete / depth_exceeded), newest-first. Backed by the
+   * module-level queueAuditLog singleton (in-memory by default).
+   */
+  async listQueueAudit(
+    queueName: string,
+    opts: { limit?: number; before?: string } = {},
+  ): Promise<import('./QueueAuditLog.js').QueueAuditRecord[]> {
+    return queueAuditLog.list(queueName, opts);
   }
 
   /**
