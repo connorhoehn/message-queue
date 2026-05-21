@@ -588,6 +588,28 @@ export function createQueueRoutes(
     }
   });
 
+  // P5 Phase 2: per-queue operation audit trail (enqueue/dequeue/delete/depth_exceeded).
+  // GET /queues/:id/audit?limit=50&before=<ISO-timestamp>
+  // Returns newest-first, bounded by `limit` (default 50, max 1000).
+  router.get('/queues/:queueName/audit', async (req, res, next) => {
+    try {
+      validateQueueName(req.params.queueName);
+      const limit =
+        req.query.limit === undefined ? 50 : Math.max(1, Math.min(1000, Number(req.query.limit)));
+      const before =
+        typeof req.query.before === 'string' && req.query.before.length > 0
+          ? req.query.before
+          : undefined;
+      const records = await queueService.listQueueAudit(req.params.queueName, {
+        limit: Number.isFinite(limit) ? limit : 50,
+        before,
+      });
+      res.json({ records });
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Phase 3: list redrive audit entries for a source queue.
   router.get('/queues/:sourceName/redrive/audit', async (req, res, next) => {
     try {
