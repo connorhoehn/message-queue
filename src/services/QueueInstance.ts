@@ -1404,6 +1404,18 @@ export class QueueInstance {
   }
 
   /**
+   * P5 Phase 1: total message count including in-flight (leased) messages.
+   * Used by the max_depth quota gate to determine whether the queue is at
+   * capacity before accepting a new send.
+   */
+  totalMessageCount(): number {
+    const bq = this.batchedQueue as any;
+    const pending = bq.pendingCount?.() ?? 0;
+    const inflight = bq.inflightCount?.() ?? 0;
+    return pending + inflight;
+  }
+
+  /**
    * Replay messages from the append-only log back into the queue (or a
    * target queue provided by the caller). Supports replay by sequential
    * offset or by sent timestamp. Returns the count of messages re-enqueued.

@@ -48,6 +48,7 @@ import { InMemoryQueueMetadataStore } from '../storage/InMemoryQueueMetadataStor
 import { webhookManager } from './WebhookManager.js';
 import type { WebhookEventType, WebhookSubscription } from '../types/index.js';
 import { BackpressureError } from './BackpressureError.js';
+import { QueueDepthExceededError } from './QueueDepthExceededError.js';
 import { metricsCollector } from '../api/metrics.js';
 
 /**
@@ -604,6 +605,9 @@ export class QueueService {
         if (!queueInstance) {
           throw new Error(`Queue ${request.queue_name} does not exist`);
         }
+        // P5 Phase 1 — hard depth quota gate (max_depth). Must run before
+        // the backpressure gate so a hard cap produces a distinct 429 body.
+        this.checkMaxDepth(request.queue_name, queueInstance);
         // P5.3 — backpressure gate. Reject before enqueue when the
         // queue is over its configured depth threshold so callers can
         // back off with jittered retry rather than overflowing.
@@ -648,6 +652,8 @@ export class QueueService {
         if (!queueInstance) {
           throw new Error(`Queue ${request.queue_name} does not exist`);
         }
+        // P5 Phase 1 — hard depth quota gate (max_depth).
+        this.checkMaxDepth(request.queue_name, queueInstance);
         // P5.3 — same backpressure gate as the single-send path.
         this.checkBackpressure(request.queue_name, queueInstance);
         return queueInstance.sendMessageBatch(request);
@@ -979,6 +985,24 @@ export class QueueService {
       response.cached = false;
     }
     return response;
+  }
+
+  /**
+   * P5 Phase 1 — hard depth quota gate. Reads `max_depth` off the
+   * QueueInstance config and compares against the total message count
+   * (pending + in-flight). Throws QueueDepthExceededError (HTTP 429) when
+   * the queue is at or above capacity. No-op when max_depth is absent or 0.
+   */
+  private checkMaxDepth(queueName: string, queueInstance: QueueInstance): void {
+    const maxDepth = queueInstance.getConfig().max_depth ?? 0;
+    if (maxDepth <= 0) return;
+    const currentDepth = queueInstance.totalMessageCount();
+    if (currentDepth < maxDepth) return;
+    logger.warn(
+      { queueName, currentDepth, maxDepth },
+      'QUEUE_DEPTH_EXCEEDED — hard depth quota reached; send rejected',
+    );
+    throw new QueueDepthExceededError({ queueId: queueName, currentDepth, maxDepth });
   }
 
   /**

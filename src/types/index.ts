@@ -44,6 +44,13 @@ export interface QueueConfiguration {
    */
   message_schema_enforce?: boolean;
   /**
+   * P5 Phase 1: hard cap on queue depth (pending + in-flight messages).
+   * When a producer tries to enqueue and the queue is at or above this
+   * limit, the send is rejected with HTTP 429 QUEUE_DEPTH_EXCEEDED.
+   * Absent / 0 = unlimited (default).
+   */
+  max_depth?: number;
+  /**
    * P5.3: when the queue's approximate depth reaches this value,
    * subsequent sends are rejected with `BackpressureError` (HTTP 429
    * + `Retry-After`). Absent / 0 = no backpressure (default).

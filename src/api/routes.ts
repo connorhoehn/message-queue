@@ -15,6 +15,7 @@ import {
 } from './validation.js';
 import { metricsCollector } from './metrics.js';
 import { BackpressureError } from '../services/BackpressureError.js';
+import { QueueDepthExceededError } from '../services/QueueDepthExceededError.js';
 import { auditLog } from '../services/AuditLog.js';
 import {
   applySchemaValidation,
@@ -265,6 +266,11 @@ export function createQueueRoutes(
         res.status(err.status).json(err.errorPayload);
         return;
       }
+      if (err instanceof QueueDepthExceededError) {
+        res.setHeader('Retry-After', String(err.retryAfter));
+        res.status(err.status).json(err.errorPayload);
+        return;
+      }
       if (err instanceof BackpressureError) {
         res.setHeader('Retry-After', String(err.retryAfterSeconds));
         res.status(err.status).json({
@@ -296,6 +302,11 @@ export function createQueueRoutes(
       });
       res.status(200).json(response);
     } catch (err) {
+      if (err instanceof QueueDepthExceededError) {
+        res.setHeader('Retry-After', String(err.retryAfter));
+        res.status(err.status).json(err.errorPayload);
+        return;
+      }
       if (err instanceof BackpressureError) {
         res.setHeader('Retry-After', String(err.retryAfterSeconds));
         res.status(err.status).json({
