@@ -3,10 +3,38 @@
 import http from 'http';
 import { jest } from '@jest/globals';
 import { WebSocketServer } from 'ws';
-import { WebSocketService } from '../WebSocketService.js';
 import { metricsCollector } from '../../api/metrics.js';
 import type { QueueService } from '../QueueService.js';
 import type { QueueInstance } from '../QueueInstance.js';
+
+// ---------------------------------------------------------------------------
+// Mock distributed-core/transport so heartbeat tests can assert on
+// attachWsHeartbeat / attachWsErrorHandler / wsSend contracts without
+// depending on real timers or network infrastructure.
+// ---------------------------------------------------------------------------
+
+const mockStopHeartbeat = jest.fn<() => void>();
+const mockAttachWsHeartbeat = jest.fn<(ws: any) => () => void>().mockReturnValue(mockStopHeartbeat);
+const mockWsSend = jest.fn<(ws: any, data: string) => void>().mockImplementation((ws, data) => {
+  // Mirror real wsSend: only send when OPEN (readyState === 1)
+  if (ws.readyState === 1) ws.send(data);
+});
+const mockAttachWsErrorHandler = jest.fn<(ws: any, logger: any) => void>().mockImplementation((ws, logger) => {
+  // Mirror real attachWsErrorHandler: attach a non-crashing error listener
+  ws.on('error', (err: Error) => {
+    if (logger) logger.warn('ws error', err);
+  });
+});
+
+jest.unstable_mockModule('distributed-core/transport', () => ({
+  attachWsHeartbeat: mockAttachWsHeartbeat,
+  wsSend: mockWsSend,
+  attachWsErrorHandler: mockAttachWsErrorHandler,
+  WsConnectionSet: class WsConnectionSet {},
+}));
+
+// Dynamic import AFTER mocks (required for ESM mock interop)
+const { WebSocketService } = await import('../WebSocketService.js');
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -19,6 +47,9 @@ function makeWsStub(readyState = 1 /* WebSocket.OPEN */) {
     readyState,
     send: jest.fn<(data: string) => void>(),
     close: jest.fn<() => void>(),
+    // ws library-level methods used by the server-side heartbeat
+    ping: jest.fn<() => void>(),
+    terminate: jest.fn<() => void>(),
     on(event: string, cb: (...args: any[]) => void) {
       (listeners[event] ??= []).push(cb);
     },
@@ -96,6 +127,10 @@ function buildService(qs?: QueueService) {
 beforeEach(() => {
   patchMetrics();
   jest.useFakeTimers();
+  mockStopHeartbeat.mockClear();
+  mockAttachWsHeartbeat.mockClear();
+  mockWsSend.mockClear();
+  mockAttachWsErrorHandler.mockClear();
 });
 
 afterEach(() => {
@@ -623,5 +658,87 @@ describe('message serialization', () => {
 
     (service as any).sendToClient(closedWs as any, { type: 'test' });
     expect(closedWs.send).not.toHaveBeenCalled();
+  });
+});
+
+// -------------------------------------------------------------------------
+// Heartbeat — contract with distributed-core/transport (fix: LB idle timeout)
+// -------------------------------------------------------------------------
+
+describe('heartbeat', () => {
+  it('attaches a heartbeat on every new connection', () => {
+    const { connect } = buildService();
+    connect();
+
+    // attachWsHeartbeat from DC must be called once per connection
+    expect(mockAttachWsHeartbeat).toHaveBeenCalledTimes(1);
+  });
+
+  it('calls the stopHeartbeat cleanup on connection close', () => {
+    const { connect } = buildService();
+    const ws = connect();
+
+    ws.emit('close');
+
+    // The cleanup function returned by attachWsHeartbeat must be called
+    // so the ping interval doesn't leak after disconnect.
+    expect(mockStopHeartbeat).toHaveBeenCalledTimes(1);
+  });
+
+  it('attaches an error handler on every new connection', () => {
+    const { connect } = buildService();
+    connect();
+
+    // attachWsErrorHandler from DC must be called once per connection
+    expect(mockAttachWsErrorHandler).toHaveBeenCalledTimes(1);
+  });
+
+  it('error handler prevents uncaught exceptions from crashing the process', () => {
+    const { connect } = buildService();
+    const ws = connect();
+
+    // The error event is handled by attachWsErrorHandler; it must not throw.
+    expect(() => ws.emit('error', new Error('ECONNRESET'))).not.toThrow();
+  });
+});
+
+// -------------------------------------------------------------------------
+// waitEmitter listener cleanup on disconnect (fix: memory leak)
+// -------------------------------------------------------------------------
+
+describe('waitEmitter listener cleanup on disconnect', () => {
+  it('removes the waitEmitter listener when the last subscriber disconnects', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q': queue });
+    const { connect } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+    const emitter = queue.waitEmitter as any;
+    expect(emitter.on).toHaveBeenCalledWith('message-available', expect.any(Function));
+
+    // Disconnect without explicit unsubscribe — the dangling listener must
+    // be removed from the queue's waitEmitter to avoid a memory leak.
+    ws.emit('close');
+
+    expect(emitter.removeListener).toHaveBeenCalledWith('message-available', expect.any(Function));
+  });
+
+  it('does NOT remove the listener when a second subscriber is still connected', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q': queue });
+    const { connect } = buildService(qs);
+
+    const ws1 = connect();
+    const ws2 = connect();
+
+    ws1.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+    ws2.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+
+    // Only ws1 disconnects — ws2 is still subscribed, listener must stay.
+    ws1.emit('close');
+
+    const emitter = queue.waitEmitter as any;
+    expect(emitter.removeListener).not.toHaveBeenCalled();
   });
 });

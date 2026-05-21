@@ -7,6 +7,11 @@ import logger from '../logger.js';
 import type { QueueService } from './QueueService.js';
 import type { Message } from '../types/index.js';
 import { metricsCollector } from '../api/metrics.js';
+import {
+  attachWsHeartbeat,
+  wsSend,
+  attachWsErrorHandler,
+} from 'distributed-core/transport';
 
 interface QueueSubscription {
   queueName: string;
@@ -44,16 +49,25 @@ export class WebSocketService {
     // Update connection count
     metricsCollector.setWsConnectionsActive(this.wss.clients.size);
 
+    // Server-side heartbeat: ping every 30 s to prevent load-balancer / NAT
+    // timeout on idle connections. Zombie detection: terminates the socket if
+    // no pong arrives within 60 s (2× interval). Returns cleanup fn for 'close'.
+    const stopHeartbeat = attachWsHeartbeat(ws);
+
+    // Non-crashing error handler — 'close' fires after 'error' and handles
+    // cleanup. Without this listener an uncaught 'error' event crashes Node.
+    attachWsErrorHandler(ws, {
+      warn: (msg, err) => logger.error({ clientId, err }, msg),
+    });
+
     ws.on('message', (data) => {
       this.handleMessage(ws, clientId, data);
     });
 
     ws.on('close', () => {
+      // Clear the heartbeat timer to prevent timer leaks after disconnect.
+      stopHeartbeat();
       this.handleDisconnect(ws, clientId);
-    });
-
-    ws.on('error', (error) => {
-      logger.error({ clientId, error }, 'WebSocket error');
     });
 
     // Send welcome message
@@ -243,9 +257,18 @@ export class WebSocketService {
         if (index !== -1) {
           subscribers.splice(index, 1);
 
-          // Stop polling if no more subscribers
+          // Stop polling AND remove the waitEmitter listener when the last
+          // subscriber disconnects. handleUnsubscribe already does this, but
+          // handleDisconnect previously skipped the waitEmitter cleanup —
+          // leaving a dangling EventEmitter listener and a memory leak for
+          // every connection that drops without an explicit unsubscribe.
           if (subscribers.length === 0) {
             this.stopQueuePoller(queueName);
+            const queue = this.queueService.getQueue(queueName);
+            if (queue && (queue as any).__wsHandler) {
+              queue.waitEmitter.removeListener('message-available', (queue as any).__wsHandler);
+              delete (queue as any).__wsHandler;
+            }
             this.subscriptions.delete(queueName);
           }
         }
@@ -353,9 +376,9 @@ export class WebSocketService {
   }
 
   private sendToClient(ws: WebSocket, data: any) {
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(data));
-    }
+    // wsSend no-ops when the socket is not OPEN, preventing "WebSocket is not
+    // open" errors on concurrent close/send races.
+    wsSend(ws, JSON.stringify(data));
   }
 
   close() {
