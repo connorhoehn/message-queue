@@ -7,7 +7,6 @@ import logger from '../logger.js';
 import { QueueService } from '../services/QueueService.js';
 import { RetentionSweeper } from '../services/RetentionSweeper.js';
 import { WebSocketService } from '../services/WebSocketService.js';
-import { initClusterManager } from '../services/ClusterManager.js';
 import { consumerGroupManager } from '../services/ConsumerGroupManager.js';
 import {
   createConsumerOffsetStore,
@@ -22,21 +21,7 @@ import { createApp } from './app.js';
 async function main() {
   const config = loadConfig();
 
-  // Initialize cluster if enabled
-  let clusterManager = null;
-  if (config.cluster?.enabled) {
-    logger.info('Cluster mode enabled, initializing ClusterManager');
-    clusterManager = initClusterManager(config.cluster);
-    await clusterManager.start();
-    logger.info('ClusterManager started, waiting for cluster readiness');
-
-    // Wait for cluster to be ready before accepting traffic
-    if (!clusterManager.isReady()) {
-      throw new Error('Cluster failed to initialize');
-    }
-  } else {
-    logger.info('Cluster mode disabled, running in single-node mode');
-  }
+  logger.info('Running in single-node mode');
 
   // MQ-Phase 1/2/3/6: pluggable storage adapters (default memory;
   // MESSAGE_QUEUE_STORE=ddb activates the DDB-backed durability floor
@@ -82,27 +67,15 @@ async function main() {
   // singleton so committed offsets land durably.
   consumerGroupManager.setConsumerOffsets(consumerOffsetStore);
 
-  // Wire cluster facade to QueueService (peer handlers + ResourceRouter
-  // forwarding). Wave 3: consumer-group coordination is single-node;
-  // multi-node deployments rely on HashPlacement + HTTP forwarding to
-  // pin a queue's consumer group to its owner.
-  if (clusterManager) {
-    const cluster = clusterManager.getCluster();
-    if (cluster) {
-      await queueService.setCluster(cluster);
-      logger.info('Cluster wired to QueueService');
-    }
-  }
-
   // Start retention sweeper
   const retentionSweeper = new RetentionSweeper(queueService, 300); // 5 minutes
   retentionSweeper.start();
 
-  const app = createApp(queueService, clusterManager);
+  const app = createApp(queueService);
 
   const server = app.listen(config.port, config.host, () => {
     logger.info(
-      { host: config.host, port: config.port, clusterEnabled: !!clusterManager },
+      { host: config.host, port: config.port },
       'Message queue server started'
     );
   });
@@ -116,9 +89,6 @@ async function main() {
     wsService.close();
     server.close(async () => {
       await consumerGroupManager.shutdown();
-      if (clusterManager) {
-        await clusterManager.stop();
-      }
       logger.info('Server closed');
       process.exit(0);
     });
@@ -130,9 +100,6 @@ async function main() {
     wsService.close();
     server.close(async () => {
       await consumerGroupManager.shutdown();
-      if (clusterManager) {
-        await clusterManager.stop();
-      }
       logger.info('Server closed');
       process.exit(0);
     });

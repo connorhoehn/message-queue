@@ -10,13 +10,16 @@ import request from 'supertest';
 import type { Application } from 'express';
 import { createApp } from '../../src/server/app.js';
 import { QueueService } from '../../src/services/QueueService.js';
-import type { ClusterManager } from '../../src/services/ClusterManager.js';
 
 type StubMember = { id: string };
 
+interface StubClusterFacade {
+  getCluster(): { clusterManager: { getAliveMembers(): StubMember[] } } | null;
+}
+
 function stubClusterManager(
   cluster: { members: StubMember[] } | null,
-): ClusterManager {
+): StubClusterFacade {
   const clusterObj =
     cluster === null
       ? null

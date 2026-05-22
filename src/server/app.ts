@@ -14,11 +14,14 @@ import { QuotaEnforcer } from '../api/quotaMiddleware.js';
 import { AuthManager } from '../api/authMiddleware.js';
 import { swaggerSpec } from '../api/swagger.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
-import type { ClusterManager } from '../services/ClusterManager.js';
 import { SchemaCatalogClient } from '../services/SchemaCatalogClient.js';
 import { SchemaValidator } from '../services/SchemaValidator.js';
 
-export function createApp(queueService: QueueService, clusterManager?: ClusterManager | null) {
+interface ClusterFacade {
+  getCluster(): { clusterManager: { getAliveMembers(): Array<{ id: string }> } } | null;
+}
+
+export function createApp(queueService: QueueService, clusterManager?: ClusterFacade | null) {
   const app = express();
   const config = loadConfig();
 
@@ -150,7 +153,6 @@ export function createApp(queueService: QueueService, clusterManager?: ClusterMa
       return;
     }
 
-    // Check ClusterManager reports healthy members
     const aliveMembers = cluster.clusterManager.getAliveMembers();
     if (aliveMembers.length === 0) {
       res.status(503).json({
