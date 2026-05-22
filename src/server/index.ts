@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Server entry point
 
+import { assertRequiredInProd } from 'distributed-core';
 import { loadConfig } from '../config.js';
 import logger from '../logger.js';
 import { QueueService } from '../services/QueueService.js';
@@ -14,6 +15,7 @@ import {
   createLeaseStore,
   createMessageStore,
   createQueueMetadataStore,
+  resolveMessageStoreKind,
 } from '../storage/QueueStorageFactory.js';
 import { createApp } from './app.js';
 
@@ -40,7 +42,29 @@ async function main() {
   // MESSAGE_QUEUE_STORE=ddb activates the DDB-backed durability floor
   // for all stores together — payloads + leases + DLQ + queue metadata
   // + consumer offsets).
+  //
+  // assertRequiredInProd: when DDB mode is selected, gate on DynamoDB
+  // being reachable before accepting traffic. In prod (NODE_ENV=production
+  // or DDB_REQUIRED=true) a failed/missing DDB connection exits(1).
+  // In dev/test it logs a warning and continues. The structured
+  // "required: yes/no" banner makes the gate state greppable from boot logs.
+  const storeKind = resolveMessageStoreKind();
   const messageStore = await createMessageStore();
+
+  if (storeKind === 'ddb') {
+    // Use the already-initialised message store as the ping target.
+    // listQueueNames() is a lightweight Scan — cheapest available check.
+    await assertRequiredInProd(
+      { name: 'dynamodb', ping: () => messageStore.listQueueNames() },
+      {
+        requiredEnvVar: 'DDB_REQUIRED',
+        logger,
+        env: process.env,
+        timeoutMs: 5000,
+      },
+    );
+  }
+
   const leaseStore = await createLeaseStore();
   const dlqStore = await createDlqStore();
   const queueMetadataStore = await createQueueMetadataStore();
