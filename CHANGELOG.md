@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.2 (2026-05-22)
+
+### Added
+- Prometheus metrics: audit lifecycle (`mq_audit_entries_total{action,resource}`, `mq_audit_failures_total{action,reason}`), redrive operations (`mq_redrive_total{queue,outcome}`), consumer group health (`mq_consumer_group_active_members{group}`, `mq_consumer_group_committed_offset{group,queue}`)
+- Grafana dashboard panels for all new metrics (panels 15–20, rows 40–52)
+- Prometheus alert rules: `MqAuditFailureRate` (fires when audit failure rate > 0.1/s for 5m), `MqBackpressureSustained` (fires when 429 rate > 1/s for 5m)
+- All new metrics exposed at existing `/metrics` Prometheus endpoint
+- Note: `mq_message_processing_duration_ms` histogram deferred — no receive-timestamp is propagated to the delete path today; requires protocol-level change
+
 ## v0.2.1 (2026-05-22)
 
 ### Added

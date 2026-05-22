@@ -992,7 +992,9 @@ export class QueueService {
     };
     try {
       await this.dlqStore.putAuditRecord(audit);
+      metricsCollector.incrementRedriveTotal(request.source_queue_name, 'success');
     } catch (err) {
+      metricsCollector.incrementRedriveTotal(request.source_queue_name, 'error');
       logger.warn({ err, audit }, 'Redrive audit write failed (non-fatal)');
     }
 

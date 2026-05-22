@@ -234,3 +234,37 @@ groups:
           description: "Audit log writes are failing at {{ $value }}/sec sustained over 5m. The durable backing store for audit events is degraded."
           runbook_url: "https://github.com/message-queue/docs/runbooks/audit-write-failure.md"
           impact: "Audit trail has gaps. Compliance and forensic guarantees are broken until writes recover."
+
+      # MqAuditFailureRate — fires when mq_audit_failures_total is accumulating at
+      # > 0.1/sec sustained for 5m. mq_audit_failures_total is emitted by AuditLog
+      # and QueueAuditLog on every failed store.append/put call. A non-zero rate means
+      # the durable backing store is degraded and the audit trail has gaps.
+      - alert: MqAuditFailureRate
+        expr: sum(rate(mq_audit_failures_total[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          component: message-queue
+          category: audit
+        annotations:
+          summary: "Audit log write failure rate exceeds 0.1/sec"
+          description: "mq_audit_failures_total is accumulating at {{ $value }}/sec sustained over 5m. The durable backing store for audit events is degraded."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/audit-write-failure.md"
+          impact: "Audit trail has gaps. Compliance and forensic guarantees are broken until writes recover."
+
+      # MqBackpressureSustained — fires when mq_backpressure_emitted_total exceeds
+      # 1 event/sec sustained for 5m. Complements MQBackpressureSpike (which uses
+      # a 2m `for:`). The 5m window here targets operators who need a "still happening"
+      # signal for runbook escalation after the spike alert fires.
+      - alert: MqBackpressureSustained
+        expr: sum(rate(mq_backpressure_emitted_total[5m])) by (queue) > 1
+        for: 5m
+        labels:
+          severity: warning
+          component: message-queue
+          category: backpressure
+        annotations:
+          summary: "Queue {{ $labels.queue }} sustained backpressure for 5+ minutes"
+          description: "Queue {{ $labels.queue }} is emitting {{ $value }} backpressure 429s/sec over 5m with no recovery. Queue depth or in-flight has chronically tripped its threshold."
+          runbook_url: "https://github.com/message-queue/docs/runbooks/backpressure-spike.md"
+          impact: "Producers are receiving sustained 429s. Scale consumers, raise the backpressure threshold, or investigate stuck consumers."

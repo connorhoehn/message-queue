@@ -194,6 +194,10 @@ export class ConsumerGroupManager {
     // Increment rebalance metric (join triggers rebalance in distributed-core)
     metricsCollector.incrementConsumerGroupRebalance(groupId);
 
+    // Update active-member gauge.
+    const membershipAfterJoin = group.current();
+    metricsCollector.setConsumerGroupActiveMembers(groupId, membershipAfterJoin.members.length);
+
     logger.info(
       { group_id: groupId, consumer_id: consumerId, partitions: result.partitions },
       'Consumer joined group'
@@ -253,6 +257,8 @@ export class ConsumerGroupManager {
 
     // Check if group is now empty and clean up
     const membership = group.current();
+    // Update active-member gauge (0 if group will be dropped).
+    metricsCollector.setConsumerGroupActiveMembers(groupId, membership.members.length);
     if (membership.members.length === 0) {
       await group.drop();
       this.groups.delete(groupId);
@@ -290,6 +296,9 @@ export class ConsumerGroupManager {
 
   async commitOffset(groupId: string, partition: number, offset: number): Promise<void> {
     await this.dcOffsetStore.commit(groupId, String(partition), offset);
+    // Update committed-offset gauge keyed by (group, partition). Using partition
+    // as the queue label keeps cardinality bounded (fixed partition count).
+    metricsCollector.setConsumerGroupCommittedOffset(groupId, String(partition), offset);
     logger.debug({ group_id: groupId, partition, offset }, 'Offset committed');
   }
 

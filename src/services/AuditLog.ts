@@ -12,6 +12,7 @@
 import type { AuditEntry, AuditStore } from '../storage/AuditStore.js';
 import { InMemoryAuditStore } from '../storage/InMemoryAuditStore.js';
 import logger from '../logger.js';
+import { metricsCollector } from '../api/metrics.js';
 
 export type { AuditEntry } from '../storage/AuditStore.js';
 
@@ -54,12 +55,20 @@ export class AuditLog {
     };
     void this.ensureInit()
       .then(() => this.store.put(fullEntry))
-      .catch((err) =>
+      .then(() => {
+        // Derive bounded resource label from the operation prefix (e.g.
+        // "quota:set" → "quota", "queue.created" → "queue"). This keeps
+        // label cardinality finite regardless of target_resource values.
+        const resource = fullEntry.operation.split(/[:.]/)[0] ?? 'unknown';
+        metricsCollector.incrementAuditEntries(fullEntry.operation, resource);
+      })
+      .catch((err) => {
+        metricsCollector.incrementAuditFailures(fullEntry.operation, 'store_error');
         logger.warn(
           { operation: fullEntry.operation, err },
           'AuditLog persistence failed (non-fatal)',
-        ),
-      );
+        );
+      });
   }
 
   async getEntries(limit: number = 100, offset: number = 0): Promise<AuditEntry[]> {

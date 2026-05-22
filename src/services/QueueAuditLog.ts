@@ -15,6 +15,7 @@
 // DdbQueueAuditStore to survive restarts.
 
 import logger from '../logger.js';
+import { metricsCollector } from '../api/metrics.js';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -155,9 +156,14 @@ export class QueueAuditLog {
    */
   append(input: QueueAuditInput): void {
     const record = buildRecord({ ...input, timestamp: input.timestamp ?? new Date().toISOString() });
-    void this.store.append(record).catch((err) =>
-      logger.warn({ err, queueId: input.queueId, operation: input.operation }, 'audit write failed'),
-    );
+    void this.store.append(record)
+      .then(() => {
+        metricsCollector.incrementAuditEntries(input.operation, 'queue');
+      })
+      .catch((err) => {
+        metricsCollector.incrementAuditFailures(input.operation, 'store_error');
+        logger.warn({ err, queueId: input.queueId, operation: input.operation }, 'audit write failed');
+      });
   }
 
   /**
