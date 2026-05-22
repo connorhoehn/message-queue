@@ -1,0 +1,47 @@
+# Changelog
+
+## v0.2.0 (2026-05-22)
+
+### Added
+- P4: Event-catalog binding (idempotent queue create, advisory schemas, DLQ event ref)
+- P5.1: Per-client quotas + admin CLI
+- P5.2: `mq admin stats` operator CLI
+- P5.3: Backpressure with HTTP 429 + Retry-After (proportional retryAfter based on queue fullness)
+- P5.4: Durable audit log (InMemory + DDB) with 7-day TTL for enqueue/dequeue/delete/depth_exceeded events
+- ConsumerGroup fan-out demo (`test/integration/two-consumer-groups-fan-out.test.ts`)
+- ACTIVITY_RECORDED constant registered in event-catalog/queue-names.ts
+- ConsumerGroupOffsetStore: InMemory + DDB variants
+- DC PeriodicSweep adoption — retire 4 raw setInterval patterns
+- Schema validation default-on (disable with `SCHEMA_VALIDATION_ENABLED=false`)
+- OTel span coverage for message lifecycle (Phase 3)
+- Chaos battery: single-node storage/abort/shutdown scenarios
+- Throughput benchmark harness (10k msg/s target)
+- Idempotency-Key on POST `/queues/:name/redrive` (P4.4)
+
+### Changed
+- DC pin v0.33 → v0.34 (SubscriptionTracker + RedisPubSubManager on root barrel)
+- Adopted DC `withTimeout`, `retryWithBackoff`, `parseEnvNumber`, `isProduction`, `isNetworkTransient`, `withSpan`, `assertRequiredInProd` — retired equivalent hand-rolls
+- `requireServiceAuthRawHttp` adopted from service-runtime (−348 LOC)
+- `/health` + `/ready` contract locked; aligned with DC v0.20.0+ MembershipEntry shape
+- WS stability primitives adopted from DC (heartbeat, safe-send, connection set, error handler)
+
+### Removed
+- `CrossDCReplication.ts` (304 LOC, CDC-1+CDC-2 unfixed bugs; retired Raft architecture)
+- `ClusterManager.ts` (148 LOC, archaeology)
+- `docs/clustering.md` (described retired Raft cluster architecture)
+- Admin UI ReplicationStatus page and cluster-topology page (post-Raft dead surfaces)
+- Broken cluster admin routes + CLI cluster subcommand (post-Raft removal)
+- Forwarding middleware + PriorityQueueInstance scaffolding (unwired post-Raft)
+
+### Known Issues
+- P5.5 WS admin fan-out: design-blocked on Raft retirement; redesign options tracked in ROADMAP
+
+## v0.1.0 (initial)
+
+- Core queues — FIFO + standard
+- DDB + InMemory message stores
+- Visibility timeout + change-visibility
+- DLQ + redrive
+- Operator UI (Vite + React)
+- HTTP API and CLI for all queue operations
+- Prometheus-compatible metrics endpoint
