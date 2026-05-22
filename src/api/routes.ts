@@ -17,6 +17,8 @@ import { metricsCollector } from './metrics.js';
 import { BackpressureError } from '../services/BackpressureError.js';
 import { QueueDepthExceededError } from '../services/QueueDepthExceededError.js';
 import { auditLog } from '../services/AuditLog.js';
+import type { Request } from 'express';
+import logger from '../logger.js';
 import {
   applySchemaValidation,
   SchemaValidationError,
@@ -34,6 +36,36 @@ export interface QueueRoutesOptions {
   schemaValidation?: SchemaValidationDeps;
 }
 
+// ---------------------------------------------------------------------------
+// Internal audit helper — fire-and-forget, never throws.
+// ---------------------------------------------------------------------------
+
+function actorFromRequest(req: Request): string {
+  return (
+    (req.headers['x-client-id'] as string | undefined) ??
+    (req.headers['x-api-key'] as string | undefined) ??
+    'unknown'
+  );
+}
+
+function emitAdminAudit(
+  req: Request,
+  operation: string,
+  target_resource: string,
+  extra: { old_value?: unknown; new_value?: unknown } = {},
+): void {
+  try {
+    auditLog.log({
+      client_id: actorFromRequest(req),
+      operation,
+      target_resource,
+      ...extra,
+    });
+  } catch (e) {
+    logger.warn({ operation, err: e }, 'audit emit failed (non-fatal)');
+  }
+}
+
 export function createQueueRoutes(
   queueService: QueueService,
   quotaEnforcer: QuotaEnforcer,
@@ -48,6 +80,9 @@ export function createQueueRoutes(
     try {
       validateQueueName(req.body.queue_name);
       const response = await queueService.createQueue(req.body);
+      emitAdminAudit(req, 'queue.created', `queue=${req.body.queue_name}`, {
+        new_value: req.body,
+      });
       res.status(201).json(response);
     } catch (err) {
       next(err);
@@ -69,6 +104,9 @@ export function createQueueRoutes(
       const body = { ...(req.body ?? {}), queue_name: queueName };
       const result = await queueService.ensureQueue(body);
       if (result.status === 'created') {
+        emitAdminAudit(req, 'queue.created', `queue=${queueName}`, {
+          new_value: body,
+        });
         res.status(201).json({
           status: 'created',
           queue_url: result.queue_url,
@@ -109,6 +147,7 @@ export function createQueueRoutes(
       const response = await queueService.deleteQueue({
         queue_name: req.params.queueName,
       });
+      emitAdminAudit(req, 'queue.deleted', `queue=${req.params.queueName}`);
       res.json(response);
     } catch (err) {
       next(err);
@@ -165,6 +204,9 @@ export function createQueueRoutes(
   router.patch('/queues/:queueName/attributes', authManager.requireAdminPermission(), async (req, res, next) => {
     try {
       await queueService.setQueueAttributes(req.params.queueName, req.body);
+      emitAdminAudit(req, 'queue.attributes.changed', `queue=${req.params.queueName}`, {
+        new_value: req.body,
+      });
       res.json({ success: true });
     } catch (err) {
       next(err);
@@ -185,6 +227,9 @@ export function createQueueRoutes(
       }
       const enforce = req.query.enforce === 'true';
       queueService.setQueueSchema(req.params.queueName, req.body, { enforce });
+      emitAdminAudit(req, 'schema.set', `queue=${req.params.queueName}`, {
+        new_value: { enforce, schema: req.body },
+      });
       res.json({ success: true, enforce });
     } catch (err) {
       next(err);
@@ -208,6 +253,7 @@ export function createQueueRoutes(
   router.delete('/queues/:queueName/schema', authManager.requireAdminPermission(), async (req, res, next) => {
     try {
       queueService.clearQueueSchema(req.params.queueName);
+      emitAdminAudit(req, 'schema.removed', `queue=${req.params.queueName}`);
       res.json({ success: true });
     } catch (err) {
       next(err);
@@ -521,6 +567,7 @@ export function createQueueRoutes(
       const response = await queueService.purgeQueue({
         queue_name: req.params.queueName,
       });
+      emitAdminAudit(req, 'queue.purged', `queue=${req.params.queueName}`);
       res.json(response);
     } catch (err) {
       next(err);
@@ -557,6 +604,13 @@ export function createQueueRoutes(
         min_age_seconds: req.body.min_age_seconds,
         actor,
         idempotency_key: idempotencyKey,
+      });
+      emitAdminAudit(req, 'dlq.redrive', `queue=${req.params.sourceName}`, {
+        new_value: {
+          count: response.messages_redriven,
+          target_queue_name: req.body.target_queue_name,
+          idempotencyKey: idempotencyKey ?? null,
+        },
       });
       res.json(response);
     } catch (err) {
@@ -856,6 +910,9 @@ export function createQueueRoutes(
   router.put('/admin/acls/:queueName', async (req, res, next) => {
     try {
       authManager.setQueueACL(req.params.queueName, req.body);
+      emitAdminAudit(req, 'acl.set', `queue=${req.params.queueName}`, {
+        new_value: req.body,
+      });
       res.json({ success: true });
     } catch (err) {
       next(err);
@@ -880,6 +937,7 @@ export function createQueueRoutes(
   router.delete('/admin/acls/:queueName', async (req, res, next) => {
     try {
       authManager.clearQueueACL(req.params.queueName);
+      emitAdminAudit(req, 'acl.removed', `queue=${req.params.queueName}`);
       res.json({ success: true });
     } catch (err) {
       next(err);

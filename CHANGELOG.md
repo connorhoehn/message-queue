@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.2.1 (2026-05-22)
+
+### Added
+- P5.4 backfill: audit producers for queue lifecycle (`queue.created`, `queue.deleted`, `queue.attributes.changed`, `queue.purged`), schema (`schema.set`, `schema.removed`), ACL (`acl.set`, `acl.removed`), and redrive (`dlq.redrive`) operations
+
 ## v0.2.0 (2026-05-22)
 
 ### Added
