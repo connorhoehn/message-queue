@@ -247,14 +247,18 @@ Depends on event-catalog Phase E3 (`queue`, `retention`, `fifo`, `partitionKey`,
   attrs, omitted when absent). Full integration test coverage in
   `test/integration/dlq-event-declaration.test.ts`.
 - [x] **P4.4 — Redrive contract for event-catalog. MQ side shipped;
-  event-catalog handoff queued (decided 2026-05-18, STATE.md D1 →
-  option a).** MQ ships `Idempotency-Key` on `POST /api/v1/queues/:name/redrive`
-  (commit `dadf0b1`). event-catalog's current DLQ replay re-publishes
-  via `durable.publish()` (`src/server/routes.ts:1293-1324`) — they
-  will switch to MQ's `/redrive` endpoint to consolidate audit +
-  idempotency on the durable backbone. Handoff write-up Sprint 1;
-  event-catalog implementation on their own timeline. Pattern:
-  every future consumer with DLQ needs converges on this surface.
+  event-catalog declined adoption 2026-05-28 (handoff #302).** MQ
+  ships `Idempotency-Key` on `POST /api/v1/queues/:name/redrive`
+  (commit `dadf0b1`). event-catalog's DLQ replay re-publishes via
+  `durable.publish()` (`src/server/routes.ts:1293-1324`,
+  `:1339-1351`) with `metadata.id = entry.id` for producer-side
+  dedupe — they do not move messages between MQ queues, so
+  `/redrive` (which moves N entries from DLQ back to the source
+  queue) does not model their flow. **Scope of D1 ("single
+  authoritative redrive surface") therefore applies to direct MQ
+  admin callers only**, not to consumers whose replay is a
+  re-enqueue from their own DLQ store. Trigger to revisit: only if
+  EC ever moves messages between MQ queues. R5 closed.
 - [x] **P4.5 — `MESSAGE_QUEUE_URL` health probe.** Shipped commit
   `bfb52a3`. event-catalog's `DurableTransport.connect()`
   (`src/client/durable.ts:109`) calls `${MESSAGE_QUEUE_URL}/health`.
@@ -358,12 +362,16 @@ hand-holding.
   in the Phase 2 section: failing-test debt + platform-primitives
   guidance toward DDB-backed leases. No active race-condition risk
   from the retired surface.
-- **R5: Resolved 2026-05-18.** event-catalog ↔ MQ DLQ-model
-  mismatch resolved in favor of consolidating on MQ's `/redrive`
-  (STATE.md D1 → option a). Until event-catalog ships the consumer
-  side, individual publishes can still occur twice if event-catalog's
-  batch replay loop crashes mid-batch — operational risk acceptable
-  pending handoff.
+- **R5: Closed 2026-05-28 (handoff #302).** Originally resolved
+  2026-05-18 in favor of consolidating on MQ's `/redrive` (STATE.md
+  D1 → option a). event-catalog reviewed and declined: their replay
+  re-publishes via `durable.publish()` with `metadata.id` dedupe and
+  never moves messages between MQ queues, so `/redrive` is the wrong
+  primitive for them. D1's "single authoritative redrive surface"
+  scope narrowed to direct MQ admin callers. No further EC
+  consumer-side work expected; the producer-side `metadata.id`
+  dedupe is the canonical safeguard for batch-replay crash-and-retry
+  on the EC path.
 - **R6: Platform-api backpressure cascade (raised 2026-05-18, dup of
   R4 with added urgency).** platform-api outbox-drainer has no 429
   handling. P5.3 must ship on **both** sides (MQ emits 429+Retry-After;

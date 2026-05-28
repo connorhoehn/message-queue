@@ -55,9 +55,11 @@ a self-managed Raft cluster in message-queue. The likely substrate is
   commit `e9913b5`; eventDeclaration field on DlqRecord, plumbed
   through send + batch-send + DdbDlqStore).
 - P4.4 redrive contract honors idempotency keys (MQ side shipped —
-  see task #893, commit `dadf0b1`; consumer model mismatch:
-  event-catalog DLQ replay re-publishes via `durable.publish()` and
-  does not call MQ's redrive endpoint — see ROADMAP R5).
+  see task #893, commit `dadf0b1`; event-catalog declined adoption
+  2026-05-28 via handoff #302: their DLQ replay re-publishes via
+  `durable.publish()` with `metadata.id = entry.id` for producer-side
+  dedupe, NOT a `/redrive` call. Trigger to revisit: only if EC ever
+  begins moving messages between MQ queues. R5 closed).
 - P4.5 stable `/health` contract for event-catalog probe (shipped —
   see task #882, commit `bfb52a3`; event-catalog wired at
   `src/client/durable.ts:109`).
