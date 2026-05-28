@@ -6,6 +6,15 @@ message-queue; any other consumer that probes message-queue's health
 and posts events through `/api/v1/queues/{name}`.
 **Owner:** message-queue (Phase 4: Event-Catalog Binding).
 
+> **Note (post-Raft retirement):** Earlier revisions of this doc
+> described a cluster-mode response shape for `/health` and `/ready`
+> with `cluster.{node_id,peer_count,leader_id,is_leader,members,has_quorum}`
+> fields, a `CLUSTER_ENABLED` mode switch, and 503 not-ready paths.
+> That shape was never shipped in production — the cluster facade
+> was retired in commit `96de34b` (`.planning/STATE.md` Phase 2) and
+> the probe branches were dead code that the service never executed.
+> This doc now reflects the actual single-node-only contract.
+
 ## Purpose
 
 This document is the consumer-facing contract for talking to a
@@ -43,94 +52,29 @@ in-consumer path constant changes; deployments don't have to update
 Used by event-catalog (and other consumers) to decide whether
 message-queue is reachable and serving traffic.
 
-### Single-node mode (`CLUSTER_ENABLED` unset or `false`)
-
 ```json
 { "status": "healthy" }
 ```
 
 - **Status code:** `200 OK`.
 - **Body:** exactly `{"status":"healthy"}`. No `cluster` field is
-  present in single-node mode. Consumers MUST NOT require its
-  presence.
-
-### Cluster mode (`CLUSTER_ENABLED=true`) — quorum present
-
-```json
-{
-  "status": "healthy",
-  "cluster": {
-    "node_id": "node-A",
-    "peer_count": 3,
-    "leader_id": null,
-    "is_leader": false,
-    "members": ["node-A", "node-B", "node-C"],
-    "has_quorum": true
-  }
-}
-```
-
-- **Status code:** `200 OK`.
-- **`leader_id` is always `null`** and **`is_leader` is always
-  `false`** in the current architecture: Raft was removed in Wave 3
-  and the durable state of record is DynamoDB. The fields are kept
-  for forward compatibility with future ownership schemes.
-- **`has_quorum`** is `peer_count >= floor(REPLICATION_FACTOR / 2) + 1`.
-
-### Cluster mode — quorum lost
-
-```json
-{
-  "status": "degraded",
-  "cluster": { "...": "...", "has_quorum": false }
-}
-```
-
-- **Status code:** `200 OK` (the node is still serving; the cluster
-  is just under-replicated). Consumers SHOULD treat `degraded` as
-  "available but flag operators."
-
-### Cluster mode — cluster facade not initialized
-
-```json
-{ "status": "unhealthy" }
-```
-
-- **Status code:** `503 Service Unavailable`.
+  present. message-queue is single-node-only post-Raft-retirement;
+  consumers MUST NOT require any other field.
 
 ## Probe contract — `GET /ready`
 
 Used by orchestrators / load balancers to decide whether traffic can
 be routed to this instance.
 
-### Single-node mode — ready
-
 ```json
 { "status": "ready" }
 ```
 
 - **Status code:** `200 OK`.
-
-### Cluster mode — ready
-
-```json
-{
-  "status": "ready",
-  "cluster": { "node_id": "node-A", "peer_count": 3 }
-}
-```
-
-- **Status code:** `200 OK`.
-
-### Cluster mode — not ready
-
-| Reason                      | Status | Body                                                  |
-|-----------------------------|--------|-------------------------------------------------------|
-| Cluster facade not started  | `503`  | `{"status":"not_ready","reason":"cluster not initialized"}` |
-| No peers discovered yet     | `503`  | `{"status":"not_ready","reason":"no peers discovered"}`     |
-
-Consumers SHOULD retry against `/ready` (with backoff) on `503` and
-treat a sustained `503` as instance-down.
+- **Body:** exactly `{"status":"ready"}`. The single-node service
+  does not currently emit a `503 not_ready` from this endpoint;
+  consumers SHOULD still tolerate `503` defensively (with retry +
+  backoff) since future ownership schemes may reintroduce it.
 
 ## Queue operations consumed by `DurableTransport`
 
@@ -159,12 +103,13 @@ The shapes documented in this file are pinned by
 
 - Status codes for `/health` and `/ready` will not change without a
   major-version bump.
-- Field names in the success-path bodies (`status`, `cluster.node_id`,
-  `cluster.peer_count`, `cluster.leader_id`, `cluster.is_leader`,
-  `cluster.members`, `cluster.has_quorum`) will not be renamed or
-  removed without a major-version bump.
+- The `status` field in the success-path bodies will not be renamed
+  or removed without a major-version bump.
 - New optional fields MAY be added; consumers MUST tolerate unknown
-  keys (no strict-shape decoding).
+  keys (no strict-shape decoding). In particular, future ownership
+  schemes may reintroduce a `cluster` field — consumers reading this
+  doc against today's single-node service MUST treat the absence of
+  `cluster` as expected, not an error.
 
 If you find a divergence between this document and the live service,
 file an issue against message-queue — the test should have caught it.
