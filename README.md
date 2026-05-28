@@ -62,6 +62,27 @@ npm run build && npm start  # Production mode
 
 Server runs on `http://localhost:3000` by default.
 
+### Optional Backends (solo / standalone dev)
+
+Out of the box, message-queue runs single-node with in-memory storage —
+no DynamoDB, no event-catalog, no Redis required. For a fully detached
+solo-dev boot:
+
+```bash
+# Disable event-catalog schema validation (otherwise the publish path
+# will try to hit http://localhost:3010 to look up event schemas):
+export SCHEMA_VALIDATION_ENABLED=false
+
+# (Default storage is already in-memory. To opt-in to the DDB-backed
+# durable floor, set MESSAGE_QUEUE_STORE=ddb plus DYNAMODB_ENDPOINT.)
+
+npm install --omit=dev && npm start
+```
+
+Pretty (colorized) logs are off by default so the prod-style
+`npm install --omit=dev` install doesn't need `pino-pretty`. To enable
+pretty logs locally: `LOG_PRETTY=true npm run dev`.
+
 ### Create a Queue
 
 ```bash
@@ -335,7 +356,7 @@ curl -X POST http://localhost:3000/api/v1/queues \
 
 ## Dependencies
 
-- **distributed-core**: Core distributed system primitives (BatchedQueue, Raft, clustering)
+- **distributed-core**: Core distributed system primitives (BatchedQueue, parseEnvNumber, env gates)
 - **Express**: HTTP server framework
 - **commander**: CLI framework
 - **pino**: Structured logging
