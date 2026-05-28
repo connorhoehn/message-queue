@@ -45,7 +45,12 @@ async function ddbReachable(): Promise<boolean> {
   }
 }
 
-describe('DdbConsumerOffsetStore', () => {
+// Gate the entire suite on MQ_DDB_INTEGRATION=1 so `npm test` works
+// without a local DDB. Set MQ_DDB_INTEGRATION=1 (and ensure ddb-local
+// is reachable at DYNAMODB_ENDPOINT) to actually exercise these tests.
+const itDdb = process.env.MQ_DDB_INTEGRATION === '1' ? describe : describe.skip;
+
+itDdb('DdbConsumerOffsetStore', () => {
   let store: DdbConsumerOffsetStore;
   let rawClient: DynamoDBClient | null = null;
   let reachable = false;

@@ -77,7 +77,12 @@ async function buildService(): Promise<{ svc: QueueService; store: DdbMessageSto
   return { svc, store };
 }
 
-describe('DDB-backed MessageStore (MQ-Phase 1)', () => {
+// Gate the entire suite on MQ_DDB_INTEGRATION=1 so `npm test` works
+// without a local DDB. Set MQ_DDB_INTEGRATION=1 (and ensure ddb-local
+// is reachable at DYNAMODB_ENDPOINT) to actually exercise these tests.
+const itDdb = process.env.MQ_DDB_INTEGRATION === '1' ? describe : describe.skip;
+
+itDdb('DDB-backed MessageStore (MQ-Phase 1)', () => {
   let reachable = false;
   let cleanupClient: DynamoDBClient | undefined;
 
