@@ -19,7 +19,6 @@ export interface AppConfig {
   globalAdminRateLimit?: number;
   authEnabled: boolean;
   consumerGroupPartitions: number;
-  cluster?: ClusterConfig;
   /**
    * Phase 5 (wave3-mq-7): when true, the publish path will look up the
    * event in event-catalog and apply the per-event validationMode.
@@ -30,56 +29,9 @@ export interface AppConfig {
   eventCatalogUrl: string;
 }
 
-export interface ClusterConfig {
-  nodeId: string;
-  seedNodes: string[];
-  clusterBasePort: number;
-  clusterTransport: 'tcp' | 'ws';
-  replicationFactor: number;
-  enabled: boolean;
-  /**
-   * When set, ClusterManager wires Redis-backed pubsub for cross-node
-   * application-level fan-out. Falls back to in-memory pubsub when absent
-   * (safe for single-node and test deployments).
-   * Source: REDIS_URL env var.
-   */
-  redisUrl?: string;
-  tls?: {
-    enabled: boolean;
-    cert?: string;
-    key?: string;
-    ca?: string;
-  };
-}
-
 function parseArray(value: string | undefined, defaultValue: string[]): string[] {
   if (!value) return defaultValue;
   return value.split(',').map((s) => s.trim());
-}
-
-function parseClusterConfig(): ClusterConfig | undefined {
-  const enabled = process.env.CLUSTER_ENABLED === 'true';
-  if (!enabled) {
-    return undefined;
-  }
-
-  const tlsEnabled = process.env.CLUSTER_TLS_ENABLED === 'true';
-
-  return {
-    nodeId: process.env.NODE_ID || `node-${Date.now()}`,
-    seedNodes: parseArray(process.env.SEED_NODES, []),
-    clusterBasePort: parseEnvNumber('CLUSTER_BASE_PORT', 9090),
-    clusterTransport: (process.env.CLUSTER_TRANSPORT as 'tcp' | 'ws') || 'tcp',
-    replicationFactor: parseEnvNumber('REPLICATION_FACTOR', 3),
-    enabled: true,
-    redisUrl: process.env.REDIS_URL || undefined,
-    tls: tlsEnabled ? {
-      enabled: true,
-      cert: process.env.CLUSTER_TLS_CERT,
-      key: process.env.CLUSTER_TLS_KEY,
-      ca: process.env.CLUSTER_TLS_CA,
-    } : undefined,
-  };
 }
 
 export function loadConfig(): AppConfig {
@@ -110,7 +62,6 @@ export function loadConfig(): AppConfig {
       : undefined,
     authEnabled: process.env.AUTH_ENABLED === 'true',
     consumerGroupPartitions: parseEnvNumber('CONSUMER_GROUP_PARTITIONS', 10),
-    cluster: parseClusterConfig(),
     schemaValidationEnabled: process.env.SCHEMA_VALIDATION_ENABLED !== 'false',
     eventCatalogUrl: process.env.EVENT_CATALOG_URL || 'http://localhost:3010',
   };

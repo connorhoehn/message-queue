@@ -42,7 +42,6 @@ describe('config', () => {
       expect(config.quotaEnabled).toBe(false);
       expect(config.authEnabled).toBe(false);
       expect(config.consumerGroupPartitions).toBe(10);
-      expect(config.cluster).toBeUndefined();
     });
   });
 
@@ -170,48 +169,7 @@ describe('config', () => {
     });
   });
 
-  describe('cluster config', () => {
-    it('should be undefined when CLUSTER_ENABLED is false', () => {
-      process.env.CLUSTER_ENABLED = 'false';
-      const config = loadConfig();
-      expect(config.cluster).toBeUndefined();
-    });
-
-    it('should be undefined when CLUSTER_ENABLED is not set', () => {
-      const config = loadConfig();
-      expect(config.cluster).toBeUndefined();
-    });
-
-    it('should parse cluster config when CLUSTER_ENABLED is true', () => {
-      process.env.CLUSTER_ENABLED = 'true';
-      process.env.NODE_ID = 'test-node-1';
-      process.env.SEED_NODES = 'node-1:9090,node-2:9090';
-      process.env.CLUSTER_BASE_PORT = '9090';
-      process.env.CLUSTER_TRANSPORT = 'tcp';
-      process.env.REPLICATION_FACTOR = '3';
-
-      const config = loadConfig();
-
-      expect(config.cluster).toBeDefined();
-      expect(config.cluster!.enabled).toBe(true);
-      expect(config.cluster!.nodeId).toBe('test-node-1');
-      expect(config.cluster!.seedNodes).toEqual(['node-1:9090', 'node-2:9090']);
-      expect(config.cluster!.clusterBasePort).toBe(9090);
-      expect(config.cluster!.clusterTransport).toBe('tcp');
-      expect(config.cluster!.replicationFactor).toBe(3);
-    });
-
-    it('should use defaults for cluster config when not provided', () => {
-      process.env.CLUSTER_ENABLED = 'true';
-
-      const config = loadConfig();
-
-      expect(config.cluster).toBeDefined();
-      expect(config.cluster!.nodeId).toMatch(/^node-\d+$/); // Generated node ID
-      expect(config.cluster!.seedNodes).toEqual([]);
-      expect(config.cluster!.clusterBasePort).toBe(9090);
-      expect(config.cluster!.clusterTransport).toBe('tcp');
-      expect(config.cluster!.replicationFactor).toBe(3);
-    });
-  });
+  // Cluster config parsing was removed when the Raft-era code was
+  // deleted (the parseClusterConfig branch was dead — clusterManager
+  // was never wired through). See `src/server/app.ts` cleanup.
 });

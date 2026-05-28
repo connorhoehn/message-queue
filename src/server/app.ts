@@ -17,11 +17,7 @@ import { requestIdMiddleware } from './middleware/requestId.js';
 import { SchemaCatalogClient } from '../services/SchemaCatalogClient.js';
 import { SchemaValidator } from '../services/SchemaValidator.js';
 
-interface ClusterFacade {
-  getCluster(): { clusterManager: { getAliveMembers(): Array<{ id: string }> } } | null;
-}
-
-export function createApp(queueService: QueueService, clusterManager?: ClusterFacade | null) {
+export function createApp(queueService: QueueService) {
   const app = express();
   const config = loadConfig();
 
@@ -79,97 +75,17 @@ export function createApp(queueService: QueueService, clusterManager?: ClusterFa
   // Serve admin UI static files (production builds only)
   app.use('/admin', express.static('dist/admin'));
 
-  // Health check
+  // Health check — single-node-only after Raft removal. Always healthy
+  // if the process is up; cluster-aware probes were dead code (the
+  // facade was never constructed in production) so they were deleted
+  // along with parseClusterConfig in the post-Raft cleanup.
   app.get('/health', (_req, res) => {
-    // Base health: always healthy if process is running
-    const health: {
-      status: 'healthy' | 'degraded' | 'unhealthy';
-      cluster?: {
-        node_id: string;
-        peer_count: number;
-        leader_id: string | null;
-        is_leader: boolean;
-        members: string[];
-        has_quorum: boolean;
-      };
-    } = { status: 'healthy' };
-
-    // If clustering disabled, return simple healthy
-    if (!clusterManager) {
-      res.json(health);
-      return;
-    }
-
-    // Cluster-aware health: report cluster status
-    const cluster = clusterManager.getCluster();
-    if (!cluster) {
-      health.status = 'unhealthy';
-      res.status(503).json(health);
-      return;
-    }
-
-    const aliveMembers = cluster.clusterManager.getAliveMembers();
-
-    // Wave 3: Raft removed. There is no leader/follower distinction in
-    // the in-memory registry; durability is delegated to DDB. Cluster
-    // health reduces to "peer membership reachable and replicationFactor
-    // satisfied."
-    const replicationFactor = config.cluster?.replicationFactor ?? 1;
-    const hasQuorum = aliveMembers.length >= Math.floor(replicationFactor / 2) + 1;
-
-    health.cluster = {
-      node_id: config.cluster?.nodeId || 'unknown',
-      peer_count: aliveMembers.length,
-      leader_id: null,
-      is_leader: false,
-      members: aliveMembers.map(m => m.id),
-      has_quorum: hasQuorum,
-    };
-
-    if (!hasQuorum) {
-      health.status = 'degraded';
-    }
-
-    res.json(health);
+    res.json({ status: 'healthy' });
   });
 
-  // Readiness check
+  // Readiness check — single-node-only.
   app.get('/ready', (_req, res) => {
-    // If clustering is disabled, always ready
-    if (!clusterManager) {
-      res.json({ status: 'ready' });
-      return;
-    }
-
-    // Cluster-aware readiness: cluster joined + peers discovered.
-    // Wave 3: no Raft leader to wait for — the in-memory registry is
-    // ready as soon as the cluster facade is started.
-    const cluster = clusterManager.getCluster();
-    if (!cluster) {
-      res.status(503).json({
-        status: 'not_ready',
-        reason: 'cluster not initialized'
-      });
-      return;
-    }
-
-    const aliveMembers = cluster.clusterManager.getAliveMembers();
-    if (aliveMembers.length === 0) {
-      res.status(503).json({
-        status: 'not_ready',
-        reason: 'no peers discovered',
-      });
-      return;
-    }
-
-    // All checks pass
-    res.json({
-      status: 'ready',
-      cluster: {
-        node_id: config.cluster?.nodeId,
-        peer_count: aliveMembers.length,
-      },
-    });
+    res.json({ status: 'ready' });
   });
 
   // Metrics endpoint
