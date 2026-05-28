@@ -17,7 +17,7 @@ Phase 1 delivered:
 - Core queue operations: send, receive, delete, visibility timeout, DLQ, FIFO.
 - Consumer groups with partition assignment and offset management.
 - CLI tools (`mq` bin) and React admin UI (`:5179`).
-- `distributed-core` integration for queue primitives (pinned `#v0.20.0`).
+- `distributed-core` integration for queue primitives (pinned `#distributed-core-v0.37.2`).
 - 80%+ test coverage. Full jest run: 86 suites green.
 
 ## Phase 2 Status: RETIRED LOCALLY (2026-05-17, rationale corrected 2026-05-18)
@@ -32,7 +32,7 @@ were `describe.skip()`'d with `TODO(wave3-mq-5)` markers (commit
 
 **Correction (2026-05-18):** Prior versions claimed `distributed-core`
 removed the Raft layer in commit `cd260cf`. That commit does not exist;
-Raft is intact in distributed-core (`v0.20.0`, exported from
+Raft is intact in distributed-core (`v0.37.2`, exported from
 `src/cluster/raft/` and `src/index.ts:470-499`) and is in production
 use by `managed-nosql-store@v0.12.0`. The local retirement was driven
 by failing-test debt and the platform-primitives audit's preference
