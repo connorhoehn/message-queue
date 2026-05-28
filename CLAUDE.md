@@ -44,26 +44,27 @@ The full 6-project platform target topology is in audit memory at
 ```bash
 npm run dev              # tsx watch on src/server/index.ts
 docker compose up        # single-node + admin UI
-docker compose -f docker-compose.cluster.yml up   # 3-node cluster (membership + hash placement; no Raft consensus locally)
 ```
 
-Service listens on `PORT` (default `3000`). Cluster mode requires
-`CLUSTER_ENABLED=true` + `SEED_NODES`.
+Service listens on `PORT` (default `3000`). Single-node only post-Raft
+retirement; `docker-compose.cluster.yml` was removed in commit `96de34b`
+along with the rest of the Raft-era cluster scaffolding.
 
 ## Dependencies
 
-- **`distributed-core`** — pinned to `#v0.20.0` (bumped from v0.14.0 in
-  task #767, commit `41d399b`). Imports today: `Cluster`, `HashPlacement`,
-  `InMemoryBatchedQueue`, `BatchedQueue`, `Envelope`, `BatchLease`,
-  `InMemoryDedupStore`, `DedupStore`, `InMemoryDelayedStore`,
-  `DelayedStore`, `DelayedSweeper`, `InMemoryDeadLetterQueue`,
-  `DeadLetterQueue`, `InMemoryConsumerGroup`, `OffsetStore`,
-  `InMemorySchemaRegistry`, `JsonSchemaValidator`, `InMemoryQuotaManager`,
-  `CrossDCReplicator`, `InMemoryCrossDCCursorStore`.
-  Raft primitives (`RaftStateMachineBase`, `MultiRaftCoordinator`,
-  `RaftEntityRegistry`) are **still exported by distributed-core** but
-  message-queue no longer imports them — see Phase 2 obsoleted notes in
-  `.planning/ROADMAP.md`.
+- **`distributed-core`** — pinned to `#distributed-core-v0.37.2` (verified
+  2026-05-28; migrated from SHA pin to semver tag in commit `5cf93da`,
+  reconciled to current tag in `0b07d9d` / `7c1b55b`). Imports today
+  (grep'd from `src/`): types `Cluster`, `Envelope`, `BatchedQueue`,
+  `QuotaLimits`, `Schema`, `SchemaHandle`, `TracingBootstrap`; values
+  `InMemoryBatchedQueue`, `InMemoryQuotaManager`, `InMemorySchemaRegistry`,
+  `JsonSchemaValidator`, `assertRequiredInProd`, `isProduction`,
+  `parseEnvNumber`, `PeriodicSweep`, `startTracing`, `withSpan`,
+  `withTimeout`, `OperationTimeoutError`.
+  Post-Raft retirement the queue substrate is purely in-memory primitives
+  (`InMemoryBatchedQueue` family); DLQ / dedup / delayed / consumer-group
+  / cross-DC primitives are no longer wired through distributed-core —
+  see Phase 2 obsoleted notes in `.planning/ROADMAP.md`.
   Drift hazard: managed-nosql-store pins `v0.19.3`; reconcile if/when a
   managed-nosql-store adoption path opens for message-queue durability
   (ROADMAP Phase 3).
