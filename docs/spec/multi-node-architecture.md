@@ -1,8 +1,16 @@
 # Multi-Node Coordination Architecture
 
 **Version**: 0.1.0  
-**Status**: Draft  
+**Status**: Historical reference (post-Raft retirement)  
 **Last Updated**: 2026-05-04
+
+> **Status (2026-05-28): Historical reference.** The Raft-based multi-node surface this spec
+> analyzes was retired in commit `96de34b` (`.planning/STATE.md` Phase 2). The service is
+> currently single-node-only; `distributed-core` supplies in-memory queue primitives only.
+> This spec is preserved as the design analysis to revisit if/when multi-node coordination
+> is restarted (see `.planning/ROADMAP.md` Phase 3 for hypothetical durability paths via
+> `managed-nosql-store`). Recommendations in this doc are NOT a live roadmap — for current
+> architecture, read `STATE.md` and `ROADMAP.md` first.
 
 ## Overview
 
