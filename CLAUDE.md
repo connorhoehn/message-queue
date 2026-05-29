@@ -52,15 +52,21 @@ along with the rest of the Raft-era cluster scaffolding.
 
 ## Dependencies
 
-- **`distributed-core`** — pinned to `#distributed-core-v0.37.2` (verified
+- **`distributed-core`** — pinned to `#distributed-core-v0.38.1` (verified
   2026-05-28; migrated from SHA pin to semver tag in commit `5cf93da`,
-  reconciled to current tag in `0b07d9d` / `7c1b55b`). Imports today
-  (grep'd from `src/`): types `Cluster`, `Envelope`, `BatchedQueue`,
-  `QuotaLimits`, `Schema`, `SchemaHandle`, `TracingBootstrap`; values
-  `InMemoryBatchedQueue`, `InMemoryQuotaManager`, `InMemorySchemaRegistry`,
-  `JsonSchemaValidator`, `assertRequiredInProd`, `isProduction`,
-  `parseEnvNumber`, `PeriodicSweep`, `startTracing`, `withSpan`,
-  `withTimeout`, `OperationTimeoutError`.
+  reconciled to current tag in `0b07d9d` / `7c1b55b` / `7019041`). v0.38.0
+  pruned `@deprecated` symbols (`ChaosInjector`, `DiagnosticTool`,
+  `GeographicGossip`, `backup/*`, `SharedStateManager`,
+  `SignedPubSubManager`) and dropped the `./testing` + `./dist/*` subpath
+  exports — none of which are imported by `src/`. v0.38.1 ships complete
+  `dist/esm/chunk-*.js` artifacts so `github:` install resolves cleanly.
+  Imports today (grep'd from `src/`): types `Cluster`, `Envelope`,
+  `BatchedQueue`, `QuotaLimits`, `Schema`, `SchemaHandle`,
+  `TracingBootstrap`; values `InMemoryBatchedQueue`,
+  `InMemoryQuotaManager`, `InMemorySchemaRegistry`, `JsonSchemaValidator`,
+  `assertRequiredInProd`, `isProduction`, `parseEnvNumber`,
+  `PeriodicSweep`, `startTracing`, `withSpan`, `withTimeout`,
+  `OperationTimeoutError`.
   Post-Raft retirement the queue substrate is purely in-memory primitives
   (`InMemoryBatchedQueue` family); DLQ / dedup / delayed / consumer-group
   / cross-DC primitives are no longer wired through distributed-core —

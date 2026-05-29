@@ -43,7 +43,7 @@ What's done (Phase 1):
 - ✅ Consumer groups with partition assignment (range + round-robin).
 - ✅ React 18 admin dashboard (Vite).
 - ✅ CLI tool (`mq` bin).
-- ✅ `distributed-core` integration (pinned `#distributed-core-v0.37.2`):
+- ✅ `distributed-core` integration (pinned `#distributed-core-v0.38.1`):
   `InMemoryBatchedQueue`, `InMemoryQuotaManager`, `InMemorySchemaRegistry`,
   `JsonSchemaValidator`. (Phantom Phase 2-era imports —
   `InMemoryDedupStore`, `InMemoryDelayedStore`, `InMemoryDeadLetterQueue`,
@@ -114,7 +114,7 @@ phase aimed to operate a Raft cluster within message-queue using
 distributed-core's `RaftStateMachineBase` / `MultiRaftCoordinator` /
 `RaftEntityRegistry`. That work was scoped out — **not because the
 upstream library removed Raft** (it didn't; Raft remains intact at
-`distributed-core@v0.37.2` and is in production use by
+`distributed-core@v0.38.1` and is in production use by
 `managed-nosql-store@v0.12.0`), but because:
 
 - The 21 failing cluster integration tests (cluster-formation, failover,
@@ -350,9 +350,9 @@ hand-holding.
 ## Risks
 
 - **R1: distributed-core pin drift.** Pin in `package.json` is currently
-  `github:connorhoehn/distributed-core#distributed-core-v0.37.2` (migrated
+  `github:connorhoehn/distributed-core#distributed-core-v0.38.1` (migrated
   from SHA pin to semver tag in commit `5cf93da`; pin reconciles in
-  `0b07d9d` and `7c1b55b`). Other consumers may float `#main`;
+  `0b07d9d`, `7c1b55b`, and `7019041`). Other consumers may float `#main`;
   reconcile before any new cross-repo binding ships. **Mitigation:** keep
   the pin on a tagged release; bump in tandem with verified non-breaking
   releases via the dispatched-task workflow.
