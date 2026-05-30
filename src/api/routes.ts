@@ -25,6 +25,11 @@ import {
   validateReceivedMessage,
   type SchemaValidationDeps,
 } from './schemaValidation.js';
+import {
+  CrossDCReplicationService,
+  ReplicationAlreadyRunningError,
+  pairKey,
+} from '../services/CrossDCReplication.js';
 
 export interface QueueRoutesOptions {
   /**
@@ -34,6 +39,12 @@ export interface QueueRoutesOptions {
    * is purely additive.
    */
   schemaValidation?: SchemaValidationDeps;
+  /**
+   * Phase 3 (hub#1011): map of cross-DC replication services keyed by
+   * `source:target`. When omitted, the admin/replication routes still
+   * mount but report an empty pair list.
+   */
+  replicationServices?: Map<string, CrossDCReplicationService>;
 }
 
 // ---------------------------------------------------------------------------
@@ -74,6 +85,8 @@ export function createQueueRoutes(
 ) {
   const router = Router();
   const schemaDeps = options.schemaValidation;
+  const replicationServices =
+    options.replicationServices ?? new Map<string, CrossDCReplicationService>();
 
   // Create queue
   router.post('/queues', async (req, res, next) => {
@@ -949,6 +962,127 @@ export function createQueueRoutes(
     try {
       const acls = authManager.listACLs();
       res.json({ acls });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // hub#1011 — cross-DC replication control plane.
+  //
+  // Pairs are constructed at boot from `REPLICATION_PAIRS`; these routes
+  // drive lifecycle (start/stop) and surface status. Mounted behind
+  // `authManager.requireAdminPermission()` for parity with other admin
+  // surfaces (queue delete/purge, schema set/remove, ACL set). The
+  // middleware is a passthrough when no `queueName` param is present,
+  // which is the case for /admin/replication/*; deployments still
+  // typically gate /admin/* at the perimeter.
+  // -------------------------------------------------------------------------
+
+  function resolveReplicationPair(
+    body: unknown,
+  ): { service: CrossDCReplicationService; key: string } | { error: string } {
+    if (!body || typeof body !== 'object') {
+      return { error: 'Request body must include source_cluster_id and target_cluster_id' };
+    }
+    const b = body as Record<string, unknown>;
+    const source = b.source_cluster_id;
+    const target = b.target_cluster_id;
+    if (typeof source !== 'string' || source.length === 0) {
+      return { error: 'source_cluster_id is required' };
+    }
+    if (typeof target !== 'string' || target.length === 0) {
+      return { error: 'target_cluster_id is required' };
+    }
+    const key = pairKey({ source_cluster_id: source, target_cluster_id: target });
+    const service = replicationServices.get(key);
+    if (!service) {
+      return { error: `Unknown replication pair: ${key}` };
+    }
+    return { service, key };
+  }
+
+  router.post('/admin/replication/start', authManager.requireAdminPermission(), async (req, res, next) => {
+    try {
+      const resolved = resolveReplicationPair(req.body);
+      if ('error' in resolved) {
+        res.status(400).json({ error: resolved.error });
+        return;
+      }
+      const { service, key } = resolved;
+      let status;
+      try {
+        status = await service.startReplication();
+      } catch (err) {
+        if (err instanceof ReplicationAlreadyRunningError) {
+          res.status(409).json({ error: err.message });
+          return;
+        }
+        throw err;
+      }
+      emitAdminAudit(req, 'replication.start', `pair=${key}`, {
+        new_value: { policy: service.getPair().policy, queues: service.getPair().queues },
+      });
+      res.json(status);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/admin/replication/stop', authManager.requireAdminPermission(), async (req, res, next) => {
+    try {
+      const resolved = resolveReplicationPair(req.body);
+      if ('error' in resolved) {
+        res.status(400).json({ error: resolved.error });
+        return;
+      }
+      const { service, key } = resolved;
+      const wasActive = service.isActive();
+      const status = await service.stopReplication();
+      if (wasActive) {
+        emitAdminAudit(req, 'replication.stop', `pair=${key}`, {
+          old_value: { policy: service.getPair().policy, queues: service.getPair().queues },
+        });
+      }
+      res.json(status);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/admin/replication/status', authManager.requireAdminPermission(), async (req, res, next) => {
+    try {
+      const sourceQuery = req.query.source_cluster_id;
+      const targetQuery = req.query.target_cluster_id;
+      // Selectors are optional. When neither is given, return all pairs.
+      // When either is given, filter; when both are given, must resolve
+      // to a known pair (400 if not).
+      if (sourceQuery || targetQuery) {
+        if (typeof sourceQuery !== 'string' || typeof targetQuery !== 'string') {
+          res.status(400).json({
+            error: 'Both source_cluster_id and target_cluster_id must be provided together',
+          });
+          return;
+        }
+        const key = pairKey({
+          source_cluster_id: sourceQuery,
+          target_cluster_id: targetQuery,
+        });
+        const service = replicationServices.get(key);
+        if (!service) {
+          res.status(400).json({ error: `Unknown replication pair: ${key}` });
+          return;
+        }
+        const status = await service.getReplicationStatusWithLag();
+        res.json({ pairs: [status] });
+        return;
+      }
+      const all = await Promise.all(
+        Array.from(replicationServices.values()).map((svc) =>
+          svc.getReplicationStatusWithLag(),
+        ),
+      );
+      res.json({ pairs: all });
     } catch (err) {
       next(err);
     }

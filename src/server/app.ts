@@ -16,6 +16,7 @@ import { swaggerSpec } from '../api/swagger.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { SchemaCatalogClient } from '../services/SchemaCatalogClient.js';
 import { SchemaValidator } from '../services/SchemaValidator.js';
+import { buildReplicationServices } from '../services/CrossDCReplication.js';
 
 export function createApp(queueService: QueueService) {
   const app = express();
@@ -41,6 +42,19 @@ export function createApp(queueService: QueueService) {
   // Expose quota enforcer and auth manager for admin routes
   app.locals.quotaEnforcer = quotaEnforcer;
   app.locals.authManager = authManager;
+
+  // hub#1011 — pre-build cross-DC replication services from config.
+  // Pairs are initialized but NOT started; operators drive lifecycle
+  // via /admin/replication/start. The map is empty when
+  // REPLICATION_PAIRS is unset.
+  const replicationServices = buildReplicationServices(config.replicationPairs);
+  app.locals.replicationServices = replicationServices;
+  if (replicationServices.size > 0) {
+    logger.info(
+      { count: replicationServices.size, pairs: [...replicationServices.keys()] },
+      'Cross-DC replication pairs initialized (use /admin/replication/start to begin)',
+    );
+  }
 
   // Middleware
   app.use(
@@ -108,9 +122,12 @@ export function createApp(queueService: QueueService) {
   // path behaves identically to pre-Phase-5. When enabled, the publish
   // handler will look up the event in event-catalog and apply the
   // per-event validationMode.
-  let routesOptions: Parameters<typeof createQueueRoutes>[3] = {};
+  let routesOptions: Parameters<typeof createQueueRoutes>[3] = {
+    replicationServices,
+  };
   if (config.schemaValidationEnabled) {
     routesOptions = {
+      ...routesOptions,
       schemaValidation: {
         queueService,
         catalogClient: new SchemaCatalogClient({ baseUrl: config.eventCatalogUrl }),

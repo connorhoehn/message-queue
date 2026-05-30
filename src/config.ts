@@ -1,6 +1,10 @@
 // Configuration module with environment variable support and defaults
 
 import { parseEnvNumber } from 'distributed-core';
+import {
+  parseReplicationPairs,
+  type ReplicationPair,
+} from './services/CrossDCReplication.js';
 
 export interface AppConfig {
   port: number;
@@ -27,6 +31,13 @@ export interface AppConfig {
   schemaValidationEnabled: boolean;
   /** Base URL of event-catalog. Default `http://localhost:3010`. */
   eventCatalogUrl: string;
+  /**
+   * Phase 3 (hub#1011): cross-DC replication pairs. Parsed from the
+   * `REPLICATION_PAIRS` env var (JSON array of pair descriptors); empty
+   * when unset. Pairs are instantiated as `CrossDCReplicationService`
+   * instances at boot and started/stopped via `/admin/replication/*`.
+   */
+  replicationPairs: ReplicationPair[];
 }
 
 function parseArray(value: string | undefined, defaultValue: string[]): string[] {
@@ -64,5 +75,6 @@ export function loadConfig(): AppConfig {
     consumerGroupPartitions: parseEnvNumber('CONSUMER_GROUP_PARTITIONS', 10),
     schemaValidationEnabled: process.env.SCHEMA_VALIDATION_ENABLED !== 'false',
     eventCatalogUrl: process.env.EVENT_CATALOG_URL || 'http://localhost:3010',
+    replicationPairs: parseReplicationPairs(process.env.REPLICATION_PAIRS),
   };
 }
