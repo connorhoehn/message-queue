@@ -220,3 +220,112 @@ describe('DLQ redrive — queue depth reflects DLQ state', () => {
     expect(depthAfter).toBe(0);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Test 5: error path — source queue does not exist
+// ---------------------------------------------------------------------------
+
+describe('DLQ redrive — source queue must exist', () => {
+  it('rejects when source_queue_name is unknown', async () => {
+    const { svc, targetQueue } = await makeRig();
+
+    await expect(
+      svc.redriveMessages({
+        source_queue_name: 'no-such-source-queue',
+        target_queue_name: targetQueue,
+      }),
+    ).rejects.toThrow(/Queue no-such-source-queue does not exist/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Test 6: error path — target queue does not exist
+// ---------------------------------------------------------------------------
+
+describe('DLQ redrive — target queue must exist', () => {
+  it('rejects when target_queue_name is unknown', async () => {
+    const { svc, dlqQueue } = await makeRig();
+
+    await expect(
+      svc.redriveMessages({
+        source_queue_name: dlqQueue,
+        target_queue_name: 'no-such-target-queue',
+      }),
+    ).rejects.toThrow(/Queue no-such-target-queue does not exist/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Test 7: idempotency_key replay returns cached response
+// ---------------------------------------------------------------------------
+
+describe('DLQ redrive — idempotency_key returns cached response on replay', () => {
+  it('second redrive with same idempotency_key returns cached:true and does not redrive again', async () => {
+    const { svc, dlqQueue, targetQueue } = await makeRig();
+
+    // Populate DLQ with 2 messages.
+    await svc.sendMessage({ queue_name: dlqQueue, message_body: 'dlq-1' });
+    await svc.sendMessage({ queue_name: dlqQueue, message_body: 'dlq-2' });
+
+    const idempotencyKey = 'redrive-key-abc';
+
+    // First call: drains both, writes audit row, returns cached:false.
+    const first = await svc.redriveMessages({
+      source_queue_name: dlqQueue,
+      target_queue_name: targetQueue,
+      idempotency_key: idempotencyKey,
+    });
+    expect(first.cached).toBe(false);
+    expect(first.messages_redriven).toBe(2);
+    expect(first.audit_id).toBeDefined();
+
+    // Re-fill the DLQ with a third message to prove the cached path does
+    // NOT actually drain anything.
+    await svc.sendMessage({ queue_name: dlqQueue, message_body: 'dlq-3' });
+
+    // Second call with same key: cached replay.
+    const second = await svc.redriveMessages({
+      source_queue_name: dlqQueue,
+      target_queue_name: targetQueue,
+      idempotency_key: idempotencyKey,
+    });
+    expect(second.cached).toBe(true);
+    expect(second.audit_id).toBe(first.audit_id);
+    expect(second.messages_redriven).toBe(first.messages_redriven);
+
+    // Target queue should still hold only the original 2 messages, not 3.
+    const targetReceive = await svc.receiveMessage({
+      queue_name: targetQueue,
+      max_number_of_messages: 10,
+    });
+    expect(targetReceive.messages).toHaveLength(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Test 8: min_age_seconds filter skips young messages
+// ---------------------------------------------------------------------------
+
+describe('DLQ redrive — min_age_seconds filter skips young messages', () => {
+  it('redrives zero messages when all DLQ entries are younger than min_age_seconds', async () => {
+    const { svc, dlqQueue, targetQueue } = await makeRig();
+
+    // Send a message that is effectively "just sent".
+    await svc.sendMessage({ queue_name: dlqQueue, message_body: 'young-msg' });
+
+    const result = await svc.redriveMessages({
+      source_queue_name: dlqQueue,
+      target_queue_name: targetQueue,
+      min_age_seconds: 60,
+    });
+
+    expect(result.messages_redriven).toBe(0);
+
+    // Target should be empty — nothing was redriven.
+    const targetReceive = await svc.receiveMessage({
+      queue_name: targetQueue,
+      max_number_of_messages: 10,
+    });
+    expect(targetReceive.messages).toHaveLength(0);
+  });
+});
