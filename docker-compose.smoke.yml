@@ -1,15 +1,30 @@
 # docker-compose.smoke.yml
 #
-# Phase 3 / Decision D2 smoke-test harness: bring up a
-# managed-nosql-store@v0.12.0 container exposing the DynamoDB wire
-# protocol on :8000, so message-queue's existing Ddb*Store adapters
-# can be exercised UNCHANGED via DYNAMODB_ENDPOINT=http://localhost:8000.
+# Two purposes, gated by env:
 #
-# Image pinned to the published GHCR build that managed-nosql-store
-# ships from its docker-compose.example.yml (kept in sync with the
-# Dockerfile in /Users/connorhoehn/Projects/managed-nosql-store/).
+# 1. Phase 3 / Decision D2 (`MQ_MNS_SMOKE=true`): exercise the
+#    Ddb*Store adapters against managed-nosql-store@v0.12.0 on :8000.
+#    The MQ pods stay off; the host test process is what runs.
 #
-# Operator workflow:
+# 2. Phase 5.5 / hub#1015 (`MQ_FANOUT_SMOKE=true`): exercise the
+#    cross-pod WS fan-out path. Both MQ pods come up sharing the
+#    managed-nosql-store backing store, with REDIS_URL pointing at
+#    the Redis service; pod A serves WS on :3000 and pod B serves
+#    HTTP send on :3100. A jest test (test/integration/ws-redis-fanout.test.ts)
+#    opens a WS to pod A, posts a SendMessage to pod B, and asserts
+#    that pod A's WS subscriber receives the message via the
+#    Redis-driven pollQueue wake-up.
+#
+# Operator workflow (fan-out smoke):
+#   docker compose -f docker-compose.smoke.yml --profile fanout up -d --build
+#   MQ_FANOUT_SMOKE=true MESSAGE_QUEUE_STORE=ddb \
+#     MQ_MNS_ENDPOINT=http://localhost:8000 \
+#     MQ_FANOUT_NODE_A_URL=http://localhost:3000 \
+#     MQ_FANOUT_NODE_B_URL=http://localhost:3100 \
+#     npx jest test/integration/ws-redis-fanout.test.ts --forceExit
+#   docker compose -f docker-compose.smoke.yml --profile fanout down -v
+#
+# Operator workflow (DDB-only smoke, unchanged):
 #   docker compose -f docker-compose.smoke.yml up -d
 #   MQ_MNS_SMOKE=true MESSAGE_QUEUE_STORE=ddb \
 #     MESSAGE_QUEUE_TABLE=mq-smoke \
@@ -17,9 +32,8 @@
 #     npx jest test/integration/managed-nosql-smoke.test.ts
 #   docker compose -f docker-compose.smoke.yml down -v
 #
-# This file is INTENTIONALLY isolated from the main docker-compose.yml
-# so it doesn't interfere with the normal dev loop (single-node MQ on
-# :3000 + admin UI on :5179).
+# Profiles isolate the MQ-pod containers behind the `fanout` profile so
+# the DDB-only smoke path stays a single-container start.
 
 version: "3.9"
 
@@ -46,4 +60,70 @@ services:
       timeout: 3s
       retries: 10
       start_period: 5s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: mq-smoke-redis
+    profiles: ["fanout"]
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+      start_period: 2s
+    restart: unless-stopped
+
+  mq-node-a:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mq-smoke-node-a
+    profiles: ["fanout"]
+    depends_on:
+      managed-nosql-store:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      MESSAGE_QUEUE_STORE: "ddb"
+      MESSAGE_QUEUE_TABLE: "mq-fanout-smoke"
+      DYNAMODB_ENDPOINT: "http://managed-nosql-store:8000"
+      AWS_REGION: "us-east-1"
+      AWS_ACCESS_KEY_ID: "dummy"
+      AWS_SECRET_ACCESS_KEY: "dummy"
+      REDIS_URL: "redis://redis:6379/0"
+      LOG_LEVEL: "info"
+    ports:
+      - "3000:3000"
+    restart: unless-stopped
+
+  mq-node-b:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mq-smoke-node-b
+    profiles: ["fanout"]
+    depends_on:
+      managed-nosql-store:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      PORT: "3000"
+      HOST: "0.0.0.0"
+      MESSAGE_QUEUE_STORE: "ddb"
+      MESSAGE_QUEUE_TABLE: "mq-fanout-smoke"
+      DYNAMODB_ENDPOINT: "http://managed-nosql-store:8000"
+      AWS_REGION: "us-east-1"
+      AWS_ACCESS_KEY_ID: "dummy"
+      AWS_SECRET_ACCESS_KEY: "dummy"
+      REDIS_URL: "redis://redis:6379/0"
+      LOG_LEVEL: "info"
+    ports:
+      - "3100:3000"
     restart: unless-stopped

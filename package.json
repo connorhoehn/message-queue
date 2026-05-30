@@ -53,6 +53,7 @@
     "cors": "^2.8.5",
     "distributed-core": "github:connorhoehn/distributed-core#93e891f9d21a5ae3",
     "express": "^4.19.2",
+    "ioredis": "^5.11.0",
     "pino": "^9.0.0",
     "pino-http": "^10.0.0",
     "swagger-jsdoc": "^6.2.8",

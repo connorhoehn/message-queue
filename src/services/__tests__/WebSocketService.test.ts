@@ -105,10 +105,10 @@ function patchMetrics() {
 // Factory: create a WebSocketService with an unlistened HTTP server.
 // Returns the service and a helper to inject mock WS connections.
 // ---------------------------------------------------------------------------
-function buildService(qs?: QueueService) {
+function buildService(qs?: QueueService, opts: { fanout?: any } = {}) {
   const server = http.createServer();
   const queueService = qs ?? makeQueueService();
-  const service = new WebSocketService(server, queueService);
+  const service = new WebSocketService(server, queueService, { fanout: opts.fanout ?? null });
 
   // Grab the internal WebSocketServer to inject fake connections.
   const wss: WebSocketServer = (service as any).wss;
@@ -796,5 +796,136 @@ describe('waitEmitter listener cleanup on disconnect', () => {
 
     const emitter = queue.waitEmitter as any;
     expect(emitter.removeListener).not.toHaveBeenCalled();
+  });
+});
+
+// -------------------------------------------------------------------------
+// Redis fan-out wiring (hub#1015, P5.5)
+// -------------------------------------------------------------------------
+
+import { EventEmitter as RealEventEmitter } from 'events';
+
+/**
+ * Build a QueueInstance stub backed by a *real* EventEmitter so we
+ * can drive 'message-available' through the normal listener path and
+ * observe what the fan-out wiring does.
+ */
+function makeRealEmitterQueueInstance(): Partial<QueueInstance> {
+  return {
+    waitEmitter: new RealEventEmitter() as any,
+    getConfig: jest.fn().mockReturnValue({}) as any,
+  };
+}
+
+function makeFakeFanoutAdapter() {
+  return {
+    publish: jest.fn<(queueName: string) => Promise<void>>().mockResolvedValue(undefined),
+    subscribe: jest.fn<(queueName: string, h: (e: string) => void) => Promise<void>>().mockResolvedValue(undefined),
+    unsubscribe: jest.fn<(queueName: string, h: (e: string) => void) => Promise<void>>().mockResolvedValue(undefined),
+    close: jest.fn<() => Promise<void>>().mockResolvedValue(undefined),
+    subscribedQueues: jest.fn<() => string[]>().mockReturnValue([]),
+  };
+}
+
+describe('Redis fan-out integration', () => {
+  it('does not call adapter methods when no fanout is wired', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ q: queue });
+    const { connect } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+
+    // No fanout was provided to buildService, so there's nothing to assert
+    // against an adapter — just make sure the regular path still works.
+    const emitter = queue.waitEmitter as any;
+    expect(emitter.on).toHaveBeenCalledWith('message-available', expect.any(Function));
+  });
+
+  it('subscribes the adapter to the queue on first WS subscriber', () => {
+    const queue = makeRealEmitterQueueInstance();
+    const qs = makeQueueService({ q: queue as any });
+    const fanout = makeFakeFanoutAdapter();
+    const { connect } = buildService(qs, { fanout });
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+
+    expect(fanout.subscribe).toHaveBeenCalledWith('q', expect.any(Function));
+  });
+
+  it('publishes to the adapter whenever the local queue emits message-available', () => {
+    const queue = makeRealEmitterQueueInstance();
+    const qs = makeQueueService({ q: queue as any });
+    const fanout = makeFakeFanoutAdapter();
+    const { connect } = buildService(qs, { fanout });
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+
+    // Drive the local emission as the real queue would.
+    (queue.waitEmitter as any).emit('message-available');
+
+    expect(fanout.publish).toHaveBeenCalledWith('q');
+  });
+
+  it('inbound adapter event triggers a local pollQueue', async () => {
+    const queue = makeRealEmitterQueueInstance();
+    const qs = makeQueueService({ q: queue as any });
+    const fanout = makeFakeFanoutAdapter();
+    const { connect, service } = buildService(qs, { fanout });
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+    // Spy on the private pollQueue path.
+    const pollSpy = jest.spyOn(service as any, 'pollQueue');
+
+    // Pull the handler that the adapter received and invoke it as the
+    // adapter would on an inbound Redis message from a peer pod.
+    const [, peerHandler] = fanout.subscribe.mock.calls[0] as unknown as [string, (e: string) => void];
+    peerHandler('message-available');
+
+    expect(pollSpy).toHaveBeenCalledWith('q');
+  });
+
+  it('unsubscribes the adapter when the last WS subscriber disconnects', () => {
+    const queue = makeRealEmitterQueueInstance();
+    const qs = makeQueueService({ q: queue as any });
+    const fanout = makeFakeFanoutAdapter();
+    const { connect } = buildService(qs, { fanout });
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+    ws.emit('close');
+
+    expect(fanout.unsubscribe).toHaveBeenCalledWith('q', expect.any(Function));
+  });
+
+  it('does not re-subscribe the adapter on a second WS subscriber for the same queue', () => {
+    const queue = makeRealEmitterQueueInstance();
+    const qs = makeQueueService({ q: queue as any });
+    const fanout = makeFakeFanoutAdapter();
+    const { connect } = buildService(qs, { fanout });
+
+    const ws1 = connect();
+    const ws2 = connect();
+    ws1.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+    ws2.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+
+    expect(fanout.subscribe).toHaveBeenCalledTimes(1);
+  });
+
+  it('close() tears down the fan-out wiring for all queues', () => {
+    const queue = makeRealEmitterQueueInstance();
+    const qs = makeQueueService({ q: queue as any });
+    const fanout = makeFakeFanoutAdapter();
+    const { connect, service } = buildService(qs, { fanout });
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
+
+    service.close();
+
+    expect(fanout.unsubscribe).toHaveBeenCalledWith('q', expect.any(Function));
   });
 });

@@ -12,6 +12,7 @@ import {
   wsSend,
   attachWsErrorHandler,
 } from 'distributed-core/transport';
+import type { RedisFanoutAdapter } from '../messaging/RedisFanoutAdapter.js';
 
 interface QueueSubscription {
   queueName: string;
@@ -21,15 +22,39 @@ interface QueueSubscription {
   pendingAcks: Set<string>; // Message IDs awaiting acknowledgment
 }
 
+export interface WebSocketServiceOptions {
+  /**
+   * Optional Redis pub/sub adapter for cross-pod fan-out (hub#1015).
+   * When provided, the service:
+   *   - publishes a `mq:ws:queue:<queueName>` event whenever a local
+   *     queue emits `message-available`, so peer pods can poll their
+   *     local view of the shared backing store
+   *   - subscribes to that channel on first WS subscribe and triggers
+   *     `pollQueue` on inbound events
+   * When omitted, the service runs purely in-process (current
+   * behavior).
+   */
+  fanout?: RedisFanoutAdapter | null;
+}
+
 export class WebSocketService {
   private wss: WebSocketServer;
   private subscriptions: Map<string, QueueSubscription[]> = new Map(); // queueName -> subscribers
   private clientSubscriptions: Map<WebSocket, QueueSubscription> = new Map(); // ws -> subscription
   private queueService: QueueService;
   private messagePollers: Map<string, NodeJS.Timeout> = new Map(); // queueName -> interval
+  private fanout: RedisFanoutAdapter | null;
+  // Per-queue handler refs (so unsubscribe() can pass the exact
+  // function instance back to the fan-out adapter).
+  private fanoutHandlers: Map<string, () => void> = new Map();
+  // Per-queue local-emit publisher refs (registered on the
+  // QueueInstance waitEmitter to forward local 'message-available'
+  // events out through Redis to peer pods).
+  private fanoutPublishers: Map<string, () => void> = new Map();
 
-  constructor(server: Server, queueService: QueueService) {
+  constructor(server: Server, queueService: QueueService, options: WebSocketServiceOptions = {}) {
     this.queueService = queueService;
+    this.fanout = options.fanout ?? null;
     this.wss = new WebSocketServer({
       server,
       path: '/ws'
@@ -39,7 +64,7 @@ export class WebSocketService {
       this.handleConnection(ws, req);
     });
 
-    logger.info('WebSocket server initialized');
+    logger.info({ fanout: this.fanout ? 'redis' : 'in-process' }, 'WebSocket server initialized');
   }
 
   private handleConnection(ws: WebSocket, req: any) {
@@ -145,6 +170,27 @@ export class WebSocketService {
         (queue as any).__wsHandler = messageAvailableHandler;
         // Long-interval fallback for messages that arrive before subscription
         this.startQueuePoller(queueName, 5000);
+
+        // Cross-pod fan-out (hub#1015): forward local emissions out
+        // to peer pods, and subscribe to peers' emissions so they
+        // can wake our local pollQueue. Both directions are
+        // conditional on the adapter being wired (REDIS_URL set).
+        if (this.fanout) {
+          const publishToPeers = () => {
+            // Best-effort fire-and-forget; errors logged inside adapter.
+            void this.fanout!.publish(queueName);
+          };
+          queue.waitEmitter.on('message-available', publishToPeers);
+          this.fanoutPublishers.set(queueName, publishToPeers);
+
+          const handleRemoteEvent = () => {
+            // Peer pod signaled new state — re-read our local view of
+            // the (shared) backing store and push to local subscribers.
+            void this.pollQueue(queueName);
+          };
+          this.fanoutHandlers.set(queueName, handleRemoteEvent);
+          void this.fanout.subscribe(queueName, handleRemoteEvent);
+        }
       }
 
       logger.info({ clientId, queueName, acknowledgmentEnabled }, 'Client subscribed to queue');
@@ -188,6 +234,7 @@ export class WebSocketService {
             queue.waitEmitter.removeListener('message-available', (queue as any).__wsHandler);
             delete (queue as any).__wsHandler;
           }
+          this.detachFanout(queueName);
           this.subscriptions.delete(queueName);
         }
       }
@@ -271,6 +318,7 @@ export class WebSocketService {
               queue.waitEmitter.removeListener('message-available', (queue as any).__wsHandler);
               delete (queue as any).__wsHandler;
             }
+            this.detachFanout(queueName);
             this.subscriptions.delete(queueName);
           }
         }
@@ -384,12 +432,39 @@ export class WebSocketService {
     wsSend(ws, JSON.stringify(data));
   }
 
+  /**
+   * Tear down the cross-pod fan-out hooks for a queue once its last
+   * WebSocket subscriber has gone away. Idempotent and a no-op when
+   * `fanout` is null (in-process mode).
+   */
+  private detachFanout(queueName: string) {
+    const publisher = this.fanoutPublishers.get(queueName);
+    if (publisher) {
+      const queue = this.queueService.getQueue(queueName);
+      if (queue) {
+        queue.waitEmitter.removeListener('message-available', publisher);
+      }
+      this.fanoutPublishers.delete(queueName);
+    }
+    const handler = this.fanoutHandlers.get(queueName);
+    if (handler && this.fanout) {
+      void this.fanout.unsubscribe(queueName, handler);
+    }
+    this.fanoutHandlers.delete(queueName);
+  }
+
   close() {
     // Stop all pollers
     for (const interval of this.messagePollers.values()) {
       clearInterval(interval);
     }
     this.messagePollers.clear();
+
+    // Tear down fan-out wiring (best-effort; adapter.close() handles
+    // the underlying client teardown when the owner calls it).
+    for (const queueName of Array.from(this.fanoutPublishers.keys())) {
+      this.detachFanout(queueName);
+    }
 
     // Close all connections
     this.wss.clients.forEach((client) => {

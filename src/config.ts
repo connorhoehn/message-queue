@@ -38,6 +38,14 @@ export interface AppConfig {
    * instances at boot and started/stopped via `/admin/replication/*`.
    */
   replicationPairs: ReplicationPair[];
+  /**
+   * Phase 5.5 (hub#1015): Redis pub/sub URL for cross-pod WebSocket
+   * fan-out. When unset, the WebSocket service runs purely in-process
+   * (unchanged behavior). When set (e.g. `redis://redis:6379/0`),
+   * peers publish/subscribe on `mq:ws:queue:<queueName>` so a send
+   * landing on pod B can wake WS subscribers on pod A.
+   */
+  redisUrl?: string;
 }
 
 function parseArray(value: string | undefined, defaultValue: string[]): string[] {
@@ -76,5 +84,6 @@ export function loadConfig(): AppConfig {
     schemaValidationEnabled: process.env.SCHEMA_VALIDATION_ENABLED !== 'false',
     eventCatalogUrl: process.env.EVENT_CATALOG_URL || 'http://localhost:3010',
     replicationPairs: parseReplicationPairs(process.env.REPLICATION_PAIRS),
+    redisUrl: process.env.REDIS_URL || undefined,
   };
 }

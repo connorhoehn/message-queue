@@ -7,6 +7,7 @@ import logger from '../logger.js';
 import { QueueService } from '../services/QueueService.js';
 import { RetentionSweeper } from '../services/RetentionSweeper.js';
 import { WebSocketService } from '../services/WebSocketService.js';
+import { RedisFanoutAdapter } from '../messaging/RedisFanoutAdapter.js';
 import { consumerGroupManager } from '../services/ConsumerGroupManager.js';
 import {
   createConsumerOffsetStore,
@@ -80,29 +81,36 @@ async function main() {
     );
   });
 
-  // Initialize WebSocket service
-  const wsService = new WebSocketService(server, queueService);
+  // Phase 5.5 (hub#1015): optional Redis pub/sub for cross-pod WS
+  // fan-out. Unset REDIS_URL ⇒ adapter stays null ⇒ in-process mode.
+  const fanout = config.redisUrl
+    ? new RedisFanoutAdapter({ url: config.redisUrl })
+    : null;
+  if (fanout) {
+    logger.info({ redisUrl: config.redisUrl }, 'Redis fan-out adapter wired');
+  }
 
-  process.on('SIGTERM', async () => {
-    logger.info('SIGTERM received, shutting down gracefully');
+  // Initialize WebSocket service
+  const wsService = new WebSocketService(server, queueService, { fanout });
+
+  const shutdown = async (signal: string) => {
+    logger.info({ signal }, 'shutdown signal received, shutting down gracefully');
     retentionSweeper.stop();
     wsService.close();
+    if (fanout) await fanout.close();
     server.close(async () => {
       await consumerGroupManager.shutdown();
       logger.info('Server closed');
       process.exit(0);
     });
+  };
+
+  process.on('SIGTERM', () => {
+    void shutdown('SIGTERM');
   });
 
-  process.on('SIGINT', async () => {
-    logger.info('SIGINT received, shutting down gracefully');
-    retentionSweeper.stop();
-    wsService.close();
-    server.close(async () => {
-      await consumerGroupManager.shutdown();
-      logger.info('Server closed');
-      process.exit(0);
-    });
+  process.on('SIGINT', () => {
+    void shutdown('SIGINT');
   });
 }
 
