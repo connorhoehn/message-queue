@@ -72,6 +72,7 @@ describe('Metrics exposition — operational metrics at /metrics', () => {
       consumerGroupActiveMembers: new Map(),
       consumerGroupCommittedOffset: new Map(),
       wsSubscribersByQueue: new Map(),
+      messageProcessingDuration: { bucketCounts: new Array(12).fill(0), sum: 0, count: 0 },
     };
     queueService = new QueueService();
     app = createApp(queueService);

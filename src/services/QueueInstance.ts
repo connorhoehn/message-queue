@@ -99,6 +99,14 @@ export interface InternalMessage {
 interface ReceiptHandleEntry {
   lease: BatchLease<InternalMessage>;
   expiresAtMs: number;
+  /**
+   * Wall-clock ms when this receipt handle was minted (i.e., when the
+   * message was leased to the consumer). Used on delete to observe
+   * `mq_message_processing_duration_ms`. Absent only on entries
+   * recovered cross-process from the durable LeaseStore (those skip
+   * the histogram silently).
+   */
+  receivedAtMs?: number;
 }
 
 interface ProducerState {
@@ -906,8 +914,9 @@ export class QueueInstance {
       }
 
       const receipt_handle = `grp:${groupId}:${uuidv4()}`;
-      const expiresAtMs = Date.now() + visibilityTimeout * 1000;
-      handles.set(receipt_handle, { lease, expiresAtMs });
+      const nowMs = Date.now();
+      const expiresAtMs = nowMs + visibilityTimeout * 1000;
+      handles.set(receipt_handle, { lease, expiresAtMs, receivedAtMs: nowMs });
       // Register the reverse lookup so deleteMessage can route to this group.
       this.receiptHandleToGroup.set(receipt_handle, groupId);
 
@@ -1106,8 +1115,9 @@ export class QueueInstance {
 
       // Generate receipt handle with expiry tracking
       const receipt_handle = uuidv4();
-      const expiresAtMs = Date.now() + visibilityTimeout * 1000;
-      this.receiptHandles.set(receipt_handle, { lease, expiresAtMs });
+      const nowMs = Date.now();
+      const expiresAtMs = nowMs + visibilityTimeout * 1000;
+      this.receiptHandles.set(receipt_handle, { lease, expiresAtMs, receivedAtMs: nowMs });
 
       // Phase 2: persist the lease record. Failures are logged but do
       // not block delivery — durability is best-effort here; the
@@ -1220,7 +1230,11 @@ export class QueueInstance {
 
     // Complete the lease (removes from queue)
     await this.batchedQueue.completeBatch([lease]);
+    const receivedAtMs = entry.receivedAtMs;
     this.receiptHandles.delete(receipt_handle);
+    if (receivedAtMs !== undefined) {
+      metricsCollector.observeMessageProcessingDuration(Date.now() - receivedAtMs);
+    }
 
     // Release FIFO group lock AFTER the inflight removal. Releasing earlier
     // leaves a window where the lock is gone but the message is still
@@ -1273,8 +1287,12 @@ export class QueueInstance {
     if (gq) {
       await gq.completeBatch([entry.lease]);
     }
+    const receivedAtMs = entry.receivedAtMs;
     handles!.delete(receipt_handle);
     this.receiptHandleToGroup.delete(receipt_handle);
+    if (receivedAtMs !== undefined) {
+      metricsCollector.observeMessageProcessingDuration(Date.now() - receivedAtMs);
+    }
 
     logger.debug(
       {
@@ -1341,8 +1359,9 @@ export class QueueInstance {
     let newReceiptHandle: string | undefined;
     if (newLeases.length > 0) {
       newReceiptHandle = uuidv4();
-      const expiresAtMs = Date.now() + visibility_timeout * 1000;
-      this.receiptHandles.set(newReceiptHandle, { lease: newLeases[0], expiresAtMs });
+      const nowMs = Date.now();
+      const expiresAtMs = nowMs + visibility_timeout * 1000;
+      this.receiptHandles.set(newReceiptHandle, { lease: newLeases[0], expiresAtMs, receivedAtMs: nowMs });
 
       // Phase 2: persist the new durable lease.
       const record: LeaseRecord = {
