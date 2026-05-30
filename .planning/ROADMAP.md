@@ -327,22 +327,25 @@ hand-holding.
   for the rest of the admin surface (ACLs, queue lifecycle, schema,
   redrive) deferred — pattern is established, add incrementally
   as audit use cases come online.
-- [-] **P5.5 — WebSocket admin updates (cross-pod fan-out). BLOCKED —
-  needs redesign post-Raft retirement (verified 2026-05-19).**
-  `WebSocketService` is pure in-process today: `subscriptions: Map<queueName, QueueSubscription[]>`
-  with subscribers being local `WebSocket` instances. The ROADMAP
-  item assumed Raft was the cross-pod broadcast primitive. With
-  the Phase 2 retirement no broadcast mechanism exists; validating
-  fan-out is impossible against the current architecture.
-  **Redesign options for a future phase:**
-  (a) Redis pub/sub as the WS fan-out backbone (simplest, adds a
-      runtime dep);
-  (b) distributed-core peer-message API to push queue events
-      across the cluster (no extra dep, requires upstream contract);
-  (c) Sticky-session load-balancer affinity per queueName (avoids
-      the problem; constrains scaling).
-  No action this sprint; revisit when multi-pod WS becomes a real
-  operator need.
+- [x] **P5.5 — WebSocket admin updates (cross-pod fan-out). Shipped
+  commit `e5392d4` (hub#1015, 2026-05-30) — option (a) Redis pub/sub.**
+  `WebSocketService` now optionally wires a `RedisFanoutAdapter`
+  (`src/messaging/RedisFanoutAdapter.ts`) when `REDIS_URL` is set.
+  On a local `message-available` emit it publishes to
+  `mq:ws:queue:<queueName>`; peer pods subscribed to that channel
+  wake their local `pollQueue` and push the message to their own
+  WS subscribers (payloads stay in the shared backing store, never
+  in Redis — Redis only carries the "go look" notification).
+  Behavior is fully opt-in: `REDIS_URL` unset ⇒ adapter is never
+  constructed and WebSocketService runs in pure in-process mode
+  (unchanged behavior). Two-pod smoke test lives at
+  `test/integration/ws-redis-fanout.test.ts`, gated behind
+  `MQ_FANOUT_SMOKE=true` and the `--profile fanout` block in
+  `docker-compose.smoke.yml`. Options (b) peer-message API and
+  (c) sticky-session affinity remain on the table if Redis
+  becomes operationally unwelcome — the adapter is the only
+  coupling point, swap-able under the same `WebSocketServiceOptions.fanout`
+  contract.
 
 ## Decisions made
 
@@ -403,5 +406,10 @@ hand-holding.
   is interesting but not on this roadmap).
 - Production data operations (no IaC apply, no manual prod surgery).
 - Kafka log-compaction semantics. Message-queue is queue-shaped, not log-shaped.
-- Pub/sub fan-out. That's Redis pub/sub via event-catalog SignalTransport.
+- Application-layer pub/sub fan-out (event broadcast between application
+  services). That's Redis pub/sub via event-catalog SignalTransport.
+  Note: P5.5 (shipped 2026-05-30) introduced a narrow Redis pub/sub
+  internal to MQ for cross-pod WebSocket wake-ups only — payloads
+  remain in the shared queue store and the channel carries no
+  application-visible events.
 - Schema validation at the queue layer. event-catalog owns that.
