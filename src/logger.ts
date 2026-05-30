@@ -1,50 +1,50 @@
-// Structured logging with pino
+// Structured logging — service-runtime baseline + OTEL trace enrichment.
 
-import pino from 'pino';
 import { trace } from '@opentelemetry/api';
-import { isProduction } from 'distributed-core';
+import { createLogger, type Logger } from '@connorhoehn/service-runtime';
 import { loadConfig } from './config.js';
 
 const config = loadConfig();
 
-// pino-pretty is a devDependency only — gate the pretty transport on
-// LOG_PRETTY=true so that `npm install --omit=dev && npm start` (the
-// standalone install path) doesn't crash trying to require it. Defaults
-// to JSON output everywhere; opt-in pretty output for local dev.
-const prettyEnabled = process.env.LOG_PRETTY === 'true' && !isProduction();
+// Per blocker #25 option A (handoff #343, 2026-05-30): adopt the shared
+// service-runtime logger as the base — every platform service (gateway,
+// platform-api, message-queue) emits the same { service, level, time }
+// shape — and wrap it once to keep OTEL trace_id / span_id / trace_flags
+// in every log line. service-runtime does not natively enrich OTEL trace
+// context; the wrapper below preserves the behavior the prior pino-direct
+// logger had via formatters.log so dashboards correlating logs ↔ spans
+// keep working unchanged.
 
-export const logger = pino({
+const baseLogger = createLogger({
+  service: 'message-queue',
   level: config.logLevel,
-  transport: prettyEnabled
-    ? {
-        target: 'pino-pretty',
-        options: {
-          colorize: true,
-          translateTime: 'HH:MM:ss Z',
-          ignore: 'pid,hostname',
-        },
-      }
-    : undefined,
-  formatters: {
-    level: (label) => {
-      return { level: label };
-    },
-    log: (object) => {
-      // Add trace context to every log
-      const span = trace.getActiveSpan();
-      if (span) {
-        const context = span.spanContext();
-        return {
-          ...object,
-          trace_id: context.traceId,
-          span_id: context.spanId,
-          trace_flags: context.traceFlags,
-        };
-      }
-      return object;
-    },
-  },
-  timestamp: pino.stdTimeFunctions.isoTime,
 });
 
+const LOG_METHODS = new Set(['trace', 'debug', 'info', 'warn', 'error', 'fatal']);
+
+function withOtelTraceContext(target: Logger): Logger {
+  return new Proxy(target, {
+    get(t, prop: string) {
+      if (LOG_METHODS.has(prop) && typeof (t as any)[prop] === 'function') {
+        return (...args: unknown[]) => {
+          const span = trace.getActiveSpan();
+          if (!span) {
+            (t as any)[prop](...args);
+            return;
+          }
+          const ctx = span.spanContext();
+          const child = t.child({
+            trace_id: ctx.traceId,
+            span_id: ctx.spanId,
+            trace_flags: ctx.traceFlags,
+          });
+          (child as any)[prop](...args);
+        };
+      }
+      return (t as any)[prop];
+    },
+  }) as Logger;
+}
+
+export const logger = withOtelTraceContext(baseLogger);
 export default logger;
