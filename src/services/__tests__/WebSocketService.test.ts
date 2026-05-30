@@ -96,6 +96,7 @@ function patchMetrics() {
   const mc = metricsCollector as any;
   mc.setWsConnectionsActive = jest.fn();
   mc.setWsSubscriptionsActive = jest.fn();
+  mc.setWsSubscribersForQueue = jest.fn();
   mc.incrementWsAcks = jest.fn();
   mc.incrementWsMessagesPushed = jest.fn();
 }
@@ -373,6 +374,61 @@ describe('unsubscribe', () => {
 
     ws.emit('message', JSON.stringify({ type: 'unsubscribe', queueName: 'q' }));
     expect((metricsCollector as any).setWsSubscriptionsActive).toHaveBeenCalledWith(0);
+  });
+});
+
+// -------------------------------------------------------------------------
+// Per-queue subscriber gauge (mq_websocket_subscribers{queue})
+// -------------------------------------------------------------------------
+
+describe('per-queue subscriber gauge', () => {
+  it('records per-queue count on subscribe', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q1': queue });
+    const { connect } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q1' }));
+    expect((metricsCollector as any).setWsSubscribersForQueue).toHaveBeenCalledWith('q1', 1);
+  });
+
+  it('records per-queue count for multiple concurrent subscribers', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q1': queue });
+    const { connect } = buildService(qs);
+    const wsA = connect();
+    const wsB = connect();
+
+    wsA.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q1' }));
+    wsB.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q1' }));
+
+    expect((metricsCollector as any).setWsSubscribersForQueue).toHaveBeenLastCalledWith('q1', 2);
+  });
+
+  it('drops per-queue count to 0 on unsubscribe', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q1': queue });
+    const { connect } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q1' }));
+    (metricsCollector as any).setWsSubscribersForQueue.mockClear();
+
+    ws.emit('message', JSON.stringify({ type: 'unsubscribe', queueName: 'q1' }));
+    expect((metricsCollector as any).setWsSubscribersForQueue).toHaveBeenCalledWith('q1', 0);
+  });
+
+  it('drops per-queue count to 0 on disconnect of last subscriber', () => {
+    const queue = makeQueueInstance();
+    const qs = makeQueueService({ 'q1': queue });
+    const { connect } = buildService(qs);
+    const ws = connect();
+
+    ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q1' }));
+    (metricsCollector as any).setWsSubscribersForQueue.mockClear();
+
+    ws.emit('close');
+    expect((metricsCollector as any).setWsSubscribersForQueue).toHaveBeenCalledWith('q1', 0);
   });
 });
 

@@ -71,6 +71,7 @@ describe('Metrics exposition — operational metrics at /metrics', () => {
       redriveTotal: new Map(),
       consumerGroupActiveMembers: new Map(),
       consumerGroupCommittedOffset: new Map(),
+      wsSubscribersByQueue: new Map(),
     };
     queueService = new QueueService();
     app = createApp(queueService);
@@ -233,5 +234,28 @@ describe('Metrics exposition — operational metrics at /metrics', () => {
     expect(res.text).toMatch(
       new RegExp(`mq_consumer_group_committed_offset\\{group="${groupId}",queue="0"\\} 42`),
     );
+  });
+
+  // -------------------------------------------------------------------------
+  // mq_websocket_subscribers (gauge) — populated by WebSocketService on
+  // subscribe/unsubscribe/disconnect. The metric is admin-UI consumed; we
+  // exercise the toPrometheus emission directly here without standing up a
+  // real websocket client.
+  // -------------------------------------------------------------------------
+
+  it('mq_websocket_subscribers gauge emits per-queue subscriber count', async () => {
+    metricsCollector.setWsSubscribersForQueue('ws-queue-a', 3);
+    metricsCollector.setWsSubscribersForQueue('ws-queue-b', 1);
+
+    const res = await request(app).get('/metrics').expect(200);
+    expect(res.text).toMatch(/# TYPE mq_websocket_subscribers gauge/);
+    expect(res.text).toMatch(/mq_websocket_subscribers\{queue="ws-queue-a"\} 3/);
+    expect(res.text).toMatch(/mq_websocket_subscribers\{queue="ws-queue-b"\} 1/);
+
+    // Drop to zero — series remains visible (operators want to see the
+    // drop, not silently lose the label).
+    metricsCollector.setWsSubscribersForQueue('ws-queue-a', 0);
+    const res2 = await request(app).get('/metrics').expect(200);
+    expect(res2.text).toMatch(/mq_websocket_subscribers\{queue="ws-queue-a"\} 0/);
   });
 });

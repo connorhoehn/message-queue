@@ -9,6 +9,7 @@ interface MetricDataPoint {
   messagesReceived: number;
   messagesDeleted: number;
   queueDepth: number;
+  wsSubscribers: number;
 }
 
 function parsePrometheusMetrics(text: string): Record<string, number> {
@@ -26,6 +27,21 @@ function parsePrometheusMetrics(text: string): Record<string, number> {
   }
 
   return metrics;
+}
+
+/**
+ * Read a labeled gauge value for a specific `queue=` label out of the raw
+ * Prometheus text. The bulk parser above strips labels (last-wins), which
+ * collapses per-queue gauges; this helper preserves the dimensionality for
+ * single-queue panels like the subscribers KPI.
+ */
+function readLabeledGaugeForQueue(text: string, metric: string, queue: string): number {
+  const pattern = new RegExp(
+    `^${metric}\\{[^}]*queue="${queue.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&')}"[^}]*\\}\\s+([\\d.]+)`,
+    'm',
+  );
+  const match = text.match(pattern);
+  return match ? parseFloat(match[1]) : 0;
 }
 
 export default function MetricsDashboard() {
@@ -65,6 +81,11 @@ export default function MetricsDashboard() {
         messagesReceived: metrics.messages_received_total || 0,
         messagesDeleted: metrics.messages_deleted_total || 0,
         queueDepth: inspection.total_messages,
+        wsSubscribers: readLabeledGaugeForQueue(
+          metricsText,
+          'mq_websocket_subscribers',
+          selectedQueue,
+        ),
       };
 
       setMetricsHistory((prev) => {
@@ -100,7 +121,12 @@ export default function MetricsDashboard() {
     'Messages Received': point.messagesReceived,
     'Messages Deleted': point.messagesDeleted,
     'Queue Depth': point.queueDepth,
+    'WebSocket Subscribers': point.wsSubscribers,
   }));
+
+  const currentSubscribers = metricsHistory.length
+    ? metricsHistory[metricsHistory.length - 1].wsSubscribers
+    : 0;
 
   return (
     <div className="metrics-dashboard">
@@ -180,6 +206,32 @@ export default function MetricsDashboard() {
                   type="monotone"
                   dataKey="Queue Depth"
                   stroke="#ff9e4a"
+                  strokeWidth={2}
+                  dot={false}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div className="chart-container">
+            <h3>WebSocket Subscribers ({currentSubscribers} live)</h3>
+            <ResponsiveContainer width="100%" height={300}>
+              <LineChart data={chartData}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#3a3a3a" />
+                <XAxis dataKey="time" stroke="#a0a0a0" />
+                <YAxis stroke="#a0a0a0" allowDecimals={false} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: '#242424',
+                    border: '1px solid #3a3a3a',
+                    borderRadius: '4px',
+                  }}
+                />
+                <Legend />
+                <Line
+                  type="stepAfter"
+                  dataKey="WebSocket Subscribers"
+                  stroke="#c084fc"
                   strokeWidth={2}
                   dot={false}
                 />

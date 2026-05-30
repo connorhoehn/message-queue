@@ -152,6 +152,7 @@ export class WebSocketService {
       // Update subscription count
       const totalSubs = Array.from(this.subscriptions.values()).reduce((sum, subs) => sum + subs.length, 0);
       metricsCollector.setWsSubscriptionsActive(totalSubs);
+      metricsCollector.setWsSubscribersForQueue(queueName, this.subscriptions.get(queueName)!.length);
 
       this.sendToClient(ws, {
         type: 'subscribed',
@@ -199,6 +200,7 @@ export class WebSocketService {
     // Update subscription count
     const totalSubs = Array.from(this.subscriptions.values()).reduce((sum, subs) => sum + subs.length, 0);
     metricsCollector.setWsSubscriptionsActive(totalSubs);
+    metricsCollector.setWsSubscribersForQueue(queueName, this.subscriptions.get(queueName)?.length ?? 0);
 
     this.sendToClient(ws, {
       type: 'unsubscribed',
@@ -280,6 +282,7 @@ export class WebSocketService {
       // Update subscription count
       const totalSubs = Array.from(this.subscriptions.values()).reduce((sum, subs) => sum + subs.length, 0);
       metricsCollector.setWsSubscriptionsActive(totalSubs);
+      metricsCollector.setWsSubscribersForQueue(queueName, this.subscriptions.get(queueName)?.length ?? 0);
     } else {
       logger.info({ clientId }, 'Client disconnected (no subscription)');
     }
