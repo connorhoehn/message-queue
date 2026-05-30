@@ -1,4 +1,11 @@
-// Unit tests for AuditLog service
+// Unit tests for AuditLog service.
+//
+// AuditLog moved to an async store-backed API in commit adcad98
+// (`feat(audit): P5.4 — durable audit log + first real producer`):
+// `log()` stays sync (fire-and-forget on the microtask queue), but
+// `getEntries`, `getCount`, and `clear` return Promises. Tests await
+// those + call `flush()` after a `log()` to observe the persisted
+// entry deterministically.
 
 import { AuditLog } from '../AuditLog.js';
 
@@ -9,11 +16,11 @@ describe('AuditLog', () => {
     auditLog = new AuditLog();
   });
 
-  afterEach(() => {
-    auditLog.clear();
+  afterEach(async () => {
+    await auditLog.clear();
   });
 
-  it('should log entries with timestamps', () => {
+  it('should log entries with timestamps', async () => {
     const beforeTimestamp = new Date().toISOString();
 
     auditLog.log({
@@ -22,8 +29,9 @@ describe('AuditLog', () => {
       target_resource: 'test-queue',
     });
 
+    await auditLog.flush();
     const afterTimestamp = new Date().toISOString();
-    const entries = auditLog.getEntries();
+    const entries = await auditLog.getEntries();
 
     expect(entries).toHaveLength(1);
     expect(entries[0].client_id).toBe('client-1');
@@ -34,7 +42,7 @@ describe('AuditLog', () => {
     expect(entries[0].timestamp <= afterTimestamp).toBe(true);
   });
 
-  it('should enforce maxEntries limit and rotate oldest entries', () => {
+  it('should enforce maxEntries limit and rotate oldest entries', async () => {
     const smallLog = new AuditLog({ maxEntries: 5 });
 
     // Add 7 entries
@@ -46,8 +54,10 @@ describe('AuditLog', () => {
       });
     }
 
+    await smallLog.flush();
+
     // Should only keep the last 5 entries
-    const entries = smallLog.getEntries(10);
+    const entries = await smallLog.getEntries(10);
     expect(entries).toHaveLength(5);
 
     // Should have entries 3-7 (oldest 1-2 dropped)
@@ -58,7 +68,7 @@ describe('AuditLog', () => {
     expect(entries[4].client_id).toBe('client-3');
   });
 
-  it('should respect limit parameter in getEntries', () => {
+  it('should respect limit parameter in getEntries', async () => {
     // Add 10 entries
     for (let i = 1; i <= 10; i++) {
       auditLog.log({
@@ -68,7 +78,8 @@ describe('AuditLog', () => {
       });
     }
 
-    const entries = auditLog.getEntries(3);
+    await auditLog.flush();
+    const entries = await auditLog.getEntries(3);
     expect(entries).toHaveLength(3);
 
     // Should return 3 most recent entries in reverse chronological order
@@ -77,7 +88,7 @@ describe('AuditLog', () => {
     expect(entries[2].client_id).toBe('client-8');
   });
 
-  it('should respect offset parameter in getEntries for pagination', () => {
+  it('should respect offset parameter in getEntries for pagination', async () => {
     // Add 10 entries
     for (let i = 1; i <= 10; i++) {
       auditLog.log({
@@ -87,8 +98,10 @@ describe('AuditLog', () => {
       });
     }
 
+    await auditLog.flush();
+
     // Skip the 3 most recent, get next 3
-    const entries = auditLog.getEntries(3, 3);
+    const entries = await auditLog.getEntries(3, 3);
     expect(entries).toHaveLength(3);
 
     // Should return entries 7, 6, 5 (skipping 10, 9, 8)
@@ -97,37 +110,41 @@ describe('AuditLog', () => {
     expect(entries[2].client_id).toBe('client-5');
   });
 
-  it('should handle offset beyond available entries', () => {
+  it('should handle offset beyond available entries', async () => {
     auditLog.log({
       client_id: 'client-1',
       operation: 'TEST_OP',
       target_resource: 'resource-1',
     });
 
+    await auditLog.flush();
+
     // Offset of 10 when only 1 entry exists
-    const entries = auditLog.getEntries(10, 10);
+    const entries = await auditLog.getEntries(10, 10);
     expect(entries).toHaveLength(0);
   });
 
-  it('should return correct count via getCount', () => {
-    expect(auditLog.getCount()).toBe(0);
+  it('should return correct count via getCount', async () => {
+    expect(await auditLog.getCount()).toBe(0);
 
     auditLog.log({
       client_id: 'client-1',
       operation: 'TEST_OP',
       target_resource: 'resource-1',
     });
-    expect(auditLog.getCount()).toBe(1);
+    await auditLog.flush();
+    expect(await auditLog.getCount()).toBe(1);
 
     auditLog.log({
       client_id: 'client-2',
       operation: 'TEST_OP',
       target_resource: 'resource-2',
     });
-    expect(auditLog.getCount()).toBe(2);
+    await auditLog.flush();
+    expect(await auditLog.getCount()).toBe(2);
   });
 
-  it('should clear all entries via clear', () => {
+  it('should clear all entries via clear', async () => {
     // Add entries
     for (let i = 1; i <= 5; i++) {
       auditLog.log({
@@ -137,15 +154,16 @@ describe('AuditLog', () => {
       });
     }
 
-    expect(auditLog.getCount()).toBe(5);
+    await auditLog.flush();
+    expect(await auditLog.getCount()).toBe(5);
 
-    auditLog.clear();
+    await auditLog.clear();
 
-    expect(auditLog.getCount()).toBe(0);
-    expect(auditLog.getEntries()).toHaveLength(0);
+    expect(await auditLog.getCount()).toBe(0);
+    expect(await auditLog.getEntries()).toHaveLength(0);
   });
 
-  it('should store old_value and new_value when provided', () => {
+  it('should store old_value and new_value when provided', async () => {
     auditLog.log({
       client_id: 'client-1',
       operation: 'UPDATE_QUEUE',
@@ -154,12 +172,13 @@ describe('AuditLog', () => {
       new_value: { visibility_timeout: 60 },
     });
 
-    const entries = auditLog.getEntries();
+    await auditLog.flush();
+    const entries = await auditLog.getEntries();
     expect(entries[0].old_value).toEqual({ visibility_timeout: 30 });
     expect(entries[0].new_value).toEqual({ visibility_timeout: 60 });
   });
 
-  it('should return entries in reverse chronological order (most recent first)', () => {
+  it('should return entries in reverse chronological order (most recent first)', async () => {
     // Add entries with artificial delay to ensure timestamp ordering
     for (let i = 1; i <= 5; i++) {
       auditLog.log({
@@ -169,7 +188,8 @@ describe('AuditLog', () => {
       });
     }
 
-    const entries = auditLog.getEntries();
+    await auditLog.flush();
+    const entries = await auditLog.getEntries();
 
     // Most recent (5) should be first
     expect(entries[0].client_id).toBe('client-5');
