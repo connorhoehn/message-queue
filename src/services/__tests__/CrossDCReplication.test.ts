@@ -137,6 +137,94 @@ describe('pairKey', () => {
   });
 });
 
+describe('parseReplicationPairs — boot-time validation branches', () => {
+  // Boot-time config path (REPLICATION_PAIRS env → loadConfig() → server bootstrap).
+  // A parse throw here prevents the replication-routes wiring from constructing,
+  // so the validation branches must fail loudly, not silently coerce. These 8
+  // cases exercise branches not covered by the existing parse suite above.
+
+  const baseEntry = {
+    source_cluster_id: 'a',
+    target_cluster_id: 'b',
+    target_base_url: 'http://x',
+    queues: ['q'],
+  };
+
+  it('throws when source_cluster_id is the empty string', () => {
+    expect(() =>
+      parseReplicationPairs(
+        JSON.stringify([{ ...baseEntry, source_cluster_id: '' }]),
+      ),
+    ).toThrow(/source_cluster_id is required/);
+  });
+
+  it('throws when target_cluster_id is missing', () => {
+    const { target_cluster_id: _omit, ...rest } = baseEntry;
+    expect(() => parseReplicationPairs(JSON.stringify([rest]))).toThrow(
+      /target_cluster_id is required/,
+    );
+  });
+
+  it('throws when target_base_url is the empty string', () => {
+    expect(() =>
+      parseReplicationPairs(
+        JSON.stringify([{ ...baseEntry, target_base_url: '' }]),
+      ),
+    ).toThrow(/target_base_url is required/);
+  });
+
+  it('throws when queues is a string instead of an array', () => {
+    expect(() =>
+      parseReplicationPairs(
+        JSON.stringify([{ ...baseEntry, queues: 'q' }]),
+      ),
+    ).toThrow(/queues must be a non-empty array of strings/);
+  });
+
+  it('throws when queues contains an empty-string entry', () => {
+    expect(() =>
+      parseReplicationPairs(
+        JSON.stringify([{ ...baseEntry, queues: [''] }]),
+      ),
+    ).toThrow(/queues must be a non-empty array of strings/);
+  });
+
+  it('silently drops a string-typed policy (only object policies are accepted)', () => {
+    // Pinned contract: strings are coerced to undefined, not surfaced as a
+    // typed policy. A future refactor that starts honoring string policies
+    // (e.g. `policy: "async"`) would break this test and force a
+    // documentation update.
+    const out = parseReplicationPairs(
+      JSON.stringify([{ ...baseEntry, policy: 'async' }]),
+    );
+    expect(out).toHaveLength(1);
+    expect(out[0].policy).toBeUndefined();
+  });
+
+  it('treats policy=null the same as policy=undefined (drops to undefined)', () => {
+    const out = parseReplicationPairs(
+      JSON.stringify([{ ...baseEntry, policy: null }]),
+    );
+    expect(out).toHaveLength(1);
+    expect(out[0].policy).toBeUndefined();
+  });
+
+  it('silently drops a non-string auth_token (only strings are accepted)', () => {
+    // Pinned contract: numbers/null/etc. are coerced to undefined. Catches
+    // a future regression that starts forwarding a typo'd numeric token to
+    // the apply transport.
+    const outNum = parseReplicationPairs(
+      JSON.stringify([{ ...baseEntry, auth_token: 42 }]),
+    );
+    expect(outNum[0].auth_token).toBeUndefined();
+
+    const outNull = parseReplicationPairs(
+      JSON.stringify([{ ...baseEntry, auth_token: null }]),
+    );
+    expect(outNull[0].auth_token).toBeUndefined();
+  });
+});
+
 describe('CrossDCReplicationService lifecycle', () => {
   const basePair = {
     source_cluster_id: 'us-east-1',
