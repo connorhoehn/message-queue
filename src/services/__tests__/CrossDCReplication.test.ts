@@ -129,6 +129,146 @@ describe('parseReplicationPairs', () => {
     expect(out[0].policy?.name).toBe('async');
     expect(out[0].auth_token).toBe('shh');
   });
+
+  // hub#1122 — branch coverage for boot-time config validation.
+  // Each case here exercises a branch that the broader-scope tests
+  // above don't reach. Phrased as "an operator's JSON typo of shape X
+  // fails loud with message Y" so the failure modes stay grep-able.
+  describe('boot-time validation branch coverage (hub#1122)', () => {
+    it('rejects a null array entry', () => {
+      expect(() => parseReplicationPairs(JSON.stringify([null]))).toThrow(
+        /REPLICATION_PAIRS\[0\] must be an object/,
+      );
+    });
+
+    it('rejects a non-object array entry (string / number)', () => {
+      expect(() => parseReplicationPairs(JSON.stringify(['oops']))).toThrow(
+        /REPLICATION_PAIRS\[0\] must be an object/,
+      );
+      expect(() => parseReplicationPairs(JSON.stringify([42]))).toThrow(
+        /REPLICATION_PAIRS\[0\] must be an object/,
+      );
+    });
+
+    it('rejects a missing source_cluster_id', () => {
+      expect(() =>
+        parseReplicationPairs(
+          JSON.stringify([
+            {
+              target_cluster_id: 'b',
+              target_base_url: 'http://x',
+              queues: ['q'],
+            },
+          ]),
+        ),
+      ).toThrow(/source_cluster_id is required/);
+    });
+
+    it('rejects an empty-string source_cluster_id', () => {
+      expect(() =>
+        parseReplicationPairs(
+          JSON.stringify([
+            {
+              source_cluster_id: '',
+              target_cluster_id: 'b',
+              target_base_url: 'http://x',
+              queues: ['q'],
+            },
+          ]),
+        ),
+      ).toThrow(/source_cluster_id is required/);
+    });
+
+    it('rejects a missing target_cluster_id', () => {
+      expect(() =>
+        parseReplicationPairs(
+          JSON.stringify([
+            {
+              source_cluster_id: 'a',
+              target_base_url: 'http://x',
+              queues: ['q'],
+            },
+          ]),
+        ),
+      ).toThrow(/target_cluster_id is required/);
+    });
+
+    it('rejects queues that is not an array (e.g. a string)', () => {
+      expect(() =>
+        parseReplicationPairs(
+          JSON.stringify([
+            {
+              source_cluster_id: 'a',
+              target_cluster_id: 'b',
+              target_base_url: 'http://x',
+              queues: 'orders',
+            },
+          ]),
+        ),
+      ).toThrow(/queues must be a non-empty array of strings/);
+    });
+
+    it('rejects queues containing an empty string', () => {
+      expect(() =>
+        parseReplicationPairs(
+          JSON.stringify([
+            {
+              source_cluster_id: 'a',
+              target_cluster_id: 'b',
+              target_base_url: 'http://x',
+              queues: ['ok', ''],
+            },
+          ]),
+        ),
+      ).toThrow(/queues must be a non-empty array of strings/);
+    });
+
+    it('treats null policy as undefined (no throw, policy dropped)', () => {
+      const out = parseReplicationPairs(
+        JSON.stringify([
+          {
+            source_cluster_id: 'a',
+            target_cluster_id: 'b',
+            target_base_url: 'http://x',
+            queues: ['q'],
+            policy: null,
+          },
+        ]),
+      );
+      expect(out).toHaveLength(1);
+      expect(out[0].policy).toBeUndefined();
+    });
+
+    it('treats non-object policy as undefined (silently dropped)', () => {
+      const out = parseReplicationPairs(
+        JSON.stringify([
+          {
+            source_cluster_id: 'a',
+            target_cluster_id: 'b',
+            target_base_url: 'http://x',
+            queues: ['q'],
+            policy: 'async',
+          },
+        ]),
+      );
+      expect(out[0].policy).toBeUndefined();
+    });
+
+    it('drops a non-string auth_token silently', () => {
+      const out = parseReplicationPairs(
+        JSON.stringify([
+          {
+            source_cluster_id: 'a',
+            target_cluster_id: 'b',
+            target_base_url: 'http://x',
+            queues: ['q'],
+            auth_token: 12345,
+          },
+        ]),
+      );
+      expect(out[0].auth_token).toBeUndefined();
+    });
+  });
 });
 
 describe('pairKey', () => {
