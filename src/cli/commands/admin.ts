@@ -27,10 +27,16 @@ interface QueueRow {
   oldestAgeSec: number;
 }
 
-function parseCounter(metricsText: string, name: string, labels?: Record<string, string>): number {
+export function parseCounter(
+  metricsText: string,
+  name: string,
+  labels?: Record<string, string>,
+): number {
   const lines = metricsText.split('\n');
   for (const line of lines) {
     if (line.startsWith('#') || !line.startsWith(name)) continue;
+    const after = line.charAt(name.length);
+    if (after !== '' && after !== ' ' && after !== '\t' && after !== '{') continue;
     if (labels) {
       const matches = Object.entries(labels).every(([k, v]) => line.includes(`${k}="${v}"`));
       if (!matches) continue;
