@@ -85,11 +85,12 @@ Gaps (the road to durable-backbone status):
   scoped.
 - ⚠ No WAL persistence — messages live in memory + DDB-backed stores when
   configured (`storage_*` env). Phase 3.
-- ⚠ Cross-DC replication exists as a service primitive
-  (`src/services/CrossDCReplication.ts`) with its own test suite, but the
-  HTTP wire-up for cluster-mode triggering was retired alongside the Raft
-  removal. A standalone replication harness or operator-driven trigger
-  remains a Phase 3 item.
+- ⚠ Cross-DC replication: `src/services/CrossDCReplication.ts` was
+  deleted in commit `10a465e` ("refactor: bump DC v0.34, EC v0.3.37;
+  delete CrossDCReplication + ClusterManager archaeology") as part of
+  the v0.2.0 cleanup. Re-introduction on top of distributed-core's
+  `CrossDCReplicator` primitive is tracked as hub task #1011 (P2,
+  currently blocked — blocker #29 — pending operator scope review).
 
 ## Phases
 
@@ -173,9 +174,13 @@ message-queue with the platform's self-hosted-primitives trajectory
 - [ ] Smoke test the `Ddb*Store` suite against a local
   `managed-nosql-store` container (Sprint 4, ~1 day).
 - [~] Cross-DC replication via distributed-core's `CrossDCReplicator`.
-  Library primitive lives in `src/services/CrossDCReplication.ts`
-  with passing integration tests. Design proposal **selected
-  2026-05-19 (option C — hybrid config + HTTP control):**
+  Service wrapper `src/services/CrossDCReplication.ts` was deleted in
+  commit `10a465e` (v0.2.0 cleanup); re-introduction tracked as hub
+  task #1011 (currently blocked, blocker #29 — operator scope review
+  pending because re-introducing the wrapper conflicts with the
+  current "decomposition & isolation only" focus directive). Design
+  proposal **selected 2026-05-19 (option C — hybrid config + HTTP
+  control):**
   - Deployment-time: `REPLICATION_PAIRS` JSON env var holds an array
     of `{source_cluster_id, target_cluster_id, target_base_url,
     queues, policy, auth_token?}`. Parsed in `src/config.ts`.
@@ -190,9 +195,12 @@ message-queue with the platform's self-hosted-primitives trajectory
     last_mutation_at, stats}` per pair).
   - Auth: `authManager.requireAdminPermission()`.
   - Audit: start/stop emit AuditLog entries (P5.4 producer pattern).
-  - No upstream `CrossDCReplication.ts` changes — already exposes
-    `initialize / startReplication / stopReplication /
-    getReplicationStatus / getReplicationLag`.
+  - No upstream `CrossDCReplication.ts` changes — the design assumed a
+    wrapper exposing `initialize / startReplication / stopReplication /
+    getReplicationStatus / getReplicationLag`. That file no longer
+    exists (deleted in `10a465e`); when hub#1011 unblocks, the wrapper
+    will be rebuilt from scratch on top of distributed-core's
+    `CrossDCReplicator` primitive (lives in DC's antientropy module).
   - Implementation deferred to Sprint 5 (this is design-only as of
     2026-05-19); test plan covers config-validation, start/stop
     lifecycle, 400 on unknown pair, 409 on double-start, status
