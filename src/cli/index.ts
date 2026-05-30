@@ -8,6 +8,7 @@ import { consumerGroupsCommand } from './commands/consumer-groups.js';
 import { dlqCommand } from './commands/dlq.js';
 import { adminCommand } from './commands/admin.js';
 import { quotasCommand } from './commands/quotas.js';
+import { replicationCommand } from './commands/replication.js';
 
 const program = new Command();
 
@@ -22,5 +23,6 @@ program.addCommand(consumerGroupsCommand);
 program.addCommand(dlqCommand);
 program.addCommand(adminCommand);
 program.addCommand(quotasCommand);
+program.addCommand(replicationCommand);
 
 program.parse();
