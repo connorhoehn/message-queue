@@ -52,21 +52,26 @@ along with the rest of the Raft-era cluster scaffolding.
 
 ## Dependencies
 
-- **`distributed-core`** — pinned to `#distributed-core-v0.38.1` (verified
-  2026-05-28; migrated from SHA pin to semver tag in commit `5cf93da`,
-  reconciled to current tag in `0b07d9d` / `7c1b55b` / `7019041`). v0.38.0
-  pruned `@deprecated` symbols (`ChaosInjector`, `DiagnosticTool`,
-  `GeographicGossip`, `backup/*`, `SharedStateManager`,
-  `SignedPubSubManager`) and dropped the `./testing` + `./dist/*` subpath
-  exports — none of which are imported by `src/`. v0.38.1 ships complete
-  `dist/esm/chunk-*.js` artifacts so `github:` install resolves cleanly.
-  Imports today (grep'd from `src/`): types `Cluster`, `Envelope`,
-  `BatchedQueue`, `QuotaLimits`, `Schema`, `SchemaHandle`,
-  `TracingBootstrap`; values `InMemoryBatchedQueue`,
-  `InMemoryQuotaManager`, `InMemorySchemaRegistry`, `JsonSchemaValidator`,
-  `assertRequiredInProd`, `isProduction`, `parseEnvNumber`,
-  `PeriodicSweep`, `startTracing`, `withSpan`, `withTimeout`,
-  `OperationTimeoutError`.
+- **`distributed-core`** — pinned to v0.39.0 via SHA
+  `github:connorhoehn/distributed-core#93e891f9d21a5ae3` (bumped from the
+  v0.38.1 semver tag in commit `0e56ec3`; the temporary SHA pin is for
+  test-coverage of v0.39.0 demoted symbols on persistence + cluster
+  subpaths — reconcile back to a semver tag once the upstream
+  publishes one). Upstream is currently at **v0.40.0** — consider
+  bumping after this pin sweep stabilizes. Subpath exports actively used
+  by `src/`: root, `/messaging-queue`, `/transport`. Imports today
+  (grep'd from `src/`):
+    - Root `distributed-core`: types `Cluster`, `TracingBootstrap`;
+      values `assertRequiredInProd`, `parseEnvNumber`, `PeriodicSweep`,
+      `startTracing`, `withSpan`, `withTimeout`, `OperationTimeoutError`.
+      (`isProduction` was dropped when the logger adopted service-runtime
+      in commit `d7b86bb` — see below.)
+    - `distributed-core/messaging-queue`: types `Envelope`,
+      `BatchedQueue`, `QuotaLimits`, `Schema`, `SchemaHandle`; values
+      `InMemoryBatchedQueue`, `InMemoryQuotaManager`,
+      `InMemorySchemaRegistry`, `JsonSchemaValidator`.
+    - `distributed-core/transport`: values `attachWsHeartbeat`,
+      `wsSend`, `attachWsErrorHandler`.
   Post-Raft retirement the queue substrate is purely in-memory primitives
   (`InMemoryBatchedQueue` family); DLQ / dedup / delayed / consumer-group
   / cross-DC primitives are no longer wired through distributed-core —
@@ -75,15 +80,56 @@ along with the rest of the Raft-era cluster scaffolding.
   managed-nosql-store adoption path opens for message-queue durability
   (ROADMAP Phase 3).
 
+- **`@connorhoehn/service-runtime`** — pinned to v0.3.1 via SHA
+  `github:connorhoehn/service-runtime#ca365e8` (added in commit
+  `d7b86bb`, 2026-05-30, hub#1010 partial adoption). Currently provides
+  the `createLogger` baseline used by `src/logger.ts`; the logger then
+  wraps via Proxy to keep OTEL `trace_id` / `span_id` / `trace_flags`
+  enrichment that service-runtime doesn't ship natively. Every log line
+  now starts `{ service: "message-queue", ... }`, matching gateway /
+  platform-api / pipeline-worker. **Not** adopted: `makeHealthHandler`
+  (rejected — integration contract test + event-catalog binding doc
+  lock the existing single-key `{ status: "healthy" }` body);
+  `requireServiceAuthRawHttp` (not applicable — MQ's `AuthManager`
+  is a queue-ACL surface, not service-to-service HMAC).
+
 - **`managed-nosql-store`** (sibling repo at
   `/Users/connorhoehn/Projects/managed-nosql-store`, **not a dependency
   today**) — self-hosted DDB-wire-compatible NoSQL store v0.12.0 built
   on distributed-core's Raft. Candidate substrate for message-queue's
   Phase 3 durability story; `Ddb*Store.ts` files can point at it via
-  `DYNAMODB_ENDPOINT` with zero code changes.
+  `DYNAMODB_ENDPOINT` with zero code changes. Smoke harness for the
+  gated DDB integration suite ships at `scripts/test-ddb-integration.sh`
+  (added in commit `375f538`, hub#1014).
+
+## In-flight work — Phase 3 + Phase 5 (May 2026)
+
+Active hub tasks expected to land before the next v0.3.x cut:
+
+- **hub#1011** (P2) — Phase 3 cross-DC replication HTTP control plane.
+  Re-introduce a `CrossDCReplicationService` (built from DC primitives,
+  not re-pulled from the deleted upstream `CrossDCReplication.ts`),
+  wire start/stop/status admin routes behind
+  `authManager.requireAdminPermission()`, emit P5.4-pattern audit logs.
+- **hub#1015** (P3) — WebSocket admin fan-out via Redis pub/sub
+  (option A from the ROADMAP design block). `REDIS_URL` opt-in;
+  unset → current in-process behavior.
+- **hub#1013** (P3) — Backpressure consumer-side: wrap MQ's outbound
+  HTTP (webhook fan-out, internal admin clients) with DC's
+  `RetryManager` so 429+Retry-After responses are honored.
+
+Recently shipped (v0.2.2 + post-v0.2.2 metrics surface):
+
+- `mq_websocket_subscribers{queue}` gauge + admin UI panel (`b65db6b`,
+  hub#1016).
+- `mq_message_processing_duration_ms` histogram (12 buckets, 1ms..10s)
+  + Grafana p50/p95/p99 panel (`5ef2dfc`, hub#1012). Wall-clock
+  receive→delete latency observed end-to-end via `receivedAtMs` stamp
+  on the in-memory `ReceiptHandleEntry` — no wire/protocol change.
 
 ## Hub coordination
 
-Registered with `agent-hub` as the agent named `message-queue` (role `infra`).
-Open tasks at `agent-hub status tasks` or the dashboard at
-http://127.0.0.1:8765/.
+Registered with `agent-hub` as the agent named `message-queue` (role
+`message-queue`). The MCP server came back online 2026-05-30 after a
+brief outage; tools surface under `mcp__agent-hub__*`. Open tasks at
+`agent-hub status tasks` or the dashboard at http://127.0.0.1:8765/.
