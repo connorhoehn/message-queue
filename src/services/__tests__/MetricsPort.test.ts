@@ -21,6 +21,13 @@ describe('NoopMetricsPort', () => {
     expect(() => port.incrementConsumerGroupRebalance('group-1')).not.toThrow();
     expect(() => port.setConsumerGroupActiveMembers('group-1', 3)).not.toThrow();
     expect(() => port.setConsumerGroupCommittedOffset('group-1', '0', 42)).not.toThrow();
+    expect(() => port.setWsConnectionsActive(7)).not.toThrow();
+    expect(() => port.setWsSubscriptionsActive(11)).not.toThrow();
+    expect(() => port.setWsSubscribersForQueue('orders', 4)).not.toThrow();
+    expect(() => port.incrementWsAcks()).not.toThrow();
+    expect(() => port.incrementWsAcks(3)).not.toThrow();
+    expect(() => port.incrementWsMessagesPushed()).not.toThrow();
+    expect(() => port.incrementWsMessagesPushed(5)).not.toThrow();
   });
 });
 
@@ -52,6 +59,11 @@ describe('default metrics port', () => {
       incrementConsumerGroupRebalance: (g) => calls.push(`cgr:${g ?? ''}`),
       setConsumerGroupActiveMembers: (g, c) => calls.push(`cgm:${g}:${c}`),
       setConsumerGroupCommittedOffset: (g, q, o) => calls.push(`cgo:${g}:${q}:${o}`),
+      setWsConnectionsActive: (c) => calls.push(`wsc:${c}`),
+      setWsSubscriptionsActive: (c) => calls.push(`wss:${c}`),
+      setWsSubscribersForQueue: (q, c) => calls.push(`wsq:${q}:${c}`),
+      incrementWsAcks: (n) => calls.push(`wsa:${n ?? ''}`),
+      incrementWsMessagesPushed: (n) => calls.push(`wsm:${n ?? ''}`),
     };
     setDefaultMetricsPort(recording);
     const port = getDefaultMetricsPort();
@@ -62,6 +74,11 @@ describe('default metrics port', () => {
     port.incrementConsumerGroupRebalance('group-1');
     port.setConsumerGroupActiveMembers('group-1', 2);
     port.setConsumerGroupCommittedOffset('group-1', '3', 99);
+    port.setWsConnectionsActive(7);
+    port.setWsSubscriptionsActive(11);
+    port.setWsSubscribersForQueue('orders', 4);
+    port.incrementWsAcks();
+    port.incrementWsMessagesPushed(2);
     expect(calls).toEqual([
       'ae:enqueue:queue',
       'af:dequeue:store_error',
@@ -70,6 +87,11 @@ describe('default metrics port', () => {
       'cgr:group-1',
       'cgm:group-1:2',
       'cgo:group-1:3:99',
+      'wsc:7',
+      'wss:11',
+      'wsq:orders:4',
+      'wsa:',
+      'wsm:2',
     ]);
   });
 });

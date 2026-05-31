@@ -26,6 +26,16 @@ export interface MetricsPort {
   setConsumerGroupActiveMembers(group: string, count: number): void;
   /** Set current committed offset for a (group, queue) pair (gauge). */
   setConsumerGroupCommittedOffset(group: string, queue: string, offset: number): void;
+  /** Set live count of open admin WebSocket connections (gauge). */
+  setWsConnectionsActive(count: number): void;
+  /** Set total live count of queue subscriptions across all clients (gauge). */
+  setWsSubscriptionsActive(count: number): void;
+  /** Set live subscriber count for one queue (gauge keyed by queue name). */
+  setWsSubscribersForQueue(queue: string, count: number): void;
+  /** Bump count of acknowledged WS pushes. */
+  incrementWsAcks(count?: number): void;
+  /** Bump count of WS pushes delivered to subscribers. */
+  incrementWsMessagesPushed(count?: number): void;
 }
 
 /**
@@ -42,6 +52,11 @@ export class NoopMetricsPort implements MetricsPort {
   incrementConsumerGroupRebalance(): void {}
   setConsumerGroupActiveMembers(): void {}
   setConsumerGroupCommittedOffset(): void {}
+  setWsConnectionsActive(): void {}
+  setWsSubscriptionsActive(): void {}
+  setWsSubscribersForQueue(): void {}
+  incrementWsAcks(): void {}
+  incrementWsMessagesPushed(): void {}
 }
 
 let defaultPort: MetricsPort = new NoopMetricsPort();

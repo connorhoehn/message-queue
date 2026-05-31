@@ -6,7 +6,7 @@ import { v4 as uuidv4 } from 'uuid';
 import logger from '../logger.js';
 import type { QueueService } from './QueueService.js';
 import type { Message } from '../types/index.js';
-import { metricsCollector } from '../api/metrics.js';
+import { type MetricsPort, getDefaultMetricsPort } from './MetricsPort.js';
 import {
   attachWsHeartbeat,
   wsSend,
@@ -35,6 +35,14 @@ export interface WebSocketServiceOptions {
    * behavior).
    */
   fanout?: RedisFanoutAdapter | null;
+  /**
+   * Metrics sink for connection / subscription / ack / push counters.
+   * When omitted, resolves lazily to whatever `setDefaultMetricsPort`
+   * has been wired with at the application boundary (see
+   * `src/services/MetricsPort.ts`). Tests can pass a fake to assert
+   * on the bump without mutating the shared singleton.
+   */
+  metrics?: MetricsPort;
 }
 
 export class WebSocketService {
@@ -51,10 +59,12 @@ export class WebSocketService {
   // QueueInstance waitEmitter to forward local 'message-available'
   // events out through Redis to peer pods).
   private fanoutPublishers: Map<string, () => void> = new Map();
+  private readonly explicitMetrics?: MetricsPort;
 
   constructor(server: Server, queueService: QueueService, options: WebSocketServiceOptions = {}) {
     this.queueService = queueService;
     this.fanout = options.fanout ?? null;
+    this.explicitMetrics = options.metrics;
     this.wss = new WebSocketServer({
       server,
       path: '/ws'
@@ -67,12 +77,20 @@ export class WebSocketService {
     logger.info({ fanout: this.fanout ? 'redis' : 'in-process' }, 'WebSocket server initialized');
   }
 
+  // Lazy resolution mirrors AuditLog / ConsumerGroupManager — lets
+  // server/index.ts wire setDefaultMetricsPort after this module is
+  // imported, without forcing every construction site to pass a port
+  // explicitly.
+  private get metrics(): MetricsPort {
+    return this.explicitMetrics ?? getDefaultMetricsPort();
+  }
+
   private handleConnection(ws: WebSocket, req: any) {
     const clientId = uuidv4();
     logger.info({ clientId, url: req.url }, 'WebSocket client connected');
 
     // Update connection count
-    metricsCollector.setWsConnectionsActive(this.wss.clients.size);
+    this.metrics.setWsConnectionsActive(this.wss.clients.size);
 
     // Server-side heartbeat: ping every 30 s to prevent load-balancer / NAT
     // timeout on idle connections. Zombie detection: terminates the socket if
@@ -197,8 +215,8 @@ export class WebSocketService {
 
       // Update subscription count
       const totalSubs = Array.from(this.subscriptions.values()).reduce((sum, subs) => sum + subs.length, 0);
-      metricsCollector.setWsSubscriptionsActive(totalSubs);
-      metricsCollector.setWsSubscribersForQueue(queueName, this.subscriptions.get(queueName)!.length);
+      this.metrics.setWsSubscriptionsActive(totalSubs);
+      this.metrics.setWsSubscribersForQueue(queueName, this.subscriptions.get(queueName)!.length);
 
       this.sendToClient(ws, {
         type: 'subscribed',
@@ -246,8 +264,8 @@ export class WebSocketService {
 
     // Update subscription count
     const totalSubs = Array.from(this.subscriptions.values()).reduce((sum, subs) => sum + subs.length, 0);
-    metricsCollector.setWsSubscriptionsActive(totalSubs);
-    metricsCollector.setWsSubscribersForQueue(queueName, this.subscriptions.get(queueName)?.length ?? 0);
+    this.metrics.setWsSubscriptionsActive(totalSubs);
+    this.metrics.setWsSubscribersForQueue(queueName, this.subscriptions.get(queueName)?.length ?? 0);
 
     this.sendToClient(ws, {
       type: 'unsubscribed',
@@ -281,7 +299,7 @@ export class WebSocketService {
       })
       .then(() => {
         logger.info({ clientId, queueName: subscription.queueName, messageId }, 'Message acknowledged and deleted');
-        metricsCollector.incrementWsAcks();
+        this.metrics.incrementWsAcks();
         this.sendToClient(ws, {
           type: 'ack-confirmed',
           messageId,
@@ -329,14 +347,14 @@ export class WebSocketService {
 
       // Update subscription count
       const totalSubs = Array.from(this.subscriptions.values()).reduce((sum, subs) => sum + subs.length, 0);
-      metricsCollector.setWsSubscriptionsActive(totalSubs);
-      metricsCollector.setWsSubscribersForQueue(queueName, this.subscriptions.get(queueName)?.length ?? 0);
+      this.metrics.setWsSubscriptionsActive(totalSubs);
+      this.metrics.setWsSubscribersForQueue(queueName, this.subscriptions.get(queueName)?.length ?? 0);
     } else {
       logger.info({ clientId }, 'Client disconnected (no subscription)');
     }
 
     // Update connection count
-    metricsCollector.setWsConnectionsActive(this.wss.clients.size);
+    this.metrics.setWsConnectionsActive(this.wss.clients.size);
   }
 
   private startQueuePoller(queueName: string, intervalMs = 1000) {
@@ -411,7 +429,7 @@ export class WebSocketService {
       timestamp: new Date().toISOString(),
     });
 
-    metricsCollector.incrementWsMessagesPushed();
+    this.metrics.incrementWsMessagesPushed();
 
     // Auto-delete if acknowledgment not enabled
     if (!acknowledgmentEnabled && message.receipt_handle) {
