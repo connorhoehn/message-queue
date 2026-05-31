@@ -1,6 +1,7 @@
 // WebhookManager — handles webhook subscriptions and delivery with retry
 
-import { PeriodicSweep } from 'distributed-core';
+import { PeriodicSweep, scheduleRetry } from 'distributed-core';
+import type { RetryOptions } from 'distributed-core';
 import { v4 as uuidv4 } from 'uuid';
 import logger from '../logger.js';
 import type {
@@ -20,9 +21,16 @@ export class WebhookManager {
   private subscriptions: Map<string, Map<string, WebhookSubscription>> = new Map(); // queueName -> webhookId -> subscription
   private retryQueue: WebhookDeliveryAttempt[] = [];
   private readonly retrySweep: PeriodicSweep;
-  private readonly maxRetries = 5;
-  private readonly initialBackoffMs = 1000;
-  private readonly maxBackoffMs = 60000;
+  // maxAttempts: 6 = initial delivery + 5 retries. The deferred-retry
+  // queue stores rows by failed-attempt-count and consults `scheduleRetry`
+  // to compute the next deadline + decide when to drop — sharing the
+  // ladder math with the rest of the platform (gateway, EC, platform-api).
+  private readonly retryOptions: RetryOptions = {
+    maxAttempts: 6,
+    initialDelayMs: 1000,
+    maxDelayMs: 60000,
+    multiplier: 2,
+  };
 
   constructor() {
     // Start retry processor
@@ -121,18 +129,29 @@ export class WebhookManager {
       const success = await this.deliverWebhook(subscription.url, payload);
 
       if (!success) {
-        // Queue for retry
-        this.retryQueue.push({
-          webhookId: subscription.id,
-          payload,
-          attemptCount: 1,
-          nextRetryMs: Date.now() + this.initialBackoffMs,
-        });
+        // Initial delivery (attempt #1) failed — defer next attempt via
+        // shared DC backoff ladder. `scheduleRetry` returns null only if
+        // `maxAttempts <= 1`, which we don't configure; the null guard
+        // keeps the path safe under future config changes.
+        const schedule = scheduleRetry(undefined, 1, this.retryOptions, Date.now());
+        if (schedule) {
+          this.retryQueue.push({
+            webhookId: subscription.id,
+            payload,
+            attemptCount: 1,
+            nextRetryMs: schedule.nextAttemptAt,
+          });
 
-        logger.warn(
-          { webhook_id: subscription.id, url: subscription.url, event },
-          'Webhook delivery failed, queued for retry'
-        );
+          logger.warn(
+            { webhook_id: subscription.id, url: subscription.url, event },
+            'Webhook delivery failed, queued for retry'
+          );
+        } else {
+          logger.error(
+            { webhook_id: subscription.id, url: subscription.url, event },
+            'Webhook delivery failed and retries are disabled — dropping'
+          );
+        }
       }
     }
   }
@@ -196,7 +215,13 @@ export class WebhookManager {
       const success = await this.deliverWebhook(subscription.url, attempt.payload);
 
       if (!success) {
-        if (attempt.attemptCount >= this.maxRetries) {
+        // attempt.attemptCount = failed attempts before this retry fired.
+        // The call we just made was the (attemptCount + 1)th overall —
+        // pass that to `scheduleRetry` which decides drop-vs-defer.
+        const nextAttemptNumber = attempt.attemptCount + 1;
+        const schedule = scheduleRetry(undefined, nextAttemptNumber, this.retryOptions, now);
+
+        if (schedule === null) {
           logger.error(
             {
               queueName,
@@ -208,27 +233,15 @@ export class WebhookManager {
             'Webhook delivery failed after max retries'
           );
         } else {
-          // Calculate exponential backoff.
-          //
-          // Note: NOT using DC v0.23 `retryWithBackoff` here. That primitive
-          // is a synchronous in-process `await` loop; this manager uses a
-          // deferred queue processed by a 5s interval scheduler so failed
-          // deliveries don't block the trigger path. Migrating would require
-          // redesigning the scheduler, which is out of scope.
-          const backoff = Math.min(
-            this.initialBackoffMs * Math.pow(2, attempt.attemptCount),
-            this.maxBackoffMs
-          );
-
           this.retryQueue.push({
             webhookId: attempt.webhookId,
             payload: attempt.payload,
-            attemptCount: attempt.attemptCount + 1,
-            nextRetryMs: now + backoff,
+            attemptCount: nextAttemptNumber,
+            nextRetryMs: schedule.nextAttemptAt,
           });
 
           logger.debug(
-            { webhook_id: attempt.webhookId, attempt: attempt.attemptCount + 1, backoff_ms: backoff },
+            { webhook_id: attempt.webhookId, attempt: nextAttemptNumber, backoff_ms: schedule.delayMs },
             'Webhook delivery retry scheduled'
           );
         }

@@ -33,6 +33,15 @@ describe('DelayedSweeper error handling', () => {
     const initialPromotedCount = metricsCollector.getMetrics().delayedMessagesPromoted;
     const initialErrorCount = metricsCollector.getMetrics().delayedSweeperErrors;
 
+    // Stop the background polling sweeper so it doesn't race our manual
+    // sweep() calls below. The internal interval is anchored to
+    // construction time, which makes the test order-sensitive under
+    // suite load — driving sweep() ourselves keeps it self-contained.
+    const sweeper = (queue as unknown as {
+      delayedSweeper: { stop: () => Promise<void>; sweep: () => Promise<unknown> };
+    }).delayedSweeper;
+    await sweeper.stop();
+
     // Send a delayed message
     await queue.sendMessage({
       queue_name: 'test-delayed-error',
@@ -54,8 +63,12 @@ describe('DelayedSweeper error handling', () => {
       return originalEnqueueBatch(envelopes);
     };
 
-    // Wait for first sweep attempt (should fail and re-queue)
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    // Wait for the delayed message to become due (delay_seconds=1) so
+    // `popDue` will return it on the next sweep.
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+
+    // Drive the first sweep — mock throws, envelope re-inserted.
+    await sweeper.sweep();
 
     // Error metric should have incremented
     expect(metricsCollector.getMetrics().delayedSweeperErrors).toBeGreaterThan(initialErrorCount);
@@ -63,8 +76,9 @@ describe('DelayedSweeper error handling', () => {
     // Message should still be in delayed queue (re-added after failure)
     expect(queue.getDelayedQueueDepth()).toBe(1);
 
-    // Wait for second sweep attempt (should succeed)
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    // Drive the second sweep — mock now passes through to the real
+    // enqueueBatch, so promotion succeeds.
+    await sweeper.sweep();
 
     // Promotion metric should have incremented
     expect(metricsCollector.getMetrics().delayedMessagesPromoted).toBeGreaterThan(
@@ -100,14 +114,21 @@ describe('DelayedSweeper error handling', () => {
   it('should increment promotion metric on successful delayed message promotion', async () => {
     const initialCount = metricsCollector.getMetrics().delayedMessagesPromoted;
 
+    // Stop the polling sweeper and drive sweep() manually (see retry
+    // test above for rationale).
+    const sweeper = (queue as unknown as {
+      delayedSweeper: { stop: () => Promise<void>; sweep: () => Promise<unknown> };
+    }).delayedSweeper;
+    await sweeper.stop();
+
     await queue.sendMessage({
       queue_name: 'test-delayed-error',
       message_body: 'test delayed',
       delay_seconds: 1,
     });
 
-    // Wait for promotion
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await new Promise((resolve) => setTimeout(resolve, 1100));
+    await sweeper.sweep();
 
     expect(metricsCollector.getMetrics().delayedMessagesPromoted).toBeGreaterThan(initialCount);
   });

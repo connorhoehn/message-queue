@@ -388,6 +388,39 @@ describe('WebhookManager', () => {
   });
 
   // -------------------------------------------------------------------------
+  // scheduleRetry integration (DC shared backoff ladder)
+  // -------------------------------------------------------------------------
+
+  describe('scheduleRetry integration', () => {
+    it('schedules a finite next-attempt deadline when within attempt budget', async () => {
+      // First failure -> scheduleRetry must return a non-null schedule
+      // (we configure maxAttempts=6 so the first 5 failures are within range).
+      mockFetch.mockResolvedValue(errResponse() as any);
+      manager.createWebhook('q1', 'http://example.com/wh', ['message_sent']);
+
+      await manager.triggerEvent('q1', 'message_sent', {});
+
+      // Finite return: the failed delivery was queued for retry.
+      expect(manager.getRetryQueueSize()).toBe(1);
+    });
+
+    it('drops the delivery after the 6th attempt fails — matches scheduleRetry null return', async () => {
+      mockFetch.mockResolvedValue(errResponse() as any);
+      manager.createWebhook('q1', 'http://example.com/wh', ['message_sent']);
+      await manager.triggerEvent('q1', 'message_sent', {});
+
+      // Advance well past the full backoff ladder (1s + 2s + 4s + 8s + 16s = 31s),
+      // plus the 5s sweep cadence to ensure every retry tick fires.
+      await jest.advanceTimersByTimeAsync(120_000);
+
+      // Null return on the 6th attempt drops the entry — retry queue empties
+      // and the manager makes the full 1 initial + 5 retry = 6 fetch calls.
+      expect(manager.getRetryQueueSize()).toBe(0);
+      expect(mockFetch.mock.calls.length).toBe(6);
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Timeout / AbortSignal handling
   // -------------------------------------------------------------------------
 

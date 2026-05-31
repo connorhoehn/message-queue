@@ -62,9 +62,10 @@ along with the rest of the Raft-era cluster scaffolding.
   upstream publishes one. Subpath exports actively used
   by `src/`: root, `/messaging-queue`, `/transport`. Imports today
   (grep'd from `src/`):
-    - Root `distributed-core`: types `Cluster`, `TracingBootstrap`;
-      values `assertRequiredInProd`, `parseEnvNumber`, `PeriodicSweep`,
-      `startTracing`, `withSpan`, `withTimeout`, `OperationTimeoutError`.
+    - Root `distributed-core`: types `Cluster`, `TracingBootstrap`,
+      `RetryOptions`; values `assertRequiredInProd`, `parseEnvNumber`,
+      `PeriodicSweep`, `scheduleRetry`, `startTracing`, `withSpan`,
+      `withTimeout`, `OperationTimeoutError`.
       (`isProduction` was dropped when the logger adopted service-runtime
       in commit `d7b86bb` — see below.)
     - `distributed-core/messaging-queue`: types `Envelope`,

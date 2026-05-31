@@ -311,6 +311,172 @@ describe('AuthManager', () => {
     });
   });
 
+  describe('Authorization: Bearer extraction (via requireSendPermission)', () => {
+    // extractToken() is private — exercise it through the public middleware
+    // (same pattern as the X-API-Key tests above). The Bearer branch is the
+    // canonical OAuth/JWT extraction path for service-to-service callers;
+    // pin its wire contract so a future refactor (case change, prefix tweak,
+    // off-by-one substring) can't silently break every Bearer integrator.
+
+    const mkRes = (): {
+      res: Response;
+      statusCode: () => number;
+      jsonBody: () => unknown;
+    } => {
+      let status = 0;
+      let body: unknown = null;
+      const res = {
+        status: (code: number) => {
+          status = code;
+          return res;
+        },
+        json: (data: unknown) => {
+          body = data;
+          return res;
+        },
+      } as unknown as Response;
+      return { res, statusCode: () => status, jsonBody: () => body };
+    };
+
+    it('allows requests with a valid Authorization: Bearer <token>', () => {
+      authManager.setQueueACL('bearer-queue', {
+        allowSend: ['bearer-tok'],
+        allowReceive: [],
+        allowAdmin: [],
+      });
+      const middleware = authManager.requireSendPermission();
+
+      const req = {
+        params: { queueName: 'bearer-queue' },
+        header: (name: string) =>
+          name === 'Authorization' ? 'Bearer bearer-tok' : undefined,
+      } as unknown as Request;
+
+      const { res, statusCode } = mkRes();
+      let nextCalled = false;
+      middleware(req, res, (() => {
+        nextCalled = true;
+      }) as unknown as NextFunction);
+
+      expect(nextCalled).toBe(true);
+      expect(statusCode()).toBe(0);
+    });
+
+    it('denies requests with a Bearer token not in the allowSend list', () => {
+      authManager.setQueueACL('bearer-queue', {
+        allowSend: ['bearer-tok'],
+        allowReceive: [],
+        allowAdmin: [],
+      });
+      const middleware = authManager.requireSendPermission();
+
+      const req = {
+        params: { queueName: 'bearer-queue' },
+        header: (name: string) =>
+          name === 'Authorization' ? 'Bearer wrong-tok' : undefined,
+      } as unknown as Request;
+
+      const { res, statusCode, jsonBody } = mkRes();
+      let nextCalled = false;
+      middleware(req, res, (() => {
+        nextCalled = true;
+      }) as unknown as NextFunction);
+
+      expect(nextCalled).toBe(false);
+      expect(statusCode()).toBe(403);
+      expect((jsonBody() as { error: string }).error).toBe('Forbidden');
+    });
+
+    it('falls through to "anonymous" when Authorization is present but not Bearer-prefixed', () => {
+      // e.g. `Authorization: Basic ...` — extractToken does NOT enter the
+      // Bearer branch and ultimately returns 'anonymous'.
+      authManager.setQueueACL('public-bearer-queue', {
+        allowSend: ['anonymous'],
+        allowReceive: [],
+        allowAdmin: [],
+      });
+      const middleware = authManager.requireSendPermission();
+
+      const req = {
+        params: { queueName: 'public-bearer-queue' },
+        header: (name: string) =>
+          name === 'Authorization' ? 'Basic dXNlcjpwYXNz' : undefined,
+      } as unknown as Request;
+
+      const { res } = mkRes();
+      let nextCalled = false;
+      middleware(req, res, (() => {
+        nextCalled = true;
+      }) as unknown as NextFunction);
+
+      expect(nextCalled).toBe(true);
+    });
+
+    it('returns 401 Unauthorized when Authorization is "Bearer " with an empty payload', () => {
+      // `Bearer ` (prefix matches, body empty) gives `substring(7) === ''`,
+      // which is FALSY. The middleware's `if (!token)` guard then short-
+      // circuits to 401 Unauthorized rather than running the ACL check
+      // (or falling through to the 'anonymous' default — which is only
+      // returned when no Authorization header matched the Bearer prefix
+      // at all). Pin this contract so a refactor that switches to
+      // `token == null` or coerces empty-Bearer to 'anonymous' is an
+      // intentional change to the auth surface.
+      authManager.setQueueACL('strict-bearer-queue', {
+        allowSend: ['real-tok'],
+        allowReceive: [],
+        allowAdmin: [],
+      });
+      const middleware = authManager.requireSendPermission();
+
+      const req = {
+        params: { queueName: 'strict-bearer-queue' },
+        header: (name: string) =>
+          name === 'Authorization' ? 'Bearer ' : undefined,
+      } as unknown as Request;
+
+      const { res, statusCode, jsonBody } = mkRes();
+      let nextCalled = false;
+      middleware(req, res, (() => {
+        nextCalled = true;
+      }) as unknown as NextFunction);
+
+      expect(nextCalled).toBe(false);
+      expect(statusCode()).toBe(401);
+      expect((jsonBody() as { error: string }).error).toBe('Unauthorized');
+    });
+
+    it('prefers X-API-Key over Authorization: Bearer when both headers are present', () => {
+      // Pins today's order in extractToken: X-API-Key wins. ACL only
+      // allowlists the X-API-Key value, NOT the Bearer payload — if the
+      // middleware were to fall through to Bearer instead, the request
+      // would be denied. Test passes only when X-API-Key is consulted
+      // first.
+      authManager.setQueueACL('precedence-queue', {
+        allowSend: ['from-x-api-key'],
+        allowReceive: [],
+        allowAdmin: [],
+      });
+      const middleware = authManager.requireSendPermission();
+
+      const req = {
+        params: { queueName: 'precedence-queue' },
+        header: (name: string) => {
+          if (name === 'X-API-Key') return 'from-x-api-key';
+          if (name === 'Authorization') return 'Bearer from-bearer';
+          return undefined;
+        },
+      } as unknown as Request;
+
+      const { res } = mkRes();
+      let nextCalled = false;
+      middleware(req, res, (() => {
+        nextCalled = true;
+      }) as unknown as NextFunction);
+
+      expect(nextCalled).toBe(true);
+    });
+  });
+
   describe('permission separation', () => {
     it('should enforce separate send/receive/admin permissions', async () => {
       authManager.setQueueACL('multi-role-queue', {
