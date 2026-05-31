@@ -17,6 +17,15 @@ export interface MetricsPort {
   incrementRedriveTotal(queue: string, outcome: 'success' | 'error', count?: number): void;
   /** P5.3 — bump backpressure counter for a queue. */
   incrementBackpressureEmitted(queue: string, count?: number): void;
+  /**
+   * Bump consumer-group rebalance counter. `group` is optional; when
+   * supplied the per-group breakdown is also bumped.
+   */
+  incrementConsumerGroupRebalance(group?: string): void;
+  /** Set live active-member count for a consumer group (gauge). */
+  setConsumerGroupActiveMembers(group: string, count: number): void;
+  /** Set current committed offset for a (group, queue) pair (gauge). */
+  setConsumerGroupCommittedOffset(group: string, queue: string, offset: number): void;
 }
 
 /**
@@ -30,6 +39,9 @@ export class NoopMetricsPort implements MetricsPort {
   incrementAuditFailures(): void {}
   incrementRedriveTotal(): void {}
   incrementBackpressureEmitted(): void {}
+  incrementConsumerGroupRebalance(): void {}
+  setConsumerGroupActiveMembers(): void {}
+  setConsumerGroupCommittedOffset(): void {}
 }
 
 let defaultPort: MetricsPort = new NoopMetricsPort();

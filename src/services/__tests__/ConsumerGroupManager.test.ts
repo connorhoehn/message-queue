@@ -1,6 +1,8 @@
 // Unit tests for ConsumerGroupManager
 
+import { jest } from '@jest/globals';
 import { ConsumerGroupManager } from '../ConsumerGroupManager.js';
+import type { MetricsPort } from '../MetricsPort.js';
 
 describe('ConsumerGroupManager', () => {
   let manager: ConsumerGroupManager;
@@ -201,6 +203,59 @@ describe('ConsumerGroupManager', () => {
       const info = manager.getGroupInfo('non-existent');
       expect(info.consumers).toHaveLength(0);
       expect(info.assignments).toHaveLength(0);
+    });
+  });
+
+  // hub#1305 — verify the MetricsPort-injection contract introduced when
+  // ConsumerGroupManager stopped importing api/metrics directly.
+  describe('metrics port (hub#1305)', () => {
+    function makeFakeMetrics(): MetricsPort & {
+      rebalance: jest.Mock;
+      active: jest.Mock;
+      offset: jest.Mock;
+    } {
+      const rebalance = jest.fn();
+      const active = jest.fn();
+      const offset = jest.fn();
+      return {
+        rebalance,
+        active,
+        offset,
+        incrementConsumerGroupRebalance: rebalance as any,
+        setConsumerGroupActiveMembers: active as any,
+        setConsumerGroupCommittedOffset: offset as any,
+        incrementAuditEntries: jest.fn() as any,
+        incrementAuditFailures: jest.fn() as any,
+        incrementRedriveTotal: jest.fn() as any,
+        incrementBackpressureEmitted: jest.fn() as any,
+      };
+    }
+
+    test('joinGroup bumps rebalance + active-member gauge on the injected port', async () => {
+      const metrics = makeFakeMetrics();
+      const injected = new ConsumerGroupManager({ metrics });
+      await injected.joinGroup('mp-group', 'consumer-1', 'range');
+      expect(metrics.rebalance).toHaveBeenCalledWith('mp-group');
+      expect(metrics.active).toHaveBeenCalledWith('mp-group', 1);
+    });
+
+    test('leaveGroup bumps rebalance + drops active-member gauge on the injected port', async () => {
+      const metrics = makeFakeMetrics();
+      const injected = new ConsumerGroupManager({ metrics });
+      await injected.joinGroup('mp-group-2', 'consumer-1', 'range');
+      metrics.rebalance.mockClear();
+      metrics.active.mockClear();
+      await injected.leaveGroup('mp-group-2', 'consumer-1');
+      expect(metrics.rebalance).toHaveBeenCalledWith('mp-group-2');
+      // last active-member call after leave is the post-leave count (0 here)
+      expect(metrics.active).toHaveBeenLastCalledWith('mp-group-2', 0);
+    });
+
+    test('commitOffset bumps the committed-offset gauge on the injected port', async () => {
+      const metrics = makeFakeMetrics();
+      const injected = new ConsumerGroupManager({ metrics });
+      await injected.commitOffset('mp-group-3', 4, 17);
+      expect(metrics.offset).toHaveBeenCalledWith('mp-group-3', '4', 17);
     });
   });
 });
