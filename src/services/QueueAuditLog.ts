@@ -15,7 +15,7 @@
 // DdbQueueAuditStore to survive restarts.
 
 import logger from '../logger.js';
-import { metricsCollector } from '../api/metrics.js';
+import { type MetricsPort, getDefaultMetricsPort } from './MetricsPort.js';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -140,13 +140,29 @@ function buildRecord(
 
 export interface QueueAuditLogOptions {
   store?: QueueAuditStore;
+  /**
+   * Metrics port for audit-entry / audit-failure counter bumps. Defaults
+   * to whatever `setDefaultMetricsPort` has been wired with at the
+   * application boundary (see `src/services/MetricsPort.ts`). Tests can
+   * pass a fake to assert on the bump.
+   */
+  metrics?: MetricsPort;
 }
 
 export class QueueAuditLog {
   private readonly store: QueueAuditStore;
+  private readonly explicitMetrics?: MetricsPort;
 
   constructor(opts: QueueAuditLogOptions = {}) {
     this.store = opts.store ?? new InMemoryQueueAuditStore();
+    this.explicitMetrics = opts.metrics;
+  }
+
+  // Lazy resolution so the module-level `queueAuditLog` singleton picks
+  // up whichever port the application boundary wires via
+  // `setDefaultMetricsPort` after this file is loaded.
+  private get metrics(): MetricsPort {
+    return this.explicitMetrics ?? getDefaultMetricsPort();
   }
 
   /**
@@ -158,10 +174,10 @@ export class QueueAuditLog {
     const record = buildRecord({ ...input, timestamp: input.timestamp ?? new Date().toISOString() });
     void this.store.append(record)
       .then(() => {
-        metricsCollector.incrementAuditEntries(input.operation, 'queue');
+        this.metrics.incrementAuditEntries(input.operation, 'queue');
       })
       .catch((err) => {
-        metricsCollector.incrementAuditFailures(input.operation, 'store_error');
+        this.metrics.incrementAuditFailures(input.operation, 'store_error');
         logger.warn({ err, queueId: input.queueId, operation: input.operation }, 'audit write failed');
       });
   }

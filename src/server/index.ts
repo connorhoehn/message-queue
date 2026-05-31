@@ -18,9 +18,16 @@ import {
   resolveMessageStoreKind,
 } from '../storage/QueueStorageFactory.js';
 import { createApp } from './app.js';
+import { setDefaultMetricsPort } from '../services/MetricsPort.js';
+import { metricsCollector } from '../api/metrics.js';
 
 async function main() {
   const config = loadConfig();
+
+  // Wire the services-layer metrics port to the api-layer collector.
+  // Services never import from api/ directly — they read this port via
+  // `getDefaultMetricsPort()`. See hub#1254.
+  setDefaultMetricsPort(metricsCollector);
 
   logger.info('Running in single-node mode');
 

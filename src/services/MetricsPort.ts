@@ -1,0 +1,50 @@
+// MetricsPort — services-owned contract for the small subset of metric
+// counters the service layer needs to bump. The api/metrics.ts collector
+// implements this port; services never import from api/ to avoid a
+// services → api layering inversion.
+//
+// Scope (hub#1254): QueueService.ts + QueueAuditLog.ts. Follow-up
+// batches will widen the port (or split it) as the other 4 services
+// adopt injection. Keep the interface minimal — add a method only when
+// a concrete call site needs it, not speculatively.
+
+export interface MetricsPort {
+  /** P5.4 — bump audit write success counter for (action, resource). */
+  incrementAuditEntries(action: string, resource: string, count?: number): void;
+  /** P5.4 — bump audit write failure counter for (action, reason). */
+  incrementAuditFailures(action: string, reason: string, count?: number): void;
+  /** P5.x — bump DLQ redrive counter for (queue, outcome). */
+  incrementRedriveTotal(queue: string, outcome: 'success' | 'error', count?: number): void;
+  /** P5.3 — bump backpressure counter for a queue. */
+  incrementBackpressureEmitted(queue: string, count?: number): void;
+}
+
+/**
+ * Default no-op implementation. Used when a service is constructed
+ * without an explicit `metrics` option AND `setDefaultMetricsPort` has
+ * not been called. Useful in tests that don't care about metric
+ * accounting and want a quiet default.
+ */
+export class NoopMetricsPort implements MetricsPort {
+  incrementAuditEntries(): void {}
+  incrementAuditFailures(): void {}
+  incrementRedriveTotal(): void {}
+  incrementBackpressureEmitted(): void {}
+}
+
+let defaultPort: MetricsPort = new NoopMetricsPort();
+
+/**
+ * Set the process-wide default metrics port. Called once at application
+ * boot from `server/index.ts`, where the api-layer `metricsCollector`
+ * gets wired in. Services constructed without an explicit `metrics`
+ * option fall back to whatever port is set here.
+ */
+export function setDefaultMetricsPort(port: MetricsPort): void {
+  defaultPort = port;
+}
+
+/** Read the current default port. Services use this as their fallback. */
+export function getDefaultMetricsPort(): MetricsPort {
+  return defaultPort;
+}
