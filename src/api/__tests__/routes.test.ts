@@ -3,6 +3,14 @@ import { createQueueRoutes } from '../routes.js';
 import type { QueueService } from '../../services/QueueService.js';
 import type { QuotaEnforcer } from '../quotaMiddleware.js';
 import type { AuthManager } from '../authMiddleware.js';
+import {
+  CrossDCReplicationService,
+  ReplicationAlreadyRunningError,
+  pairKey,
+  type ReplicationPair,
+  type ReplicationStatus,
+} from '../../services/CrossDCReplication.js';
+import { auditLog } from '../../services/AuditLog.js';
 import type { Request, Response, NextFunction } from 'express';
 
 const noop = (_req: Request, _res: Response, next: NextFunction) => next();
@@ -247,6 +255,244 @@ describe('Queue Routes', () => {
       expect(mockQueueService.deleteMessage).toHaveBeenCalledWith({
         queue_name: 'test-queue',
         receipt_handle: 'receipt-123',
+      });
+    });
+  });
+});
+
+// hub#1011 — cross-DC replication HTTP control plane direct unit coverage.
+// Covers resolveReplicationPair validation, start/stop/status lifecycle
+// branches, the audit-only-when-active gate on stop, and the optional
+// selector branches on the status endpoint. Routes are auth-gated via
+// requireAdminPermission(); the mock returns a noop, so we exercise the
+// business handler at route.stack[1].
+describe('Cross-DC Replication Routes', () => {
+  const pairA: ReplicationPair = {
+    source_cluster_id: 'dc-east',
+    target_cluster_id: 'dc-west',
+    target_base_url: 'http://dc-west.example/mq',
+    queues: ['orders'],
+    policy: { name: 'async' },
+  };
+  const pairB: ReplicationPair = {
+    source_cluster_id: 'dc-east',
+    target_cluster_id: 'dc-eu',
+    target_base_url: 'http://dc-eu.example/mq',
+    queues: ['orders', 'shipments'],
+  };
+  const keyA = pairKey(pairA);
+  const keyB = pairKey(pairB);
+
+  function makeServiceMock(pair: ReplicationPair, opts: { active?: boolean } = {}) {
+    const status: ReplicationStatus = {
+      source_cluster_id: pair.source_cluster_id,
+      target_cluster_id: pair.target_cluster_id,
+      active: opts.active ?? false,
+      policy: pair.policy,
+      queues: pair.queues,
+      lag_ms: 0,
+      last_mutation_at: null,
+      stats: [],
+    };
+    return {
+      startReplication: jest.fn(async () => ({ ...status, active: true })),
+      stopReplication: jest.fn(async () => ({ ...status, active: false })),
+      getReplicationStatusWithLag: jest.fn(async () => status),
+      isActive: jest.fn(() => opts.active ?? false),
+      getPair: jest.fn(() => pair),
+    } as unknown as CrossDCReplicationService & {
+      startReplication: jest.Mock;
+      stopReplication: jest.Mock;
+      getReplicationStatusWithLag: jest.Mock;
+      isActive: jest.Mock;
+      getPair: jest.Mock;
+    };
+  }
+
+  let router: any;
+  let serviceA: ReturnType<typeof makeServiceMock>;
+  let serviceB: ReturnType<typeof makeServiceMock>;
+  let mockReq: Partial<Request>;
+  let mockRes: Partial<Response>;
+  let mockNext: jest.MockedFunction<NextFunction>;
+  let statusMock: jest.MockedFunction<any>;
+  let jsonMock: jest.MockedFunction<any>;
+  let auditSpy: jest.SpiedFunction<typeof auditLog.log>;
+
+  function findHandler(path: string, method: 'post' | 'get') {
+    return (router.stack.find((l: any) =>
+      l.route?.path === path && l.route?.methods?.[method],
+    ) as any)?.route?.stack[1]?.handle;
+  }
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    serviceA = makeServiceMock(pairA, { active: false });
+    serviceB = makeServiceMock(pairB, { active: true });
+    const replicationServices = new Map<string, CrossDCReplicationService>([
+      [keyA, serviceA],
+      [keyB, serviceB],
+    ]);
+    router = createQueueRoutes(mockQueueService, mockQuotaEnforcer, mockAuthManager, {
+      replicationServices,
+    });
+    (mockAuthManager.requireAdminPermission as jest.MockedFunction<any>).mockReturnValue(noop);
+
+    mockReq = { body: {}, params: {}, query: {}, headers: {} };
+    jsonMock = jest.fn();
+    statusMock = jest.fn().mockReturnValue({ json: jsonMock });
+    mockRes = { status: statusMock, json: jsonMock, send: jest.fn() };
+    mockNext = jest.fn();
+    auditSpy = jest.spyOn(auditLog, 'log').mockReturnValue(undefined);
+  });
+
+  afterEach(() => {
+    auditSpy.mockRestore();
+  });
+
+  describe('resolveReplicationPair validation (via /admin/replication/start)', () => {
+    it('rejects non-object body with 400', async () => {
+      mockReq.body = null;
+      await findHandler('/admin/replication/start', 'post')(mockReq, mockRes, mockNext);
+      expect(statusMock).toHaveBeenCalledWith(400);
+      expect(jsonMock).toHaveBeenCalledWith({
+        error: 'Request body must include source_cluster_id and target_cluster_id',
+      });
+      expect(serviceA.startReplication).not.toHaveBeenCalled();
+    });
+
+    it('rejects missing source_cluster_id with 400', async () => {
+      mockReq.body = { target_cluster_id: 'dc-west' };
+      await findHandler('/admin/replication/start', 'post')(mockReq, mockRes, mockNext);
+      expect(statusMock).toHaveBeenCalledWith(400);
+      expect(jsonMock).toHaveBeenCalledWith({ error: 'source_cluster_id is required' });
+    });
+
+    it('rejects missing target_cluster_id with 400', async () => {
+      mockReq.body = { source_cluster_id: 'dc-east' };
+      await findHandler('/admin/replication/start', 'post')(mockReq, mockRes, mockNext);
+      expect(statusMock).toHaveBeenCalledWith(400);
+      expect(jsonMock).toHaveBeenCalledWith({ error: 'target_cluster_id is required' });
+    });
+
+    it('rejects unknown pair with 400 echoing the key', async () => {
+      mockReq.body = { source_cluster_id: 'dc-east', target_cluster_id: 'dc-nowhere' };
+      await findHandler('/admin/replication/start', 'post')(mockReq, mockRes, mockNext);
+      expect(statusMock).toHaveBeenCalledWith(400);
+      expect(jsonMock).toHaveBeenCalledWith({
+        error: 'Unknown replication pair: dc-east:dc-nowhere',
+      });
+    });
+  });
+
+  describe('POST /admin/replication/start', () => {
+    it('starts replication, emits audit, and returns status', async () => {
+      mockReq.body = { source_cluster_id: 'dc-east', target_cluster_id: 'dc-west' };
+      await findHandler('/admin/replication/start', 'post')(mockReq, mockRes, mockNext);
+      expect(serviceA.startReplication).toHaveBeenCalledTimes(1);
+      expect(auditSpy).toHaveBeenCalledWith(expect.objectContaining({
+        operation: 'replication.start',
+        target_resource: `pair=${keyA}`,
+        new_value: { policy: pairA.policy, queues: pairA.queues },
+      }));
+      expect(jsonMock).toHaveBeenCalledWith(expect.objectContaining({ active: true }));
+    });
+
+    it('returns 409 when service throws ReplicationAlreadyRunningError', async () => {
+      serviceA.startReplication.mockRejectedValueOnce(
+        new ReplicationAlreadyRunningError(keyA),
+      );
+      mockReq.body = { source_cluster_id: 'dc-east', target_cluster_id: 'dc-west' };
+      await findHandler('/admin/replication/start', 'post')(mockReq, mockRes, mockNext);
+      expect(statusMock).toHaveBeenCalledWith(409);
+      expect(jsonMock).toHaveBeenCalledWith({ error: expect.stringContaining(keyA) });
+      expect(auditSpy).not.toHaveBeenCalled();
+    });
+
+    it('forwards unexpected service errors to next(err)', async () => {
+      const boom = new Error('transport down');
+      serviceA.startReplication.mockRejectedValueOnce(boom);
+      mockReq.body = { source_cluster_id: 'dc-east', target_cluster_id: 'dc-west' };
+      await findHandler('/admin/replication/start', 'post')(mockReq, mockRes, mockNext);
+      expect(mockNext).toHaveBeenCalledWith(boom);
+      expect(auditSpy).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('POST /admin/replication/stop', () => {
+    it('emits replication.stop audit when the pair was active', async () => {
+      mockReq.body = { source_cluster_id: 'dc-east', target_cluster_id: 'dc-eu' };
+      await findHandler('/admin/replication/stop', 'post')(mockReq, mockRes, mockNext);
+      expect(serviceB.stopReplication).toHaveBeenCalledTimes(1);
+      expect(auditSpy).toHaveBeenCalledWith(expect.objectContaining({
+        operation: 'replication.stop',
+        target_resource: `pair=${keyB}`,
+        old_value: { policy: pairB.policy, queues: pairB.queues },
+      }));
+      expect(jsonMock).toHaveBeenCalled();
+    });
+
+    it('does NOT emit audit when the pair was already inactive', async () => {
+      mockReq.body = { source_cluster_id: 'dc-east', target_cluster_id: 'dc-west' };
+      await findHandler('/admin/replication/stop', 'post')(mockReq, mockRes, mockNext);
+      expect(serviceA.stopReplication).toHaveBeenCalledTimes(1);
+      expect(auditSpy).not.toHaveBeenCalled();
+      expect(jsonMock).toHaveBeenCalled();
+    });
+
+    it('forwards service errors to next(err)', async () => {
+      const boom = new Error('shutdown failed');
+      serviceB.stopReplication.mockRejectedValueOnce(boom);
+      mockReq.body = { source_cluster_id: 'dc-east', target_cluster_id: 'dc-eu' };
+      await findHandler('/admin/replication/stop', 'post')(mockReq, mockRes, mockNext);
+      expect(mockNext).toHaveBeenCalledWith(boom);
+    });
+  });
+
+  describe('GET /admin/replication/status', () => {
+    it('returns all configured pairs when no selector is given', async () => {
+      mockReq.query = {};
+      await findHandler('/admin/replication/status', 'get')(mockReq, mockRes, mockNext);
+      expect(serviceA.getReplicationStatusWithLag).toHaveBeenCalledTimes(1);
+      expect(serviceB.getReplicationStatusWithLag).toHaveBeenCalledTimes(1);
+      const payload = jsonMock.mock.calls[0][0] as { pairs: ReplicationStatus[] };
+      expect(payload.pairs).toHaveLength(2);
+    });
+
+    it('returns the single pair when both selectors resolve a known pair', async () => {
+      mockReq.query = { source_cluster_id: 'dc-east', target_cluster_id: 'dc-eu' };
+      await findHandler('/admin/replication/status', 'get')(mockReq, mockRes, mockNext);
+      expect(serviceB.getReplicationStatusWithLag).toHaveBeenCalledTimes(1);
+      expect(serviceA.getReplicationStatusWithLag).not.toHaveBeenCalled();
+      const payload = jsonMock.mock.calls[0][0] as { pairs: ReplicationStatus[] };
+      expect(payload.pairs).toHaveLength(1);
+      expect(payload.pairs[0].target_cluster_id).toBe('dc-eu');
+    });
+
+    it('rejects unknown selector pair with 400', async () => {
+      mockReq.query = { source_cluster_id: 'dc-east', target_cluster_id: 'dc-nowhere' };
+      await findHandler('/admin/replication/status', 'get')(mockReq, mockRes, mockNext);
+      expect(statusMock).toHaveBeenCalledWith(400);
+      expect(jsonMock).toHaveBeenCalledWith({
+        error: 'Unknown replication pair: dc-east:dc-nowhere',
+      });
+    });
+
+    it('rejects partial selector (source only) with 400', async () => {
+      mockReq.query = { source_cluster_id: 'dc-east' };
+      await findHandler('/admin/replication/status', 'get')(mockReq, mockRes, mockNext);
+      expect(statusMock).toHaveBeenCalledWith(400);
+      expect(jsonMock).toHaveBeenCalledWith({
+        error: 'Both source_cluster_id and target_cluster_id must be provided together',
+      });
+    });
+
+    it('rejects partial selector (target only) with 400', async () => {
+      mockReq.query = { target_cluster_id: 'dc-west' };
+      await findHandler('/admin/replication/status', 'get')(mockReq, mockRes, mockNext);
+      expect(statusMock).toHaveBeenCalledWith(400);
+      expect(jsonMock).toHaveBeenCalledWith({
+        error: 'Both source_cluster_id and target_cluster_id must be provided together',
       });
     });
   });
