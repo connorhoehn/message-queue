@@ -161,4 +161,118 @@ describe('RedisFanoutAdapter', () => {
     expect(__testing.parseQueueName('mq:ws:queue:orders')).toBe('orders');
     expect(__testing.parseQueueName('other:foo')).toBeNull();
   });
+
+  it('pubClient error events are logged and never escape to the caller', () => {
+    const { adapter, pubClient } = build();
+
+    // ioredis surfaces transport faults via 'error'. The adapter must
+    // never let that crash the host process — we just warn + carry on.
+    expect(() => pubClient.emit('error', new Error('pub socket gone'))).not.toThrow();
+
+    return adapter.close();
+  });
+
+  it('subClient error events are logged and never escape to the caller', () => {
+    const { adapter, subClient } = build();
+
+    expect(() => subClient.emit('error', new Error('sub socket gone'))).not.toThrow();
+
+    return adapter.close();
+  });
+
+  it('subscribe swallows a failing Redis SUBSCRIBE so a degraded Redis cannot wedge new wiring', async () => {
+    const { adapter, subClient } = build();
+    subClient.subscribe.mockRejectedValueOnce(new Error('NOAUTH'));
+    const handler = jest.fn();
+
+    await expect(adapter.subscribe('orders', handler)).resolves.toBeUndefined();
+
+    // Even though Redis SUBSCRIBE failed, the local handler bucket is
+    // populated — the next successful subscribe (e.g. after a Redis
+    // recovery) on a different queue should still register cleanly.
+    expect(adapter.subscribedQueues()).toEqual(['orders']);
+
+    await adapter.close();
+  });
+
+  it('unsubscribe swallows a failing Redis UNSUBSCRIBE and still clears the local bucket', async () => {
+    const { adapter, subClient } = build();
+    const handler = jest.fn();
+    await adapter.subscribe('orders', handler);
+    subClient.unsubscribe.mockRejectedValueOnce(new Error('connection reset'));
+
+    await expect(adapter.unsubscribe('orders', handler)).resolves.toBeUndefined();
+
+    // Bucket is gone even though the Redis side errored — the adapter's
+    // bookkeeping must not get stuck in a half-subscribed state.
+    expect(adapter.subscribedQueues()).toEqual([]);
+
+    await adapter.close();
+  });
+
+  it('drops inbound messages on MQ-prefixed channels that no longer have handlers', async () => {
+    const { adapter, subClient } = build();
+    // Wire one queue so the 'message' listener has something to walk,
+    // then emit on a different MQ-prefixed channel with no handler map
+    // entry — this is the in-flight "subscribed, then unsubscribed"
+    // race the adapter must absorb silently.
+    await adapter.subscribe('ledger', jest.fn());
+
+    expect(() =>
+      subClient.emit('message', 'mq:ws:queue:orders', 'message-available'),
+    ).not.toThrow();
+
+    await adapter.close();
+  });
+
+  it('falls back to "message-available" when the inbound payload is empty', async () => {
+    const { adapter, subClient } = build();
+    const handler = jest.fn();
+    await adapter.subscribe('orders', handler);
+
+    // Empty-string payload exercises the `|| 'message-available'` fallback —
+    // protects callers from ever seeing an empty FanoutEvent.
+    subClient.emit('message', 'mq:ws:queue:orders', '');
+
+    expect(handler).toHaveBeenCalledWith('message-available');
+    await adapter.close();
+  });
+
+  it('unsubscribe on a queue that was never subscribed is a no-op', async () => {
+    const { adapter, subClient } = build();
+
+    await expect(adapter.unsubscribe('orders', jest.fn())).resolves.toBeUndefined();
+
+    expect(subClient.unsubscribe).not.toHaveBeenCalled();
+    await adapter.close();
+  });
+
+  it('close() is idempotent — repeated calls do not re-quit the Redis clients', async () => {
+    const { adapter, pubClient, subClient } = build();
+    await adapter.close();
+    pubClient.quit.mockClear();
+    subClient.quit.mockClear();
+
+    await adapter.close();
+
+    expect(pubClient.quit).not.toHaveBeenCalled();
+    expect(subClient.quit).not.toHaveBeenCalled();
+  });
+
+  it('unsubscribing the last handler when the initial Redis SUBSCRIBE failed skips the Redis UNSUBSCRIBE', async () => {
+    const { adapter, subClient } = build();
+    subClient.subscribe.mockRejectedValueOnce(new Error('NOAUTH'));
+    const handler = jest.fn();
+    await adapter.subscribe('orders', handler); // Redis SUBSCRIBE rejected — queue stays out of `subscribed`
+    subClient.unsubscribe.mockClear();
+
+    await adapter.unsubscribe('orders', handler);
+
+    // No Redis UNSUBSCRIBE: we never successfully SUBSCRIBEd, so there's
+    // nothing to tear down. Sending it anyway would log a spurious error.
+    expect(subClient.unsubscribe).not.toHaveBeenCalled();
+    expect(adapter.subscribedQueues()).toEqual([]);
+
+    await adapter.close();
+  });
 });
