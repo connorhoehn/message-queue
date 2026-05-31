@@ -34,12 +34,12 @@ describe('QueueInstance.auditFifoGroupLocks', () => {
     // recoverExpiredLeases also guards against !inflight, so the periodic
     // sweep stays a no-op for the rest of this test.
     q.batchedQueue = {};
-    q.fifoGroupLocks.set('group-a', true);
-    q.fifoGroupLocks.set('group-b', true);
-    q.fifoGroupLocks.set('group-c', true);
+    q.fifoLocks.acquire('group-a');
+    q.fifoLocks.acquire('group-b');
+    q.fifoLocks.acquire('group-c');
 
     expect(queue.auditFifoGroupLocks()).toBe(3);
-    expect(q.fifoGroupLocks.size).toBe(0);
+    expect(q.fifoLocks.size()).toBe(0);
   });
 
   it('returns 0 via the !inflight fallback when there are no locks to clear', () => {
@@ -53,10 +53,10 @@ describe('QueueInstance.auditFifoGroupLocks', () => {
     const q = queue as any;
     // inflight is the real Map but empty (no messages received). A stale
     // lock entry should be swept by the !hasInflight branch.
-    q.fifoGroupLocks.set('orphaned-group', true);
+    q.fifoLocks.acquire('orphaned-group');
 
     expect(queue.auditFifoGroupLocks()).toBe(1);
-    expect(q.fifoGroupLocks.has('orphaned-group')).toBe(false);
+    expect(q.fifoLocks.isLocked('orphaned-group')).toBe(false);
   });
 
   it('retains locks when a matching in-flight lease exists, and clears only orphans alongside', async () => {
@@ -73,13 +73,13 @@ describe('QueueInstance.auditFifoGroupLocks', () => {
     expect(received.messages).toHaveLength(1);
 
     const q = queue as any;
-    expect(q.fifoGroupLocks.has('live-group')).toBe(true);
+    expect(q.fifoLocks.isLocked('live-group')).toBe(true);
 
     // Seed an orphaned lock alongside the live one.
-    q.fifoGroupLocks.set('orphaned-group', true);
+    q.fifoLocks.acquire('orphaned-group');
 
     expect(queue.auditFifoGroupLocks()).toBe(1);
-    expect(q.fifoGroupLocks.has('live-group')).toBe(true);
-    expect(q.fifoGroupLocks.has('orphaned-group')).toBe(false);
+    expect(q.fifoLocks.isLocked('live-group')).toBe(true);
+    expect(q.fifoLocks.isLocked('orphaned-group')).toBe(false);
   });
 });
