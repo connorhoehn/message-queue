@@ -85,12 +85,17 @@ Gaps (the road to durable-backbone status):
   scoped.
 - ⚠ No WAL persistence — messages live in memory + DDB-backed stores when
   configured (`storage_*` env). Phase 3.
-- ⚠ Cross-DC replication: `src/services/CrossDCReplication.ts` was
-  deleted in commit `10a465e` ("refactor: bump DC v0.34, EC v0.3.37;
-  delete CrossDCReplication + ClusterManager archaeology") as part of
-  the v0.2.0 cleanup. Re-introduction on top of distributed-core's
-  `CrossDCReplicator` primitive is tracked as hub task #1011 (P2,
-  currently blocked — blocker #29 — pending operator scope review).
+- ✅ Cross-DC replication HTTP control plane shipped 2026-05-30
+  (commit `094383e`, hub#1011). `src/services/CrossDCReplication.ts`
+  (367 LOC) was re-introduced from scratch on top of
+  distributed-core's `CrossDCReplicator` primitive — option B per
+  blocker #26 resolution (handoff #346). The original 10a465e
+  deletion is now historical: the rebuilt wrapper owns the
+  per-pair lifecycle (initialize / start / stop / status / lag)
+  that the `/admin/replication/{start,stop,status}` admin routes
+  call into, plus the `REPLICATION_PAIRS` config parser. Data plane
+  wiring (queue-mutation → ChangeFeed) deliberately out of scope
+  for this iteration — see Phase 3 detail below.
 
 ## Phases
 
@@ -173,38 +178,35 @@ message-queue with the platform's self-hosted-primitives trajectory
 **Deliverables:**
 - [ ] Smoke test the `Ddb*Store` suite against a local
   `managed-nosql-store` container (Sprint 4, ~1 day).
-- [~] Cross-DC replication via distributed-core's `CrossDCReplicator`.
-  Service wrapper `src/services/CrossDCReplication.ts` was deleted in
-  commit `10a465e` (v0.2.0 cleanup); re-introduction tracked as hub
-  task #1011 (currently blocked, blocker #29 — operator scope review
-  pending because re-introducing the wrapper conflicts with the
-  current "decomposition & isolation only" focus directive). Design
-  proposal **selected 2026-05-19 (option C — hybrid config + HTTP
-  control):**
+- [x] **Cross-DC replication HTTP control plane** shipped 2026-05-30
+  (commit `094383e`, hub#1011). Blocker #26 resolved via handoff #346
+  (option B — restore wrapper, build admin control plane on top).
+  Service wrapper `src/services/CrossDCReplication.ts` (367 LOC) was
+  rebuilt from scratch on top of distributed-core's `CrossDCReplicator`
+  primitive (DC antientropy module). Implementation follows the
+  2026-05-19 design (option C — hybrid config + HTTP control):
   - Deployment-time: `REPLICATION_PAIRS` JSON env var holds an array
     of `{source_cluster_id, target_cluster_id, target_base_url,
-    queues, policy, auth_token?}`. Parsed in `src/config.ts`.
+    queues, policy, auth_token?}`. Parsed in `src/config.ts`
+    (`parseReplicationPairs`, covered by `2340660`).
   - Boot-time: `src/server/app.ts` instantiates a
     `Map<"source:target", CrossDCReplicationService>` from config
     (initialized but not started; idempotent across pod restarts).
-  - Runtime: three new admin routes —
+  - Runtime: three admin routes —
     `POST /api/v1/admin/replication/start { source_cluster_id, target_cluster_id }`,
     `POST /api/v1/admin/replication/stop` (same body),
     `GET /api/v1/admin/replication/status` (optional source/target
     query; returns `{active, policy, queues, lag_ms,
-    last_mutation_at, stats}` per pair).
-  - Auth: `authManager.requireAdminPermission()`.
+    last_mutation_at, stats}` per pair). Direct HTTP-handler unit
+    coverage in commit `d9849a7`.
+  - Auth: `authManager.requireAdminPermission()` on all three.
   - Audit: start/stop emit AuditLog entries (P5.4 producer pattern).
-  - No upstream `CrossDCReplication.ts` changes — the design assumed a
-    wrapper exposing `initialize / startReplication / stopReplication /
-    getReplicationStatus / getReplicationLag`. That file no longer
-    exists (deleted in `10a465e`); when hub#1011 unblocks, the wrapper
-    will be rebuilt from scratch on top of distributed-core's
-    `CrossDCReplicator` primitive (lives in DC's antientropy module).
-  - Implementation deferred to Sprint 5 (this is design-only as of
-    2026-05-19); test plan covers config-validation, start/stop
-    lifecycle, 400 on unknown pair, 409 on double-start, status
-    aggregation.
+  - **Out of scope for this iteration:** data-plane wiring
+    (queue-mutation → ChangeFeed). The wrapper constructs the DC
+    replicator with an empty `sourceFeeds` list so start/stop
+    semantics are exercised but no payload actually flows. Lifting
+    that scope into a Phase 3 follow-on once the queue-mutation
+    event surface stabilizes.
 - [ ] Advanced observability (full OpenTelemetry tracing of message
   lifecycle, custom Grafana dashboards).
 - [ ] Performance benchmarks (10k+ msgs/sec per node sustained against

@@ -106,20 +106,30 @@ along with the rest of the Raft-era cluster scaffolding.
 
 Active hub tasks expected to land before the next v0.3.x cut:
 
-- **hub#1011** (P2) — Phase 3 cross-DC replication HTTP control plane.
-  Re-introduce a `CrossDCReplicationService` (built from DC primitives,
-  not re-pulled from the deleted upstream `CrossDCReplication.ts`),
-  wire start/stop/status admin routes behind
-  `authManager.requireAdminPermission()`, emit P5.4-pattern audit logs.
-- **hub#1015** (P3) — WebSocket admin fan-out via Redis pub/sub
-  (option A from the ROADMAP design block). `REDIS_URL` opt-in;
-  unset → current in-process behavior.
 - **hub#1013** (P3) — Backpressure consumer-side: wrap MQ's outbound
   HTTP (webhook fan-out, internal admin clients) with DC's
-  `RetryManager` so 429+Retry-After responses are honored.
+  `RetryManager` so 429+Retry-After responses are honored. Not yet
+  started — `grep RetryManager src/` returns nothing as of
+  2026-05-31. See also handoff #344 from distributed-core which
+  offers a related `scheduleRetry()` helper that lands the
+  deferred-retry-math half of this work; tracked as hub batches
+  #1243 (WebhookManager) + #1244 (CrossDCReplication).
 
-Recently shipped (v0.2.2 + post-v0.2.2 metrics surface):
+Recently shipped (v0.2.2 + post-v0.2.2 metrics + cross-DC surface):
 
+- **hub#1011** (P2) — Cross-DC replication HTTP control plane shipped
+  2026-05-30 (commit `094383e`). `CrossDCReplicationService` rebuilt
+  from scratch on top of DC's `CrossDCReplicator` primitive (option B
+  per blocker #26 / handoff #346). Three admin routes
+  (`/admin/replication/{start,stop,status}`) behind
+  `authManager.requireAdminPermission()` with P5.4-pattern audit
+  emissions; `REPLICATION_PAIRS` JSON env var parsed in
+  `parseReplicationPairs` (commit `2340660`). Data-plane wiring
+  (ChangeFeed) deliberately deferred — wrapper uses empty
+  `sourceFeeds` list. Direct HTTP-handler unit coverage in `d9849a7`.
+- **hub#1015** (P3) — WebSocket admin fan-out via Redis pub/sub
+  shipped 2026-05-30 (commit `e5392d4`). Option A from the ROADMAP
+  design block; `REDIS_URL` opt-in, unset → current in-process behavior.
 - `mq_websocket_subscribers{queue}` gauge + admin UI panel (`b65db6b`,
   hub#1016).
 - `mq_message_processing_duration_ms` histogram (12 buckets, 1ms..10s)

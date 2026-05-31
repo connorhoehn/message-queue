@@ -79,9 +79,9 @@ a self-managed Raft cluster in message-queue. The likely substrate is
 - P5.4 audit log durable persistence (shipped commit `adcad98`;
   pluggable AuditStore + InMemory/Ddb impls; first producer wired
   on quota admin routes; GET /admin/audit read endpoint).
-- P5.5 WebSocket admin updates cross-pod fan-out (BLOCKED post-Raft
-  retirement — no broadcast primitive exists; redesign options
-  documented in ROADMAP. No action this sprint).
+- P5.5 WebSocket admin updates cross-pod fan-out (shipped 2026-05-30
+  commit `e5392d4`, hub#1015 — option A Redis pub/sub; `REDIS_URL`
+  opt-in, unset → current in-process behavior).
 
 ## Recent Progress (Last 7 days, 2026-05-10 → 2026-05-17)
 
@@ -132,9 +132,13 @@ Six surfaces shipped in parallel:
 - Chaos — 9-test single-node battery covering storage failure,
   long-poll abort, shutdown-mid-send. All pass <10s each.
 
-Cross-DC HTTP wire-up: design selected (hybrid config + admin
-HTTP control); implementation deferred to Sprint 5. See ROADMAP
-Phase 3 for the full spec.
+Cross-DC HTTP wire-up shipped 2026-05-30 (Sprint 5, commit
+`094383e`, hub#1011). `CrossDCReplicationService` rebuilt on top
+of distributed-core's `CrossDCReplicator` primitive; admin routes
+`/admin/replication/{start,stop,status}` behind admin-permission
+guard with P5.4-pattern audit logs. Data-plane wiring
+(queue-mutation → ChangeFeed) deferred to a Phase 3 follow-on.
+See ROADMAP Phase 3 for the full spec.
 
 ## Active Blockers
 
