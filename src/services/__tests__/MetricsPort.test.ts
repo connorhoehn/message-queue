@@ -28,6 +28,15 @@ describe('NoopMetricsPort', () => {
     expect(() => port.incrementWsAcks(3)).not.toThrow();
     expect(() => port.incrementWsMessagesPushed()).not.toThrow();
     expect(() => port.incrementWsMessagesPushed(5)).not.toThrow();
+    expect(() => port.incrementDelayedMessagesPromoted()).not.toThrow();
+    expect(() => port.incrementDelayedMessagesPromoted(4)).not.toThrow();
+    expect(() => port.incrementDelayedSweeperErrors()).not.toThrow();
+    expect(() => port.incrementDelayedSweeperErrors(2)).not.toThrow();
+    expect(() => port.incrementDlqRouted('orders', 'max_receive_count_exceeded')).not.toThrow();
+    expect(() => port.incrementDlqRouted('orders', 'expired', 6)).not.toThrow();
+    expect(() => port.observeMessageProcessingDuration(125)).not.toThrow();
+    expect(() => port.incrementCounter('mq_messages_compressed_total', 1)).not.toThrow();
+    expect(() => port.setGauge('mq_compression_ratio', 2.5)).not.toThrow();
   });
 });
 
@@ -64,6 +73,12 @@ describe('default metrics port', () => {
       setWsSubscribersForQueue: (q, c) => calls.push(`wsq:${q}:${c}`),
       incrementWsAcks: (n) => calls.push(`wsa:${n ?? ''}`),
       incrementWsMessagesPushed: (n) => calls.push(`wsm:${n ?? ''}`),
+      incrementDelayedMessagesPromoted: (n) => calls.push(`dmp:${n ?? ''}`),
+      incrementDelayedSweeperErrors: (n) => calls.push(`dse:${n ?? ''}`),
+      incrementDlqRouted: (q, r, n) => calls.push(`dlq:${q}:${r}:${n ?? ''}`),
+      observeMessageProcessingDuration: (d) => calls.push(`dur:${d}`),
+      incrementCounter: (name, v) => calls.push(`ctr:${name}:${v}`),
+      setGauge: (name, v) => calls.push(`gauge:${name}:${v}`),
     };
     setDefaultMetricsPort(recording);
     const port = getDefaultMetricsPort();
@@ -79,6 +94,12 @@ describe('default metrics port', () => {
     port.setWsSubscribersForQueue('orders', 4);
     port.incrementWsAcks();
     port.incrementWsMessagesPushed(2);
+    port.incrementDelayedMessagesPromoted();
+    port.incrementDelayedSweeperErrors(3);
+    port.incrementDlqRouted('orders', 'max_receive_count_exceeded');
+    port.observeMessageProcessingDuration(125);
+    port.incrementCounter('mq_messages_compressed_total', 1);
+    port.setGauge('mq_compression_ratio', 2.5);
     expect(calls).toEqual([
       'ae:enqueue:queue',
       'af:dequeue:store_error',
@@ -92,6 +113,12 @@ describe('default metrics port', () => {
       'wsq:orders:4',
       'wsa:',
       'wsm:2',
+      'dmp:',
+      'dse:3',
+      'dlq:orders:max_receive_count_exceeded:',
+      'dur:125',
+      'ctr:mq_messages_compressed_total:1',
+      'gauge:mq_compression_ratio:2.5',
     ]);
   });
 });

@@ -36,6 +36,28 @@ export interface MetricsPort {
   incrementWsAcks(count?: number): void;
   /** Bump count of WS pushes delivered to subscribers. */
   incrementWsMessagesPushed(count?: number): void;
+  /** Bump count of delayed messages promoted into the active queue. */
+  incrementDelayedMessagesPromoted(count?: number): void;
+  /** Bump count of delayed-sweeper promotion errors. */
+  incrementDelayedSweeperErrors(count?: number): void;
+  /** Bump DLQ-routing counter for (queue, reason). */
+  incrementDlqRouted(queue: string, reason: string, count?: number): void;
+  /**
+   * Observe one wall-clock receive→delete duration sample (ms) for the
+   * `mq_message_processing_duration_ms` histogram. Negative / non-finite
+   * samples should be dropped silently by the implementation.
+   */
+  observeMessageProcessingDuration(durationMs: number): void;
+  /**
+   * Generic counter escape hatch. Use the discrete methods above when one
+   * exists. Today only `mq_messages_compressed_total` flows through here.
+   */
+  incrementCounter(name: string, value: number): void;
+  /**
+   * Generic gauge escape hatch. Use the discrete setters above when one
+   * exists. Today only `mq_compression_ratio` flows through here.
+   */
+  setGauge(name: string, value: number): void;
 }
 
 /**
@@ -57,6 +79,12 @@ export class NoopMetricsPort implements MetricsPort {
   setWsSubscribersForQueue(): void {}
   incrementWsAcks(): void {}
   incrementWsMessagesPushed(): void {}
+  incrementDelayedMessagesPromoted(): void {}
+  incrementDelayedSweeperErrors(): void {}
+  incrementDlqRouted(): void {}
+  observeMessageProcessingDuration(): void {}
+  incrementCounter(): void {}
+  setGauge(): void {}
 }
 
 let defaultPort: MetricsPort = new NoopMetricsPort();

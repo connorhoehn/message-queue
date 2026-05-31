@@ -46,7 +46,7 @@ import { EventEmitter } from 'events';
 import { withSpan, PeriodicSweep } from 'distributed-core';
 import { type Span } from '@opentelemetry/api';
 import logger from '../logger.js';
-import { metricsCollector } from '../api/metrics.js';
+import { type MetricsPort, getDefaultMetricsPort } from './MetricsPort.js';
 import { InMemoryLeaseStore } from '../storage/InMemoryLeaseStore.js';
 import type { LeaseRecord, LeaseStore } from '../storage/LeaseStore.js';
 import type { SchemaValidator } from './SchemaValidator.js';
@@ -134,6 +134,7 @@ export class QueueInstance {
   private isShuttingDown = false;
   private readonly leaseStore: LeaseStore;
   private readonly schemaValidator?: SchemaValidator;
+  private readonly explicitMetrics?: MetricsPort;
   // Idempotent producer state: tracks last sequence per producer_id
   readonly producerStates = new Map<string, ProducerState>();
 
@@ -176,16 +177,26 @@ export class QueueInstance {
     return this.config;
   }
 
+  // Lazy resolution mirrors AuditLog / ConsumerGroupManager /
+  // WebSocketService — lets server/index.ts wire setDefaultMetricsPort
+  // after this module is imported, without forcing every construction
+  // site to pass a port explicitly.
+  private get metrics(): MetricsPort {
+    return this.explicitMetrics ?? getDefaultMetricsPort();
+  }
+
   constructor(
     config: QueueConfiguration,
     batchedQueue: BatchedQueue<InternalMessage>,
     schemaValidator?: SchemaValidator | null,
     leaseStore?: LeaseStore,
+    metrics?: MetricsPort,
   ) {
     this.config = config;
     this.batchedQueue = batchedQueue;
     this.leaseStore = leaseStore ?? new InMemoryLeaseStore();
     this.schemaValidator = schemaValidator ?? undefined;
+    this.explicitMetrics = metrics;
     if (schemaValidator && config.message_schema) {
       // P4.2: propagate config-level enforce flag (default false =
       // advisory). Operators can flip to enforcement either at queue
@@ -208,11 +219,11 @@ export class QueueInstance {
         // aged into the active window (wave20-b).
         await this.fanOutToGroups(env);
         this.waitEmitter.emit('message-available');
-        metricsCollector.incrementDelayedMessagesPromoted();
+        this.metrics.incrementDelayedMessagesPromoted();
       },
       onPromoteError: (err: unknown) => {
         logger.warn({ err, queue: this.config.queue_name }, 'Delayed message promotion failed; will retry');
-        metricsCollector.incrementDelayedSweeperErrors();
+        this.metrics.incrementDelayedSweeperErrors();
       },
       intervalMs: 1000,
       batchSize: 100,
@@ -350,8 +361,8 @@ export class QueueInstance {
       const ratio = originalSize / compressedSize;
 
       // Track compression metrics
-      metricsCollector.incrementCounter('mq_messages_compressed_total', 1);
-      metricsCollector.setGauge('mq_compression_ratio', ratio);
+      this.metrics.incrementCounter('mq_messages_compressed_total', 1);
+      this.metrics.setGauge('mq_compression_ratio', ratio);
 
       logger.debug(
         { message_id, originalSize, compressedSize, ratio: ratio.toFixed(2) },
@@ -1073,7 +1084,7 @@ export class QueueInstance {
                 totalAttempts: approximate_receive_count,
               });
             }
-            metricsCollector.incrementDlqRouted(
+            this.metrics.incrementDlqRouted(
               this.config.queue_name,
               'max_receive_count_exceeded',
             );
@@ -1225,7 +1236,7 @@ export class QueueInstance {
     const receivedAtMs = entry.receivedAtMs;
     this.receiptHandles.delete(receipt_handle);
     if (receivedAtMs !== undefined) {
-      metricsCollector.observeMessageProcessingDuration(Date.now() - receivedAtMs);
+      this.metrics.observeMessageProcessingDuration(Date.now() - receivedAtMs);
     }
 
     // Release FIFO group lock AFTER the inflight removal. Releasing earlier
@@ -1283,7 +1294,7 @@ export class QueueInstance {
     handles!.delete(receipt_handle);
     this.receiptHandleToGroup.delete(receipt_handle);
     if (receivedAtMs !== undefined) {
-      metricsCollector.observeMessageProcessingDuration(Date.now() - receivedAtMs);
+      this.metrics.observeMessageProcessingDuration(Date.now() - receivedAtMs);
     }
 
     logger.debug(

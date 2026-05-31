@@ -17,10 +17,22 @@ import { requestIdMiddleware } from './middleware/requestId.js';
 import { SchemaCatalogClient } from '../services/SchemaCatalogClient.js';
 import { SchemaValidator } from '../services/SchemaValidator.js';
 import { buildReplicationServices } from '../services/CrossDCReplication.js';
+import { setDefaultMetricsPort } from '../services/MetricsPort.js';
 
 export function createApp(queueService: QueueService) {
   const app = express();
   const config = loadConfig();
+
+  // Wire the services-layer metrics port to the api-layer collector so
+  // any services constructed without an explicit `metrics` port (which
+  // is the common case for production boot AND integration tests that
+  // bootstrap QueueService directly) bump real counters readable at
+  // `/metrics`. Without this, the default port is Noop and integration
+  // tests asserting on Prometheus output see zero bumps. Idempotent —
+  // production `server/index.ts` also calls this, the later call wins
+  // and both supply the same `metricsCollector` singleton. See hub#1254
+  // / hub#1317.
+  setDefaultMetricsPort(metricsCollector);
 
   // Request ID middleware (must come first for tracing)
   app.use(requestIdMiddleware);
