@@ -18,13 +18,105 @@ interface QueueHealth {
   oldest_message_age_seconds: number;
 }
 
-interface QueueRow {
+export interface QueueRow {
   name: string;
   available: number;
   inFlight: number;
   delayed: number;
   dlqDepth: number;
   oldestAgeSec: number;
+}
+
+export interface QueueTotals {
+  available: number;
+  inFlight: number;
+  delayed: number;
+  dlqDepth: number;
+}
+
+export interface RatePair {
+  sent: number;
+  recv: number;
+}
+
+export function computeQueueTotals(rows: QueueRow[]): QueueTotals {
+  return rows.reduce(
+    (acc, r) => ({
+      available: acc.available + r.available,
+      inFlight: acc.inFlight + r.inFlight,
+      delayed: acc.delayed + r.delayed,
+      dlqDepth: acc.dlqDepth + r.dlqDepth,
+    }),
+    { available: 0, inFlight: 0, delayed: 0, dlqDepth: 0 },
+  );
+}
+
+export function filterNonEmpty(rows: QueueRow[]): QueueRow[] {
+  return rows.filter(
+    (r) => r.available > 0 || r.inFlight > 0 || r.delayed > 0 || r.dlqDepth > 0,
+  );
+}
+
+export function truncateName(name: string, maxLen: number): string {
+  return name.length > maxLen ? name.substring(0, maxLen - 3) + '...' : name;
+}
+
+export function formatSingleQueueView(row: QueueRow, rate: RatePair): string {
+  return [
+    `=== Queue: ${row.name} ===`,
+    '',
+    `Depth (available):    ${row.available}`,
+    `In-Flight:            ${row.inFlight}`,
+    `Delayed:              ${row.delayed}`,
+    `DLQ Depth:            ${row.dlqDepth}`,
+    `Oldest Message Age:   ${row.oldestAgeSec.toFixed(0)}s`,
+    `Sent /sec (global):   ${rate.sent.toFixed(2)}`,
+    `Recv /sec (global):   ${rate.recv.toFixed(2)}`,
+  ].join('\n');
+}
+
+export function formatAggregateHeader(
+  rows: QueueRow[],
+  totals: QueueTotals,
+  rate: RatePair,
+): string {
+  return [
+    '=== Message Queue Service Stats ===',
+    '',
+    `Total Queues:         ${rows.length}`,
+    `Messages Available:   ${totals.available}`,
+    `Messages In-Flight:   ${totals.inFlight}`,
+    `Messages Delayed:     ${totals.delayed}`,
+    `DLQ Depth (total):    ${totals.dlqDepth}`,
+    `Sent /sec (sampled):  ${rate.sent.toFixed(2)}`,
+    `Recv /sec (sampled):  ${rate.recv.toFixed(2)}`,
+  ].join('\n');
+}
+
+export function formatPerQueueTable(rows: QueueRow[]): string {
+  const lines: string[] = [
+    '',
+    '=== Per-Queue ===',
+    '',
+    'Queue'.padEnd(36) +
+      'Avail'.padEnd(8) +
+      'InFlt'.padEnd(8) +
+      'Delay'.padEnd(8) +
+      'DLQ'.padEnd(8) +
+      'OldestAge',
+    '-'.repeat(75),
+  ];
+  for (const r of rows) {
+    lines.push(
+      truncateName(r.name, 34).padEnd(36) +
+        String(r.available).padEnd(8) +
+        String(r.inFlight).padEnd(8) +
+        String(r.delayed).padEnd(8) +
+        String(r.dlqDepth).padEnd(8) +
+        `${r.oldestAgeSec.toFixed(0)}s`,
+    );
+  }
+  return lines.join('\n');
 }
 
 export function parseCounter(
@@ -109,63 +201,19 @@ export const adminCommand = new Command('admin')
             if (row) rows.push(row);
           }
 
+          const rate: RatePair = { sent: sentRate, recv: recvRate };
+
           if (opts.queue) {
-            const row = rows[0];
-            console.log(`=== Queue: ${row.name} ===\n`);
-            console.log(`Depth (available):    ${row.available}`);
-            console.log(`In-Flight:            ${row.inFlight}`);
-            console.log(`Delayed:              ${row.delayed}`);
-            console.log(`DLQ Depth:            ${row.dlqDepth}`);
-            console.log(`Oldest Message Age:   ${row.oldestAgeSec.toFixed(0)}s`);
-            console.log(`Sent /sec (global):   ${sentRate.toFixed(2)}`);
-            console.log(`Recv /sec (global):   ${recvRate.toFixed(2)}`);
+            console.log(formatSingleQueueView(rows[0], rate));
             return;
           }
 
-          const totals = rows.reduce(
-            (acc, r) => ({
-              available: acc.available + r.available,
-              inFlight: acc.inFlight + r.inFlight,
-              delayed: acc.delayed + r.delayed,
-              dlqDepth: acc.dlqDepth + r.dlqDepth,
-            }),
-            { available: 0, inFlight: 0, delayed: 0, dlqDepth: 0 },
-          );
+          const totals = computeQueueTotals(rows);
+          console.log(formatAggregateHeader(rows, totals, rate));
 
-          console.log('=== Message Queue Service Stats ===\n');
-          console.log(`Total Queues:         ${rows.length}`);
-          console.log(`Messages Available:   ${totals.available}`);
-          console.log(`Messages In-Flight:   ${totals.inFlight}`);
-          console.log(`Messages Delayed:     ${totals.delayed}`);
-          console.log(`DLQ Depth (total):    ${totals.dlqDepth}`);
-          console.log(`Sent /sec (sampled):  ${sentRate.toFixed(2)}`);
-          console.log(`Recv /sec (sampled):  ${recvRate.toFixed(2)}`);
-
-          const nonEmpty = rows.filter(
-            (r) => r.available > 0 || r.inFlight > 0 || r.delayed > 0 || r.dlqDepth > 0,
-          );
+          const nonEmpty = filterNonEmpty(rows);
           if (nonEmpty.length > 0) {
-            console.log('\n=== Per-Queue ===\n');
-            console.log(
-              'Queue'.padEnd(36) +
-                'Avail'.padEnd(8) +
-                'InFlt'.padEnd(8) +
-                'Delay'.padEnd(8) +
-                'DLQ'.padEnd(8) +
-                'OldestAge',
-            );
-            console.log('-'.repeat(75));
-            for (const r of nonEmpty) {
-              const name = r.name.length > 34 ? r.name.substring(0, 31) + '...' : r.name;
-              console.log(
-                name.padEnd(36) +
-                  String(r.available).padEnd(8) +
-                  String(r.inFlight).padEnd(8) +
-                  String(r.delayed).padEnd(8) +
-                  String(r.dlqDepth).padEnd(8) +
-                  `${r.oldestAgeSec.toFixed(0)}s`,
-              );
-            }
+            console.log(formatPerQueueTable(nonEmpty));
           }
         } catch (err) {
           console.error('Error:', err instanceof Error ? err.message : err);
