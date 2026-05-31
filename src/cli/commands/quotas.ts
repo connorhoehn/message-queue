@@ -13,7 +13,7 @@
 import { Command } from 'commander';
 import { httpGet, httpPut, httpDelete } from '../client.js';
 
-interface QuotaLimits {
+export interface QuotaLimits {
   produceMsgsPerSec?: number;
   consumeMsgsPerSec?: number;
   storageBytes?: number;
@@ -21,7 +21,7 @@ interface QuotaLimits {
   consumeBurst?: number;
 }
 
-interface QuotaRow {
+export interface QuotaRow {
   identity?: string;
   client_id?: string;
   limits: QuotaLimits;
@@ -32,31 +32,45 @@ interface QuotaRow {
   };
 }
 
-function printRow(row: QuotaRow): void {
+export interface QuotaSetOpts {
+  produce?: number;
+  consume?: number;
+  storage?: number;
+  produceBurst?: number;
+  consumeBurst?: number;
+}
+
+export function printRow(row: QuotaRow): string {
   const id = row.identity ?? row.client_id ?? '(unknown)';
-  console.log(`client_id:        ${id}`);
-  console.log(
-    `produce/sec:      ${row.limits.produceMsgsPerSec ?? '(uncapped)'}`,
-  );
-  console.log(
-    `consume/sec:      ${row.limits.consumeMsgsPerSec ?? '(uncapped)'}`,
-  );
-  console.log(
-    `storage bytes:    ${row.limits.storageBytes ?? '(uncapped)'}`,
-  );
+  const lines: string[] = [];
+  lines.push(`client_id:        ${id}`);
+  lines.push(`produce/sec:      ${row.limits.produceMsgsPerSec ?? '(uncapped)'}`);
+  lines.push(`consume/sec:      ${row.limits.consumeMsgsPerSec ?? '(uncapped)'}`);
+  lines.push(`storage bytes:    ${row.limits.storageBytes ?? '(uncapped)'}`);
   if (row.limits.produceBurst !== undefined) {
-    console.log(`produce burst:    ${row.limits.produceBurst}`);
+    lines.push(`produce burst:    ${row.limits.produceBurst}`);
   }
   if (row.limits.consumeBurst !== undefined) {
-    console.log(`consume burst:    ${row.limits.consumeBurst}`);
+    lines.push(`consume burst:    ${row.limits.consumeBurst}`);
   }
   if (row.usage) {
-    console.log(
+    lines.push(
       `  usage:          produceTokens=${row.usage.produceTokensAvailable ?? 'n/a'} ` +
         `consumeTokens=${row.usage.consumeTokensAvailable ?? 'n/a'} ` +
         `storage=${row.usage.storageBytes}B`,
     );
   }
+  return lines.join('\n');
+}
+
+export function buildLimitsFromOpts(opts: QuotaSetOpts): QuotaLimits {
+  const limits: QuotaLimits = {};
+  if (opts.produce !== undefined) limits.produceMsgsPerSec = opts.produce;
+  if (opts.consume !== undefined) limits.consumeMsgsPerSec = opts.consume;
+  if (opts.storage !== undefined) limits.storageBytes = opts.storage;
+  if (opts.produceBurst !== undefined) limits.produceBurst = opts.produceBurst;
+  if (opts.consumeBurst !== undefined) limits.consumeBurst = opts.consumeBurst;
+  return limits;
 }
 
 export const quotasCommand = new Command('quotas')
@@ -78,7 +92,7 @@ export const quotasCommand = new Command('quotas')
           }
           for (const row of rows) {
             console.log('---');
-            printRow(row);
+            console.log(printRow(row));
           }
         } catch (err) {
           console.error('Error:', err instanceof Error ? err.message : err);
@@ -95,7 +109,7 @@ export const quotasCommand = new Command('quotas')
           const row = (await httpGet(
             `/api/v1/admin/quotas/${encodeURIComponent(clientId)}`,
           )) as QuotaRow;
-          printRow(row);
+          console.log(printRow(row));
         } catch (err) {
           console.error('Error:', err instanceof Error ? err.message : err);
           process.exit(1);
@@ -112,22 +126,8 @@ export const quotasCommand = new Command('quotas')
       .option('--produce-burst <n>', 'produce burst capacity', (v) => Number(v))
       .option('--consume-burst <n>', 'consume burst capacity', (v) => Number(v))
       .action(
-        async (
-          clientId: string,
-          opts: {
-            produce?: number;
-            consume?: number;
-            storage?: number;
-            produceBurst?: number;
-            consumeBurst?: number;
-          },
-        ) => {
-          const limits: QuotaLimits = {};
-          if (opts.produce !== undefined) limits.produceMsgsPerSec = opts.produce;
-          if (opts.consume !== undefined) limits.consumeMsgsPerSec = opts.consume;
-          if (opts.storage !== undefined) limits.storageBytes = opts.storage;
-          if (opts.produceBurst !== undefined) limits.produceBurst = opts.produceBurst;
-          if (opts.consumeBurst !== undefined) limits.consumeBurst = opts.consumeBurst;
+        async (clientId: string, opts: QuotaSetOpts) => {
+          const limits = buildLimitsFromOpts(opts);
 
           if (Object.keys(limits).length === 0) {
             console.error(
