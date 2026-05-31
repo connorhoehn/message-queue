@@ -3,6 +3,33 @@
 import { Command } from 'commander';
 import { httpGet, httpPost } from '../client.js';
 
+export interface RedrivePayload {
+  target_queue_name: string;
+  max_messages: number;
+}
+
+export function filterDlqQueues(queues: string[]): string[] {
+  return queues.filter((q) => q.includes('dlq') || q.includes('DLQ'));
+}
+
+export function formatDlqList(dlqQueues: string[]): string[] {
+  if (dlqQueues.length === 0) {
+    return ['No DLQ queues found (hint: queues containing "dlq" or "DLQ")'];
+  }
+  const lines: string[] = ['Dead-letter queues:'];
+  for (const queue of dlqQueues) {
+    lines.push(`  - ${queue}`);
+  }
+  return lines;
+}
+
+export function buildRedrivePayload(targetQueue: string, maxMessages: string): RedrivePayload {
+  return {
+    target_queue_name: targetQueue,
+    max_messages: parseInt(maxMessages, 10),
+  };
+}
+
 export const dlqCommand = new Command('dlq')
   .description('Manage dead-letter queues')
   .addCommand(
@@ -11,15 +38,8 @@ export const dlqCommand = new Command('dlq')
       .action(async () => {
         try {
           const response = (await httpGet('/api/v1/queues')) as { queues: string[] };
-          const dlqQueues = response.queues.filter((q) => q.includes('dlq') || q.includes('DLQ'));
-
-          if (dlqQueues.length === 0) {
-            console.log('No DLQ queues found (hint: queues containing "dlq" or "DLQ")');
-          } else {
-            console.log('Dead-letter queues:');
-            for (const queue of dlqQueues) {
-              console.log(`  - ${queue}`);
-            }
+          for (const line of formatDlqList(filterDlqQueues(response.queues))) {
+            console.log(line);
           }
         } catch (err) {
           console.error('Error:', err instanceof Error ? err.message : err);
@@ -71,10 +91,10 @@ export const dlqCommand = new Command('dlq')
             process.exit(1);
           }
 
-          const response = await httpPost(`/api/v1/queues/${dlq}/redrive`, {
-            target_queue_name: options.to,
-            max_messages: parseInt(options.maxMessages, 10),
-          });
+          const response = await httpPost(
+            `/api/v1/queues/${dlq}/redrive`,
+            buildRedrivePayload(options.to, options.maxMessages)
+          );
 
           console.log('Redrive completed:', JSON.stringify(response, null, 2));
         } catch (err) {
