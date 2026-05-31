@@ -3,6 +3,39 @@
 import { Command } from 'commander';
 import { httpGet, httpPost, httpDelete } from '../client.js';
 
+export interface SendOpts {
+  delay?: string;
+  groupId?: string;
+  dedupId?: string;
+}
+
+export interface ReceiveOpts {
+  maxMessages?: string;
+  visibilityTimeout?: string;
+  waitTime?: string;
+}
+
+export function buildSendRequest(
+  body: string,
+  opts: SendOpts,
+): Record<string, unknown> {
+  const request: Record<string, unknown> = {
+    message_body: body,
+  };
+  if (opts.delay) request.delay_seconds = parseInt(opts.delay, 10);
+  if (opts.groupId) request.message_group_id = opts.groupId;
+  if (opts.dedupId) request.message_deduplication_id = opts.dedupId;
+  return request;
+}
+
+export function buildReceiveQuery(opts: ReceiveOpts): string {
+  const params = new URLSearchParams();
+  if (opts.maxMessages) params.set('maxMessages', opts.maxMessages);
+  if (opts.visibilityTimeout) params.set('visibilityTimeout', opts.visibilityTimeout);
+  if (opts.waitTime) params.set('waitTimeSeconds', opts.waitTime);
+  return params.toString();
+}
+
 export const messagesCommand = new Command('messages')
   .description('Manage messages')
   .addCommand(
@@ -13,15 +46,9 @@ export const messagesCommand = new Command('messages')
       .option('--delay <seconds>', 'Delay in seconds')
       .option('--group-id <id>', 'Message group ID (for FIFO queues)')
       .option('--dedup-id <id>', 'Deduplication ID (for FIFO queues)')
-      .action(async (queue, body, options) => {
+      .action(async (queue, body, options: SendOpts) => {
         try {
-          const request: Record<string, unknown> = {
-            message_body: body,
-          };
-          if (options.delay) request.delay_seconds = parseInt(options.delay, 10);
-          if (options.groupId) request.message_group_id = options.groupId;
-          if (options.dedupId) request.message_deduplication_id = options.dedupId;
-
+          const request = buildSendRequest(body, options);
           const response = await httpPost(`/api/v1/queues/${queue}/messages`, request);
           console.log('Message sent:', JSON.stringify(response, null, 2));
         } catch (err) {
@@ -37,15 +64,9 @@ export const messagesCommand = new Command('messages')
       .option('--max-messages <count>', 'Maximum number of messages', '1')
       .option('--visibility-timeout <seconds>', 'Visibility timeout')
       .option('--wait-time <seconds>', 'Long polling wait time')
-      .action(async (queue, options) => {
+      .action(async (queue, options: ReceiveOpts) => {
         try {
-          const params = new URLSearchParams();
-          if (options.maxMessages) params.set('maxMessages', options.maxMessages);
-          if (options.visibilityTimeout)
-            params.set('visibilityTimeout', options.visibilityTimeout);
-          if (options.waitTime) params.set('waitTimeSeconds', options.waitTime);
-
-          const path = `/api/v1/queues/${queue}/messages?${params.toString()}`;
+          const path = `/api/v1/queues/${queue}/messages?${buildReceiveQuery(options)}`;
           const response = (await httpGet(path)) as { messages: unknown[] };
 
           if (response.messages.length === 0) {
