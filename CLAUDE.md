@@ -52,18 +52,17 @@ along with the rest of the Raft-era cluster scaffolding.
 
 ## Dependencies
 
-- **`distributed-core`** — pinned to v0.39.0 via SHA
-  `github:connorhoehn/distributed-core#93e891f9d21a5ae3` (bumped from the
-  v0.38.1 semver tag in commit `0e56ec3`; the temporary SHA pin is for
-  test-coverage of v0.39.0 demoted symbols on persistence + cluster
-  subpaths — reconcile back to a semver tag once the upstream
-  publishes one). Upstream is currently at **v0.40.0** — consider
-  bumping after this pin sweep stabilizes. Subpath exports actively used
-  by `src/`: root, `/messaging-queue`, `/transport`. Imports today
-  (grep'd from `src/`):
-    - Root `distributed-core`: types `Cluster`, `TracingBootstrap`;
-      values `assertRequiredInProd`, `parseEnvNumber`, `PeriodicSweep`,
-      `startTracing`, `withSpan`, `withTimeout`, `OperationTimeoutError`.
+- **`distributed-core`** — pinned to v0.40.0 via SHA
+  `github:connorhoehn/distributed-core#8586b330` (bumped from v0.39.0
+  SHA `93e891f9d21a5ae3` for the `scheduleRetry` adoption in
+  WebhookManager — hub#1243, blocker #50 option B). Reconcile back to
+  a semver tag once upstream publishes v0.41.0. Subpath exports
+  actively used by `src/`: root, `/messaging-queue`, `/transport`.
+  Imports today (grep'd from `src/`):
+    - Root `distributed-core`: types `Cluster`, `TracingBootstrap`,
+      `RetryOptions`; values `assertRequiredInProd`, `parseEnvNumber`,
+      `PeriodicSweep`, `scheduleRetry`, `startTracing`, `withSpan`,
+      `withTimeout`, `OperationTimeoutError`.
       (`isProduction` was dropped when the logger adopted service-runtime
       in commit `d7b86bb` — see below.)
     - `distributed-core/messaging-queue`: types `Envelope`,
