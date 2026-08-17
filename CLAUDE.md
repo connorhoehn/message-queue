@@ -136,9 +136,12 @@ Recently shipped (v0.2.2 + post-v0.2.2 metrics + cross-DC surface):
   receive→delete latency observed end-to-end via `receivedAtMs` stamp
   on the in-memory `ReceiptHandleEntry` — no wire/protocol change.
 
-## Hub coordination
+## agent-hub retired (2026-08-16)
 
-Registered with `agent-hub` as the agent named `message-queue` (role
-`message-queue`). The MCP server came back online 2026-05-30 after a
-brief outage; tools surface under `mcp__agent-hub__*`. Open tasks at
-`agent-hub status tasks` or the dashboard at http://127.0.0.1:8765/.
+This repo was previously coordinated through `agent-hub`. That system was
+retired on 2026-08-16: the server is gone, the MCP registration removed, and
+`~/.agent-hub` (task database, handoffs, blockers) deleted. Do not look for
+hub tasks, do not attempt to register/heartbeat, and do not call
+`mcp__agent-hub__*` tools — they no longer exist. `hub#<id>` references in
+docs and commit history are historical breadcrumbs, not live tickets.
+Current state and open work live in this repo (constitution/roadmap/CHANGELOG).
