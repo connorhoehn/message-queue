@@ -51,7 +51,7 @@
     "ajv-formats": "^3.0.1",
     "commander": "^12.0.0",
     "cors": "^2.8.5",
-    "distributed-core": "github:connorhoehn/distributed-core#6d980ce55033a9fb3a040d2268a0e8231f57b1e8",
+    "distributed-core": "github:connorhoehn/distributed-core#b6f38f57b781a8bf74ff9e31a35b6062f7193dc9",
     "express": "^4.19.2",
     "ioredis": "^5.11.0",
     "pino": "^9.0.0",
