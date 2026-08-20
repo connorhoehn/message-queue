@@ -16,9 +16,8 @@ import {
 import { metricsCollector } from './metrics.js';
 import { BackpressureError } from '../services/BackpressureError.js';
 import { QueueDepthExceededError } from '../services/QueueDepthExceededError.js';
+import { emitAdminAudit } from './audit-emit.js';
 import { auditLog } from '../services/AuditLog.js';
-import type { Request } from 'express';
-import logger from '../logger.js';
 import {
   applySchemaValidation,
   SchemaValidationError,
@@ -45,36 +44,6 @@ export interface QueueRoutesOptions {
    * mount but report an empty pair list.
    */
   replicationServices?: Map<string, CrossDCReplicationService>;
-}
-
-// ---------------------------------------------------------------------------
-// Internal audit helper — fire-and-forget, never throws.
-// ---------------------------------------------------------------------------
-
-function actorFromRequest(req: Request): string {
-  return (
-    (req.headers['x-client-id'] as string | undefined) ??
-    (req.headers['x-api-key'] as string | undefined) ??
-    'unknown'
-  );
-}
-
-function emitAdminAudit(
-  req: Request,
-  operation: string,
-  target_resource: string,
-  extra: { old_value?: unknown; new_value?: unknown } = {},
-): void {
-  try {
-    auditLog.log({
-      client_id: actorFromRequest(req),
-      operation,
-      target_resource,
-      ...extra,
-    });
-  } catch (e) {
-    logger.warn({ operation, err: e }, 'audit emit failed (non-fatal)');
-  }
 }
 
 export function createQueueRoutes(
