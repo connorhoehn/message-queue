@@ -3,7 +3,7 @@
 import http from 'http';
 import { jest } from '@jest/globals';
 import { WebSocketServer } from 'ws';
-import { metricsCollector } from '../../api/metrics.js';
+import type { MetricsPort } from '../MetricsPort.js';
 import type { QueueService } from '../QueueService.js';
 import type { QueueInstance } from '../QueueInstance.js';
 
@@ -89,17 +89,38 @@ function makeQueueInstance(): Partial<QueueInstance> & { on: jest.Mock; removeLi
 }
 
 // ---------------------------------------------------------------------------
-// Patch missing WS metrics on the shared metricsCollector singleton
-// so WebSocketService doesn't throw on unknown method calls.
+// Fake MetricsPort — injected into WebSocketService instead of mutating
+// the api/metrics singleton. Lives at module scope so each test can read
+// the spies set up in beforeEach.
 // ---------------------------------------------------------------------------
-function patchMetrics() {
-  const mc = metricsCollector as any;
-  mc.setWsConnectionsActive = jest.fn();
-  mc.setWsSubscriptionsActive = jest.fn();
-  mc.setWsSubscribersForQueue = jest.fn();
-  mc.incrementWsAcks = jest.fn();
-  mc.incrementWsMessagesPushed = jest.fn();
+type FakeMetrics = MetricsPort & {
+  setWsConnectionsActive: jest.Mock;
+  setWsSubscriptionsActive: jest.Mock;
+  setWsSubscribersForQueue: jest.Mock;
+  incrementWsAcks: jest.Mock;
+  incrementWsMessagesPushed: jest.Mock;
+};
+
+function makeFakeMetrics(): FakeMetrics {
+  const noop = (..._args: any[]) => {};
+  return {
+    setWsConnectionsActive: jest.fn(noop),
+    setWsSubscriptionsActive: jest.fn(noop),
+    setWsSubscribersForQueue: jest.fn(noop),
+    incrementWsAcks: jest.fn(noop),
+    incrementWsMessagesPushed: jest.fn(noop),
+    // Unused on WS path — pin to no-ops so the object satisfies MetricsPort.
+    incrementAuditEntries: jest.fn(noop),
+    incrementAuditFailures: jest.fn(noop),
+    incrementRedriveTotal: jest.fn(noop),
+    incrementBackpressureEmitted: jest.fn(noop),
+    incrementConsumerGroupRebalance: jest.fn(noop),
+    setConsumerGroupActiveMembers: jest.fn(noop),
+    setConsumerGroupCommittedOffset: jest.fn(noop),
+  } as FakeMetrics;
 }
+
+let metricsFake: FakeMetrics;
 
 // ---------------------------------------------------------------------------
 // Factory: create a WebSocketService with an unlistened HTTP server.
@@ -108,7 +129,10 @@ function patchMetrics() {
 function buildService(qs?: QueueService, opts: { fanout?: any } = {}) {
   const server = http.createServer();
   const queueService = qs ?? makeQueueService();
-  const service = new WebSocketService(server, queueService, { fanout: opts.fanout ?? null });
+  const service = new WebSocketService(server, queueService, {
+    fanout: opts.fanout ?? null,
+    metrics: metricsFake,
+  });
 
   // Grab the internal WebSocketServer to inject fake connections.
   const wss: WebSocketServer = (service as any).wss;
@@ -126,7 +150,7 @@ function buildService(qs?: QueueService, opts: { fanout?: any } = {}) {
 // ---------------------------------------------------------------------------
 
 beforeEach(() => {
-  patchMetrics();
+  metricsFake = makeFakeMetrics();
   jest.useFakeTimers();
   mockStopHeartbeat.mockClear();
   mockAttachWsHeartbeat.mockClear();
@@ -158,16 +182,16 @@ describe('connection lifecycle', () => {
   it('updates connection count metric on connect', () => {
     const { connect } = buildService();
     connect();
-    expect((metricsCollector as any).setWsConnectionsActive).toHaveBeenCalled();
+    expect(metricsFake.setWsConnectionsActive).toHaveBeenCalled();
   });
 
   it('updates connection count metric on disconnect', () => {
     const { connect } = buildService();
     const ws = connect();
 
-    (metricsCollector as any).setWsConnectionsActive.mockClear();
+    metricsFake.setWsConnectionsActive.mockClear();
     ws.emit('close');
-    expect((metricsCollector as any).setWsConnectionsActive).toHaveBeenCalled();
+    expect(metricsFake.setWsConnectionsActive).toHaveBeenCalled();
   });
 
   it('handles disconnect of client with no subscription gracefully', () => {
@@ -274,7 +298,7 @@ describe('subscribe', () => {
     const ws = connect();
 
     ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'my-queue' }));
-    expect((metricsCollector as any).setWsSubscriptionsActive).toHaveBeenCalledWith(1);
+    expect(metricsFake.setWsSubscriptionsActive).toHaveBeenCalledWith(1);
   });
 
   it('starts a poller for the queue on first subscriber', () => {
@@ -370,10 +394,10 @@ describe('unsubscribe', () => {
     const ws = connect();
 
     ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q' }));
-    (metricsCollector as any).setWsSubscriptionsActive.mockClear();
+    metricsFake.setWsSubscriptionsActive.mockClear();
 
     ws.emit('message', JSON.stringify({ type: 'unsubscribe', queueName: 'q' }));
-    expect((metricsCollector as any).setWsSubscriptionsActive).toHaveBeenCalledWith(0);
+    expect(metricsFake.setWsSubscriptionsActive).toHaveBeenCalledWith(0);
   });
 });
 
@@ -389,7 +413,7 @@ describe('per-queue subscriber gauge', () => {
     const ws = connect();
 
     ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q1' }));
-    expect((metricsCollector as any).setWsSubscribersForQueue).toHaveBeenCalledWith('q1', 1);
+    expect(metricsFake.setWsSubscribersForQueue).toHaveBeenCalledWith('q1', 1);
   });
 
   it('records per-queue count for multiple concurrent subscribers', () => {
@@ -402,7 +426,7 @@ describe('per-queue subscriber gauge', () => {
     wsA.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q1' }));
     wsB.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q1' }));
 
-    expect((metricsCollector as any).setWsSubscribersForQueue).toHaveBeenLastCalledWith('q1', 2);
+    expect(metricsFake.setWsSubscribersForQueue).toHaveBeenLastCalledWith('q1', 2);
   });
 
   it('drops per-queue count to 0 on unsubscribe', () => {
@@ -412,10 +436,10 @@ describe('per-queue subscriber gauge', () => {
     const ws = connect();
 
     ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q1' }));
-    (metricsCollector as any).setWsSubscribersForQueue.mockClear();
+    metricsFake.setWsSubscribersForQueue.mockClear();
 
     ws.emit('message', JSON.stringify({ type: 'unsubscribe', queueName: 'q1' }));
-    expect((metricsCollector as any).setWsSubscribersForQueue).toHaveBeenCalledWith('q1', 0);
+    expect(metricsFake.setWsSubscribersForQueue).toHaveBeenCalledWith('q1', 0);
   });
 
   it('drops per-queue count to 0 on disconnect of last subscriber', () => {
@@ -425,10 +449,10 @@ describe('per-queue subscriber gauge', () => {
     const ws = connect();
 
     ws.emit('message', JSON.stringify({ type: 'subscribe', queueName: 'q1' }));
-    (metricsCollector as any).setWsSubscribersForQueue.mockClear();
+    metricsFake.setWsSubscribersForQueue.mockClear();
 
     ws.emit('close');
-    expect((metricsCollector as any).setWsSubscribersForQueue).toHaveBeenCalledWith('q1', 0);
+    expect(metricsFake.setWsSubscribersForQueue).toHaveBeenCalledWith('q1', 0);
   });
 });
 

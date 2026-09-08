@@ -181,7 +181,10 @@ describe('QueueAuditLog', () => {
 
   it('increments auditEntries on successful append', async () => {
     const { store } = makeRecordingStore();
-    const log = new QueueAuditLog({ store });
+    // hub#1254: pass the api-layer metricsCollector explicitly as the
+    // MetricsPort so the assertion below reads the same counter the log
+    // bumps.
+    const log = new QueueAuditLog({ store, metrics: metricsCollector });
     const key = 'enqueue queue';
     const before = metricsCollector.getMetrics().auditEntries.get(key) ?? 0;
 
@@ -198,7 +201,7 @@ describe('QueueAuditLog', () => {
       async list() { return []; },
       async clear() {},
     };
-    const log = new QueueAuditLog({ store: failing });
+    const log = new QueueAuditLog({ store: failing, metrics: metricsCollector });
     const key = 'dequeue store_error';
     const before = metricsCollector.getMetrics().auditFailures.get(key) ?? 0;
 

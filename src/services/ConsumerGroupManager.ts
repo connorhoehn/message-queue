@@ -23,7 +23,7 @@ import {
 import { PeriodicSweep } from 'distributed-core';
 import { loadConfig } from '../config.js';
 import logger from '../logger.js';
-import { metricsCollector } from '../api/metrics.js';
+import { type MetricsPort, getDefaultMetricsPort } from './MetricsPort.js';
 import { webhookManager } from './WebhookManager.js';
 import type { ConsumerOffsetStore } from '../storage/ConsumerOffsetStore.js';
 import { InMemoryConsumerOffsetStore } from '../storage/InMemoryConsumerOffsetStore.js';
@@ -44,6 +44,14 @@ export interface ConsumerGroupManagerOptions {
    * the factory, committed offsets survive a restart.
    */
   consumerOffsets?: ConsumerOffsetStore;
+  /**
+   * Metrics sink for consumer-group rebalance / active-member / committed-
+   * offset counters. When omitted, resolves lazily to whatever
+   * `setDefaultMetricsPort` has been wired with at the application
+   * boundary (see `src/services/MetricsPort.ts`). Tests can pass a fake
+   * to assert on the bump.
+   */
+  metrics?: MetricsPort;
 }
 
 /**
@@ -116,6 +124,7 @@ export class ConsumerGroupManager {
   // Not readonly so setConsumerOffsets() can hot-swap at boot.
   private consumerOffsets: ConsumerOffsetStore;
   private dcOffsetStore: DcOffsetStore;
+  private readonly explicitMetrics?: MetricsPort;
   private readonly sessionTimeoutMs = 30000; // 30 seconds
   // Track last heartbeat time for session timeout detection
   private readonly heartbeatTracker = new Map<string, Map<string, number>>(); // groupId -> consumerId -> lastHeartbeatMs
@@ -124,6 +133,7 @@ export class ConsumerGroupManager {
   constructor(opts: ConsumerGroupManagerOptions = {}) {
     this.consumerOffsets = opts.consumerOffsets ?? new InMemoryConsumerOffsetStore();
     this.dcOffsetStore = new OffsetStoreAdapter(this.consumerOffsets);
+    this.explicitMetrics = opts.metrics;
     // Start periodic session timeout check
     this.sessionTimeoutSweep = new PeriodicSweep({
       intervalMs: 5000,
@@ -131,6 +141,13 @@ export class ConsumerGroupManager {
       onError: (err) => logger.warn({ err }, 'session timeout check failed'),
     });
     this.sessionTimeoutSweep.start();
+  }
+
+  // Lazy resolution mirrors AuditLog / QueueAuditLog — lets server/index.ts
+  // wire setDefaultMetricsPort after this module is imported, without
+  // forcing every construction site to pass a port explicitly.
+  private get metrics(): MetricsPort {
+    return this.explicitMetrics ?? getDefaultMetricsPort();
   }
 
   /**
@@ -192,11 +209,11 @@ export class ConsumerGroupManager {
     this.heartbeatTracker.get(groupId)!.set(consumerId, Date.now());
 
     // Increment rebalance metric (join triggers rebalance in distributed-core)
-    metricsCollector.incrementConsumerGroupRebalance(groupId);
+    this.metrics.incrementConsumerGroupRebalance(groupId);
 
     // Update active-member gauge.
     const membershipAfterJoin = group.current();
-    metricsCollector.setConsumerGroupActiveMembers(groupId, membershipAfterJoin.members.length);
+    this.metrics.setConsumerGroupActiveMembers(groupId, membershipAfterJoin.members.length);
 
     logger.info(
       { group_id: groupId, consumer_id: consumerId, partitions: result.partitions },
@@ -251,14 +268,14 @@ export class ConsumerGroupManager {
     }
 
     // Increment rebalance metric (leave triggers rebalance in distributed-core)
-    metricsCollector.incrementConsumerGroupRebalance(groupId);
+    this.metrics.incrementConsumerGroupRebalance(groupId);
 
     logger.info({ group_id: groupId, consumer_id: consumerId }, 'Consumer left group');
 
     // Check if group is now empty and clean up
     const membership = group.current();
     // Update active-member gauge (0 if group will be dropped).
-    metricsCollector.setConsumerGroupActiveMembers(groupId, membership.members.length);
+    this.metrics.setConsumerGroupActiveMembers(groupId, membership.members.length);
     if (membership.members.length === 0) {
       await group.drop();
       this.groups.delete(groupId);
@@ -298,7 +315,7 @@ export class ConsumerGroupManager {
     await this.dcOffsetStore.commit(groupId, String(partition), offset);
     // Update committed-offset gauge keyed by (group, partition). Using partition
     // as the queue label keeps cardinality bounded (fixed partition count).
-    metricsCollector.setConsumerGroupCommittedOffset(groupId, String(partition), offset);
+    this.metrics.setConsumerGroupCommittedOffset(groupId, String(partition), offset);
     logger.debug({ group_id: groupId, partition, offset }, 'Offset committed');
   }
 

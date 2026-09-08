@@ -18,7 +18,11 @@ describe('DelayedSweeper error handling', () => {
       content_based_deduplication: false,
     };
     batchedQueue = new InMemoryBatchedQueue();
-    queue = new QueueInstance(config, batchedQueue);
+    // Inject the real metrics collector so the test can assert against
+    // its in-memory counters. After the MetricsPort port (hub#1317) the
+    // default port is a Noop unless server/index.ts wires it, so without
+    // explicit injection these assertions would see zero bumps.
+    queue = new QueueInstance(config, batchedQueue, undefined, undefined, metricsCollector);
   });
 
   afterEach(async () => {

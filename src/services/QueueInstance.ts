@@ -46,10 +46,11 @@ import { EventEmitter } from 'events';
 import { withSpan, PeriodicSweep } from 'distributed-core';
 import { type Span } from '@opentelemetry/api';
 import logger from '../logger.js';
-import { metricsCollector } from '../api/metrics.js';
+import { type MetricsPort, getDefaultMetricsPort } from './MetricsPort.js';
 import { InMemoryLeaseStore } from '../storage/InMemoryLeaseStore.js';
 import type { LeaseRecord, LeaseStore } from '../storage/LeaseStore.js';
 import type { SchemaValidator } from './SchemaValidator.js';
+import { FifoGroupLockManager } from './FifoGroupLockManager.js';
 
 /**
  * Max long-poll wait time. Matches AWS SQS' 20s ceiling so consumers can
@@ -127,15 +128,13 @@ export class QueueInstance {
   private delayedStore: DelayedStore<InternalMessage>;
   private delayedSweeper: DelayedSweeper<InternalMessage>;
   private deadLetterQueue?: DeadLetterQueue<InternalMessage>;
-  private fifoGroupLocks: Map<string, boolean> = new Map(); // group_id -> locked
-  // Serializes concurrent FIFO receive scans so nack-unshift interleaving
-  // cannot corrupt per-group ordering (SQS FIFO semantics).
-  private fifoReceiveMutex: Promise<void> = Promise.resolve();
+  private readonly fifoLocks = new FifoGroupLockManager();
   private dlqCallback?: (envelope: Envelope<InternalMessage>) => Promise<void>;
   private readonly leaseSweep: PeriodicSweep;
   private isShuttingDown = false;
   private readonly leaseStore: LeaseStore;
   private readonly schemaValidator?: SchemaValidator;
+  private readonly explicitMetrics?: MetricsPort;
   // Idempotent producer state: tracks last sequence per producer_id
   readonly producerStates = new Map<string, ProducerState>();
 
@@ -178,16 +177,26 @@ export class QueueInstance {
     return this.config;
   }
 
+  // Lazy resolution mirrors AuditLog / ConsumerGroupManager /
+  // WebSocketService — lets server/index.ts wire setDefaultMetricsPort
+  // after this module is imported, without forcing every construction
+  // site to pass a port explicitly.
+  private get metrics(): MetricsPort {
+    return this.explicitMetrics ?? getDefaultMetricsPort();
+  }
+
   constructor(
     config: QueueConfiguration,
     batchedQueue: BatchedQueue<InternalMessage>,
     schemaValidator?: SchemaValidator | null,
     leaseStore?: LeaseStore,
+    metrics?: MetricsPort,
   ) {
     this.config = config;
     this.batchedQueue = batchedQueue;
     this.leaseStore = leaseStore ?? new InMemoryLeaseStore();
     this.schemaValidator = schemaValidator ?? undefined;
+    this.explicitMetrics = metrics;
     if (schemaValidator && config.message_schema) {
       // P4.2: propagate config-level enforce flag (default false =
       // advisory). Operators can flip to enforcement either at queue
@@ -210,11 +219,11 @@ export class QueueInstance {
         // aged into the active window (wave20-b).
         await this.fanOutToGroups(env);
         this.waitEmitter.emit('message-available');
-        metricsCollector.incrementDelayedMessagesPromoted();
+        this.metrics.incrementDelayedMessagesPromoted();
       },
       onPromoteError: (err: unknown) => {
         logger.warn({ err, queue: this.config.queue_name }, 'Delayed message promotion failed; will retry');
-        metricsCollector.incrementDelayedSweeperErrors();
+        this.metrics.incrementDelayedSweeperErrors();
       },
       intervalMs: 1000,
       batchSize: 100,
@@ -352,8 +361,8 @@ export class QueueInstance {
       const ratio = originalSize / compressedSize;
 
       // Track compression metrics
-      metricsCollector.incrementCounter('mq_messages_compressed_total', 1);
-      metricsCollector.setGauge('mq_compression_ratio', ratio);
+      this.metrics.incrementCounter('mq_messages_compressed_total', 1);
+      this.metrics.setGauge('mq_compression_ratio', ratio);
 
       logger.debug(
         { message_id, originalSize, compressedSize, ratio: ratio.toFixed(2) },
@@ -643,7 +652,7 @@ export class QueueInstance {
         expiredMessageIds.push(id);
         // Clear FIFO group lock so the next receive can pick up messages from this group
         if (lease.envelope.groupId) {
-          this.fifoGroupLocks.delete(lease.envelope.groupId);
+          this.fifoLocks.release(lease.envelope.groupId);
         }
       }
     }
@@ -972,15 +981,10 @@ export class QueueInstance {
     // while preserving queue order. For standard queues, lease the batch at once.
     let leases: Array<BatchLease<InternalMessage>>;
     if (this.config.fifo_queue) {
-      // Acquire mutex so concurrent receivers don't interleave nack-unshifts,
-      // which would corrupt per-group ordering.
-      let release!: () => void;
-      const prev = this.fifoReceiveMutex;
-      this.fifoReceiveMutex = new Promise<void>((r) => { release = r; });
-      await prev;
-
-      try {
-        leases = [];
+      // Mutex serializes concurrent receivers so nack-unshifts don't
+      // interleave and corrupt per-group ordering.
+      leases = await this.fifoLocks.withReceiveMutex(async () => {
+        const acquired: Array<BatchLease<InternalMessage>> = [];
         const bq = this.batchedQueue as any;
         const pendingCount = bq.pendingCount?.() ?? bq.pending?.length ?? 0;
         const skipped: Array<BatchLease<InternalMessage>> = [];
@@ -990,9 +994,9 @@ export class QueueInstance {
         // a snapshot we would treat the just-unlocked group as available and
         // could lease a later message from it while its earlier message is
         // still finishing delete, violating per-group send order.
-        const lockedAtStart = new Set(this.fifoGroupLocks.keys());
+        const lockedAtStart = this.fifoLocks.snapshotLocked();
 
-        for (let i = 0; i < pendingCount && leases.length < maxMessages; i++) {
+        for (let i = 0; i < pendingCount && acquired.length < maxMessages; i++) {
           const batch = await this.batchedQueue.leaseBatch('worker', {
             maxMessages: 1,
             durationMs: visibilityTimeout * 1000,
@@ -1009,19 +1013,18 @@ export class QueueInstance {
           }
 
           if (gid) {
-            this.fifoGroupLocks.set(gid, true);
+            this.fifoLocks.acquire(gid);
             processedGroups.add(gid);
           }
-          leases.push(lease);
+          acquired.push(lease);
         }
 
         // Return skipped messages to the queue in reverse order to preserve ordering
         for (let i = skipped.length - 1; i >= 0; i--) {
           await this.batchedQueue.nackBatch([skipped[i]], { retry: true });
         }
-      } finally {
-        release();
-      }
+        return acquired;
+      });
     } else {
       leases = [...await this.batchedQueue.leaseBatch('worker', {
         maxMessages,
@@ -1081,7 +1084,7 @@ export class QueueInstance {
                 totalAttempts: approximate_receive_count,
               });
             }
-            metricsCollector.incrementDlqRouted(
+            this.metrics.incrementDlqRouted(
               this.config.queue_name,
               'max_receive_count_exceeded',
             );
@@ -1233,7 +1236,7 @@ export class QueueInstance {
     const receivedAtMs = entry.receivedAtMs;
     this.receiptHandles.delete(receipt_handle);
     if (receivedAtMs !== undefined) {
-      metricsCollector.observeMessageProcessingDuration(Date.now() - receivedAtMs);
+      this.metrics.observeMessageProcessingDuration(Date.now() - receivedAtMs);
     }
 
     // Release FIFO group lock AFTER the inflight removal. Releasing earlier
@@ -1241,7 +1244,7 @@ export class QueueInstance {
     // in flight — a concurrent receive scan sees the group as free and can
     // lease a later message from it out of per-group order.
     if (this.config.fifo_queue && internalMessage.message_group_id) {
-      this.fifoGroupLocks.delete(internalMessage.message_group_id);
+      this.fifoLocks.release(internalMessage.message_group_id);
     }
 
     // Phase 2: release durable lease. Non-fatal on failure — TTL is the
@@ -1291,7 +1294,7 @@ export class QueueInstance {
     handles!.delete(receipt_handle);
     this.receiptHandleToGroup.delete(receipt_handle);
     if (receivedAtMs !== undefined) {
-      metricsCollector.observeMessageProcessingDuration(Date.now() - receivedAtMs);
+      this.metrics.observeMessageProcessingDuration(Date.now() - receivedAtMs);
     }
 
     logger.debug(
@@ -1596,27 +1599,7 @@ export class QueueInstance {
    */
   auditFifoGroupLocks(): number {
     const bq = this.batchedQueue as any;
-    const inflight: Map<string, any> | undefined = bq.inflight;
-    if (!inflight) {
-      const cleared = this.fifoGroupLocks.size;
-      this.fifoGroupLocks.clear();
-      return cleared;
-    }
-    let cleared = 0;
-    for (const [groupId] of this.fifoGroupLocks) {
-      let hasInflight = false;
-      for (const [, lease] of inflight) {
-        if (lease.envelope.groupId === groupId) {
-          hasInflight = true;
-          break;
-        }
-      }
-      if (!hasInflight) {
-        this.fifoGroupLocks.delete(groupId);
-        cleared++;
-      }
-    }
-    return cleared;
+    return this.fifoLocks.audit(bq.inflight);
   }
 
   setDlqCallback(cb: (envelope: Envelope<InternalMessage>) => Promise<void>): void {

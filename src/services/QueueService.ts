@@ -49,7 +49,7 @@ import { webhookManager } from './WebhookManager.js';
 import type { WebhookEventType, WebhookSubscription } from '../types/index.js';
 import { BackpressureError } from './BackpressureError.js';
 import { QueueDepthExceededError, computeRetryAfter } from './QueueDepthExceededError.js';
-import { metricsCollector } from '../api/metrics.js';
+import { type MetricsPort, getDefaultMetricsPort } from './MetricsPort.js';
 import { queueAuditLog } from './QueueAuditLog.js';
 
 /**
@@ -109,6 +109,13 @@ export interface QueueServiceOptions {
    * works).
    */
   queueMetadataStore?: QueueMetadataStore;
+  /**
+   * Metrics port for backpressure / redrive counter bumps. Defaults to
+   * whatever `setDefaultMetricsPort` has been wired with at the
+   * application boundary (see `src/services/MetricsPort.ts`). Tests can
+   * pass a fake to assert on the bump.
+   */
+  metrics?: MetricsPort;
 }
 
 export class QueueService {
@@ -122,6 +129,15 @@ export class QueueService {
   private readonly useDurableMetadata: boolean;
   /** Shared schema registry: one instance shared across all QueueInstances. */
   private readonly schemaValidator: SchemaValidator;
+  private readonly explicitMetrics?: MetricsPort;
+
+  // Lazy resolution mirrors QueueAuditLog — see comment there. Lets the
+  // server/index.ts boot path wire `setDefaultMetricsPort` after this
+  // module is imported, without forcing every construction site to
+  // pass a port explicitly.
+  private get metrics(): MetricsPort {
+    return this.explicitMetrics ?? getDefaultMetricsPort();
+  }
 
   constructor(opts: QueueServiceOptions = {}) {
     this.messageStore = opts.messageStore ?? new InMemoryMessageStore();
@@ -129,6 +145,7 @@ export class QueueService {
     this.dlqStore = opts.dlqStore ?? new InMemoryDlqStore();
     this.queueMetadataStore =
       opts.queueMetadataStore ?? new InMemoryQueueMetadataStore();
+    this.explicitMetrics = opts.metrics;
     // The InMemoryMessageStore is a no-op so we can skip the durable
     // wrapper entirely when it's selected — keeps the hot path
     // byte-identical for backwards-compat.
@@ -992,9 +1009,9 @@ export class QueueService {
     };
     try {
       await this.dlqStore.putAuditRecord(audit);
-      metricsCollector.incrementRedriveTotal(request.source_queue_name, 'success');
+      this.metrics.incrementRedriveTotal(request.source_queue_name, 'success');
     } catch (err) {
-      metricsCollector.incrementRedriveTotal(request.source_queue_name, 'error');
+      this.metrics.incrementRedriveTotal(request.source_queue_name, 'error');
       logger.warn({ err, audit }, 'Redrive audit write failed (non-fatal)');
     }
 
@@ -1064,7 +1081,7 @@ export class QueueService {
       1,
       Math.floor(config.backpressure_retry_after_seconds ?? 5),
     );
-    metricsCollector.incrementBackpressureEmitted(queueName);
+    this.metrics.incrementBackpressureEmitted(queueName);
     logger.warn(
       { queueName, depth, threshold, retryAfterSeconds },
       'Backpressure 429 — queue depth at/above threshold',

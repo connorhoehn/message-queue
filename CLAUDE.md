@@ -52,13 +52,16 @@ along with the rest of the Raft-era cluster scaffolding.
 
 ## Dependencies
 
-- **`distributed-core`** — pinned to v0.40.0 via SHA
-  `github:connorhoehn/distributed-core#8586b330` (bumped from v0.39.0
-  SHA `93e891f9d21a5ae3` for the `scheduleRetry` adoption in
-  WebhookManager — hub#1243, blocker #50 option B). Reconcile back to
-  a semver tag once upstream publishes v0.41.0. Subpath exports
-  actively used by `src/`: root, `/messaging-queue`, `/transport`.
-  Imports today (grep'd from `src/`):
+- **`distributed-core`** — pinned to v0.40.0+ via SHA
+  `github:connorhoehn/distributed-core#8586b330e4a2f8aae25281f1f2cea23d559129f5`
+  (bumped from the v0.39.0 SHA `93e891f9d21a5ae3` in hub#1297 to unblock
+  hub#1243 — adds `scheduleRetry` / `computeBackoffDelay` from DC commit
+  `4d8315ca`, needed for the WebhookManager retry-math alignment per DC
+  handoff #344). Upstream HEAD is past the v0.40.0 package.json marker
+  but has no v0.41.0 tag yet; reconcile back to a semver tag once the
+  upstream publishes one. Subpath exports actively used
+  by `src/`: root, `/messaging-queue`, `/transport`. Imports today
+  (grep'd from `src/`):
     - Root `distributed-core`: types `Cluster`, `TracingBootstrap`,
       `RetryOptions`; values `assertRequiredInProd`, `parseEnvNumber`,
       `PeriodicSweep`, `scheduleRetry`, `startTracing`, `withSpan`,

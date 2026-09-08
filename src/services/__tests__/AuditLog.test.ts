@@ -7,7 +7,10 @@
 // those + call `flush()` after a `log()` to observe the persisted
 // entry deterministically.
 
+import { jest } from '@jest/globals';
 import { AuditLog } from '../AuditLog.js';
+import type { AuditStore, AuditEntry } from '../../storage/AuditStore.js';
+import type { MetricsPort } from '../MetricsPort.js';
 
 describe('AuditLog', () => {
   let auditLog: AuditLog;
@@ -176,6 +179,57 @@ describe('AuditLog', () => {
     const entries = await auditLog.getEntries();
     expect(entries[0].old_value).toEqual({ visibility_timeout: 30 });
     expect(entries[0].new_value).toEqual({ visibility_timeout: 60 });
+  });
+
+  // hub#1294 — verify the MetricsPort-injection contract introduced when
+  // AuditLog stopped importing api/metrics directly.
+  describe('metrics port (hub#1294)', () => {
+    function makeFakeMetrics(): MetricsPort & {
+      entries: jest.Mock;
+      failures: jest.Mock;
+    } {
+      const entries = jest.fn();
+      const failures = jest.fn();
+      return {
+        entries,
+        failures,
+        incrementAuditEntries: entries as any,
+        incrementAuditFailures: failures as any,
+        incrementRedriveTotal: jest.fn() as any,
+        incrementBackpressureEmitted: jest.fn() as any,
+      };
+    }
+
+    it('bumps the injected port on successful put (operation prefix used as resource label)', async () => {
+      const metrics = makeFakeMetrics();
+      const log = new AuditLog({ metrics });
+      log.log({ client_id: 'c', operation: 'quota:set', target_resource: 'client-A' });
+      await log.flush();
+      // Allow the .then chain to drain
+      await new Promise((r) => setImmediate(r));
+      expect(metrics.entries).toHaveBeenCalledWith('quota:set', 'quota');
+      expect(metrics.failures).not.toHaveBeenCalled();
+    });
+
+    it('bumps the failure counter when the store rejects', async () => {
+      const metrics = makeFakeMetrics();
+      const failingStore: AuditStore = {
+        init: async () => {},
+        shutdown: async () => {},
+        put: async (_e: AuditEntry) => {
+          throw new Error('boom');
+        },
+        list: async () => [],
+        count: async () => 0,
+        clear: async () => {},
+      };
+      const log = new AuditLog({ store: failingStore, metrics });
+      log.log({ client_id: 'c', operation: 'queue.created', target_resource: 'q' });
+      await log.flush();
+      await new Promise((r) => setImmediate(r));
+      expect(metrics.failures).toHaveBeenCalledWith('queue.created', 'store_error');
+      expect(metrics.entries).not.toHaveBeenCalled();
+    });
   });
 
   it('should return entries in reverse chronological order (most recent first)', async () => {
