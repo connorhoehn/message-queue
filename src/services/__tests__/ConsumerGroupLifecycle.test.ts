@@ -128,6 +128,58 @@ describe('ConsumerGroupManager — ensureGroup / removeGroup / hasGroup', () => 
     expect(() => mgr.ensureGroup('grp-default')).not.toThrow();
     expect(mgr.hasGroup('grp-default')).toBe(true);
   });
+
+  test('listGroups returns empty array when no groups exist', () => {
+    const groups = mgr.listGroups();
+    expect(groups).toEqual([]);
+  });
+
+  test('listGroups returns all groups with correct consumer counts', () => {
+    mgr.ensureGroup('grp-list-1', 'range');
+    mgr.ensureGroup('grp-list-2', 'round-robin');
+
+    const groups = mgr.listGroups();
+    expect(groups).toHaveLength(2);
+
+    // Find each group and verify properties
+    const grp1 = groups.find(g => g.groupId === 'grp-list-1');
+    expect(grp1).toBeDefined();
+    expect(grp1!.consumerCount).toBe(0);
+    expect(grp1!.assignments).toEqual([]);
+
+    const grp2 = groups.find(g => g.groupId === 'grp-list-2');
+    expect(grp2).toBeDefined();
+    expect(grp2!.consumerCount).toBe(0);
+    expect(grp2!.assignments).toEqual([]);
+  });
+
+  test('listGroups includes assignments after consumers join', async () => {
+    mgr.ensureGroup('grp-assign', 'range');
+
+    // Join a consumer
+    await mgr.joinGroup('grp-assign', 'c-1', 'range');
+
+    const groups = mgr.listGroups();
+    expect(groups).toHaveLength(1);
+
+    const grp = groups[0];
+    expect(grp.groupId).toBe('grp-assign');
+    expect(grp.consumerCount).toBe(1);
+    expect(grp.assignments).toHaveLength(1);
+    expect(grp.assignments[0].consumer_id).toBe('c-1');
+    expect(grp.assignments[0].partitions.length).toBeGreaterThan(0);
+  });
+
+  test('listGroups excludes removed groups', async () => {
+    mgr.ensureGroup('grp-to-remove', 'range');
+    mgr.ensureGroup('grp-to-keep', 'range');
+
+    await mgr.removeGroup('grp-to-remove');
+
+    const groups = mgr.listGroups();
+    expect(groups).toHaveLength(1);
+    expect(groups[0].groupId).toBe('grp-to-keep');
+  });
 });
 
 // ─── QueueService integration tests ─────────────────────────────────────────

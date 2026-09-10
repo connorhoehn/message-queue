@@ -148,4 +148,14 @@ export function mountConsumerGroupRoutes(
       next(err);
     }
   });
+
+  // Consumer group: list all groups
+  router.get('/consumer-groups', async (_req, res, next) => {
+    try {
+      const groups = queueService.listConsumerGroups();
+      res.json({ groups });
+    } catch (err) {
+      next(err);
+    }
+  });
 }
