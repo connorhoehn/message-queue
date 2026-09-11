@@ -14,6 +14,95 @@ import {
 } from 'distributed-core/transport';
 import type { RedisFanoutAdapter } from '../messaging/RedisFanoutAdapter.js';
 
+// WeakMap to store the waitEmitter handler reference on queue objects,
+// avoiding the (queue as any).__wsHandler pattern.
+const queueWsHandler = new WeakMap<object, () => Promise<void>>();
+
+// ── WebSocket protocol types ───────────────────────────────────────────
+
+interface WsIncomingMessage {
+  type: string;
+}
+
+interface WsSubscribeMessage extends WsIncomingMessage {
+  type: 'subscribe';
+  queueName: string;
+  acknowledgmentEnabled?: boolean;
+}
+
+interface WsUnsubscribeMessage extends WsIncomingMessage {
+  type: 'unsubscribe';
+  queueName: string;
+}
+
+interface WsAckMessage extends WsIncomingMessage {
+  type: 'ack';
+  messageId: string;
+  receiptHandle: string;
+}
+
+interface WsOutboundConnected {
+  type: 'connected';
+  clientId: string;
+  timestamp: string;
+}
+
+interface WsOutboundPong {
+  type: 'pong';
+  timestamp: string;
+}
+
+interface WsOutboundError {
+  type: 'error';
+  message: string;
+}
+
+interface WsOutboundSubscribed {
+  type: 'subscribed';
+  queueName: string;
+  acknowledgmentEnabled: boolean;
+  timestamp: string;
+}
+
+interface WsOutboundUnsubscribed {
+  type: 'unsubscribed';
+  queueName: string;
+  timestamp: string;
+}
+
+interface WsOutboundAckConfirmed {
+  type: 'ack-confirmed';
+  messageId: string;
+  timestamp: string;
+}
+
+interface WsOutboundMessage {
+  type: 'message';
+  queueName: string;
+  message: {
+    message_id: string;
+    receipt_handle: string;
+    body: string;
+    attributes: Record<string, string>;
+    system_attributes: Record<string, unknown>;
+    sent_timestamp: number;
+  };
+  acknowledgmentRequired: boolean;
+  timestamp: string;
+}
+
+type WsOutbound =
+  | WsOutboundConnected
+  | WsOutboundPong
+  | WsOutboundError
+  | WsOutboundSubscribed
+  | WsOutboundUnsubscribed
+  | WsOutboundAckConfirmed
+  | WsOutboundMessage;
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any — Express IncomingMessage typed as any by ws library
+type IncomingHttpHeaders = any;
+
 interface QueueSubscription {
   queueName: string;
   clientId: string;
@@ -85,7 +174,7 @@ export class WebSocketService {
     return this.explicitMetrics ?? getDefaultMetricsPort();
   }
 
-  private handleConnection(ws: WebSocket, req: any) {
+  private handleConnection(ws: WebSocket, req: IncomingHttpHeaders) {
     const clientId = uuidv4();
     logger.info({ clientId, url: req.url }, 'WebSocket client connected');
 
@@ -104,7 +193,7 @@ export class WebSocketService {
     });
 
     ws.on('message', (data) => {
-      this.handleMessage(ws, clientId, data);
+      this.handleMessage(ws, clientId, Buffer.from(data as ArrayBuffer));
     });
 
     ws.on('close', () => {
@@ -121,7 +210,7 @@ export class WebSocketService {
     });
   }
 
-  private handleMessage(ws: WebSocket, clientId: string, data: any) {
+  private handleMessage(ws: WebSocket, clientId: string, data: Buffer) {
     try {
       const message = JSON.parse(data.toString());
 
@@ -147,7 +236,7 @@ export class WebSocketService {
     }
   }
 
-  private handleSubscribe(ws: WebSocket, clientId: string, message: any) {
+  private handleSubscribe(ws: WebSocket, clientId: string, message: WsSubscribeMessage) {
     const { queueName, acknowledgmentEnabled = false } = message;
 
     if (!queueName) {
@@ -185,7 +274,7 @@ export class WebSocketService {
           await this.pollQueue(queueName);
         };
         queue.waitEmitter.on('message-available', messageAvailableHandler);
-        (queue as any).__wsHandler = messageAvailableHandler;
+        queueWsHandler.set(queue, messageAvailableHandler);
         // Long-interval fallback for messages that arrive before subscription
         this.startQueuePoller(queueName, 5000);
 
@@ -224,13 +313,14 @@ export class WebSocketService {
         acknowledgmentEnabled,
         timestamp: new Date().toISOString(),
       });
-    } catch (error: any) {
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown error';
       logger.error({ clientId, queueName, error }, 'Failed to subscribe');
-      this.sendToClient(ws, { type: 'error', message: error.message });
+      this.sendToClient(ws, { type: 'error', message });
     }
   }
 
-  private handleUnsubscribe(ws: WebSocket, clientId: string, message: any) {
+  private handleUnsubscribe(ws: WebSocket, clientId: string, message: WsUnsubscribeMessage) {
     const { queueName } = message;
 
     if (!queueName) {
@@ -248,9 +338,9 @@ export class WebSocketService {
         if (subscribers.length === 0) {
           this.stopQueuePoller(queueName);
           const queue = this.queueService.getQueue(queueName);
-          if (queue && (queue as any).__wsHandler) {
-            queue.waitEmitter.removeListener('message-available', (queue as any).__wsHandler);
-            delete (queue as any).__wsHandler;
+          if (queue && queueWsHandler.has(queue)) {
+            queue.waitEmitter.removeListener('message-available', queueWsHandler.get(queue)!);
+            queueWsHandler.delete(queue);
           }
           this.detachFanout(queueName);
           this.subscriptions.delete(queueName);
@@ -274,7 +364,7 @@ export class WebSocketService {
     });
   }
 
-  private handleAck(ws: WebSocket, clientId: string, message: any) {
+  private handleAck(ws: WebSocket, clientId: string, message: WsAckMessage) {
     const { messageId, receiptHandle } = message;
 
     if (!messageId || !receiptHandle) {
@@ -332,9 +422,9 @@ export class WebSocketService {
           if (subscribers.length === 0) {
             this.stopQueuePoller(queueName);
             const queue = this.queueService.getQueue(queueName);
-            if (queue && (queue as any).__wsHandler) {
-              queue.waitEmitter.removeListener('message-available', (queue as any).__wsHandler);
-              delete (queue as any).__wsHandler;
+            if (queue && queueWsHandler.has(queue)) {
+              queue.waitEmitter.removeListener('message-available', queueWsHandler.get(queue)!);
+              queueWsHandler.delete(queue);
             }
             this.detachFanout(queueName);
             this.subscriptions.delete(queueName);
@@ -423,7 +513,7 @@ export class WebSocketService {
         body: message.body,
         attributes: message.attributes,
         system_attributes: message.system_attributes,
-        sent_timestamp: message.sent_timestamp,
+        sent_timestamp: Number(message.sent_timestamp),
       },
       acknowledgmentRequired: acknowledgmentEnabled,
       timestamp: new Date().toISOString(),
@@ -444,7 +534,7 @@ export class WebSocketService {
     }
   }
 
-  private sendToClient(ws: WebSocket, data: any) {
+  private sendToClient(ws: WebSocket, data: WsOutbound) {
     // wsSend no-ops when the socket is not OPEN, preventing "WebSocket is not
     // open" errors on concurrent close/send races.
     wsSend(ws, JSON.stringify(data));

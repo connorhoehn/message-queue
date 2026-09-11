@@ -118,6 +118,32 @@ interface ProducerState {
 
 const PRODUCER_STATE_TTL_MS = 300_000; // 5 minutes
 
+/**
+ * Minimal interface for the internal state that InMemoryBatchedQueue exposes
+ * but BatchedQueue<T> does not. We cast through this instead of `any` so the
+ * compiler catches shape changes in distributed-core.
+ */
+interface BatchedQueueInternalState<T = unknown> {
+  inflight: Map<string, BatchLease<T>>;
+  pending: Envelope<T>[] | undefined;
+  pendingCount(): number;
+  inflightCount(): number;
+}
+
+/**
+ * Safely cast a BatchedQueue to its internal state shape.
+ * Returns undefined if the cast fails (e.g. a different implementation).
+ */
+function batchedQueueInternalState<T>(
+  bq: BatchedQueue<T>,
+): BatchedQueueInternalState | undefined {
+  const candidate = bq as unknown as BatchedQueueInternalState;
+  if (candidate && typeof candidate.pendingCount === 'function' && typeof candidate.inflightCount === 'function') {
+    return candidate;
+  }
+  return undefined;
+}
+
 export class QueueInstance {
   private config: QueueConfiguration;
   private batchedQueue: BatchedQueue<InternalMessage>;
@@ -610,11 +636,11 @@ export class QueueInstance {
     if (immediateItems.length > 0) {
       const envelopes = immediateItems.map((item) => item.envelope);
       const result = await this.batchedQueue.enqueueBatch(envelopes);
-      const failedIds = new Set(result.failed.map((f: any) => f.id));
+      const failedIds = new Set(result.failed.map((f) => f.id));
 
       for (const item of immediateItems) {
         if (failedIds.has(item.envelope.id)) {
-          const batchFail = result.failed.find((f: any) => f.id === item.envelope.id);
+          const batchFail = result.failed.find((f) => f.id === item.envelope.id);
           failed.push({ id: item.id, sender_fault: false, code: 'EnqueueFailed', message: batchFail?.reason ?? 'Enqueue failed' });
         } else {
           successful.push({
@@ -639,16 +665,17 @@ export class QueueInstance {
 
   private recoverExpiredLeases(): void {
     const now = Date.now();
-    const bq = this.batchedQueue as any;
-    const inflight: Map<string, any> = bq.inflight;
+    const bq = batchedQueueInternalState(this.batchedQueue);
+    if (!bq) return;
+    const inflight: Map<string, BatchLease<InternalMessage>> = bq.inflight as Map<string, BatchLease<InternalMessage>>;
     if (!inflight) return;
 
     const expiredMessageIds: string[] = [];
     for (const [id, lease] of inflight) {
       if (lease.leaseExpiresAtMs <= now) {
         inflight.delete(id);
-        lease.envelope.attemptCount = (lease.envelope.attemptCount ?? 0) + 1;
-        bq.pending.push(lease.envelope);
+        (lease.envelope as { attemptCount?: number }).attemptCount = (lease.envelope.attemptCount ?? 0) + 1;
+        bq.pending!.push(lease.envelope);
         expiredMessageIds.push(id);
         // Clear FIFO group lock so the next receive can pick up messages from this group
         if (lease.envelope.groupId) {
@@ -985,8 +1012,8 @@ export class QueueInstance {
       // interleave and corrupt per-group ordering.
       leases = await this.fifoLocks.withReceiveMutex(async () => {
         const acquired: Array<BatchLease<InternalMessage>> = [];
-        const bq = this.batchedQueue as any;
-        const pendingCount = bq.pendingCount?.() ?? bq.pending?.length ?? 0;
+        const bq = batchedQueueInternalState(this.batchedQueue);
+        const pendingCount = bq?.pendingCount?.() ?? bq?.pending?.length ?? 0;
         const skipped: Array<BatchLease<InternalMessage>> = [];
 
         // Snapshot locked groups before the scan. A concurrent deleteMessage
@@ -1221,9 +1248,14 @@ export class QueueInstance {
     if (Date.now() > entry.expiresAtMs) {
       this.receiptHandles.delete(receipt_handle);
       // Best-effort durable cleanup.
-      await this.leaseStore
-        .release(this.config.queue_name, receipt_handle, entry.lease.workerId)
-        .catch(() => undefined);
+      try {
+        await this.leaseStore.release(this.config.queue_name, receipt_handle, entry.lease.workerId);
+      } catch (err) {
+        logger.warn(
+          { receipt_handle, message_id: entry.lease.envelope.body.message_id, queue: this.config.queue_name },
+          'Failed to release durable lease during expired receipt-handle cleanup',
+        );
+      }
       throw new Error('Receipt handle has expired');
     }
 
@@ -1348,9 +1380,14 @@ export class QueueInstance {
 
     // Release the old durable lease (we are about to issue a new one
     // with a fresh receipt_handle).
-    await this.leaseStore
-      .release(this.config.queue_name, receipt_handle, lease.workerId)
-      .catch(() => undefined);
+    try {
+      await this.leaseStore.release(this.config.queue_name, receipt_handle, lease.workerId);
+    } catch (err) {
+      logger.warn(
+        { receipt_handle, message_id: lease.envelope.body.message_id, queue: this.config.queue_name },
+        'Failed to release durable lease during visibility timeout extension',
+      );
+    }
 
     // Re-lease with new visibility timeout
     const newLeases = await this.batchedQueue.leaseBatch('worker', {
@@ -1396,9 +1433,9 @@ export class QueueInstance {
   async getQueueAttributes(
     _request: GetQueueAttributesRequest
   ): Promise<GetQueueAttributesResponse> {
-    const batchedQueue = this.batchedQueue as any;
-    const pendingCount = batchedQueue.pendingCount?.() ?? 0;
-    const inflightCount = batchedQueue.inflightCount?.() ?? 0;
+    const bq = batchedQueueInternalState(this.batchedQueue);
+    const pendingCount = bq?.pendingCount?.() ?? 0;
+    const inflightCount = bq?.inflightCount?.() ?? 0;
     const maxInflight = this.config.max_inflight_messages ?? 0;
     const saturationPct = maxInflight > 0
       ? ((inflightCount / maxInflight) * 100).toFixed(2)
@@ -1422,7 +1459,7 @@ export class QueueInstance {
   }
 
   approximateMessageCount(): number {
-    return (this.batchedQueue as any).pendingCount?.() ?? 0;
+    return batchedQueueInternalState(this.batchedQueue)?.pendingCount?.() ?? 0;
   }
 
   /**
@@ -1431,9 +1468,9 @@ export class QueueInstance {
    * capacity before accepting a new send.
    */
   totalMessageCount(): number {
-    const bq = this.batchedQueue as any;
-    const pending = bq.pendingCount?.() ?? 0;
-    const inflight = bq.inflightCount?.() ?? 0;
+    const bq = batchedQueueInternalState(this.batchedQueue);
+    const pending = bq?.pendingCount?.() ?? 0;
+    const inflight = bq?.inflightCount?.() ?? 0;
     return pending + inflight;
   }
 
@@ -1495,8 +1532,8 @@ export class QueueInstance {
 
     // InMemoryBatchedQueue doesn't expose a purge method
     // We need to drain all messages by leasing and completing them
-    const batchedQueue = this.batchedQueue as any;
-    const pendingCount = batchedQueue.pendingCount?.() ?? 0;
+    const bq = batchedQueueInternalState(this.batchedQueue);
+    const pendingCount = bq?.pendingCount?.() ?? 0;
 
     for (let i = 0; i < pendingCount; i += 100) {
       const leases = await this.batchedQueue.leaseBatch('purge', {
@@ -1533,12 +1570,13 @@ export class QueueInstance {
 
   deleteExpiredMessages(retentionMs: number): number {
     const cutoff = Date.now() - retentionMs;
-    const bq = this.batchedQueue as any;
-    const pending = bq.pending as Array<{ enqueuedAtMs?: number }> | undefined;
+    const bq = batchedQueueInternalState(this.batchedQueue);
+    if (!bq) return 0;
+    const pending = bq.pending;
     if (!Array.isArray(pending)) return 0;
     const before = pending.length;
     bq.pending = pending.filter((env) => (env.enqueuedAtMs ?? 0) >= cutoff);
-    return before - (bq.pending as Array<unknown>).length;
+    return before - bq.pending.length;
   }
 
   async shutdown(): Promise<void> {
@@ -1598,8 +1636,9 @@ export class QueueInstance {
    * operators can call this manually to unblock stuck groups.
    */
   auditFifoGroupLocks(): number {
-    const bq = this.batchedQueue as any;
-    return this.fifoLocks.audit(bq.inflight);
+    const bq = batchedQueueInternalState(this.batchedQueue);
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    return this.fifoLocks.audit(bq?.inflight as any);
   }
 
   setDlqCallback(cb: (envelope: Envelope<InternalMessage>) => Promise<void>): void {

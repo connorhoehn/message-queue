@@ -65,6 +65,7 @@ import {
   ScanCommand,
 } from '@aws-sdk/lib-dynamodb';
 import type { Envelope } from 'distributed-core/messaging-queue';
+import type { QueryCommandOutput, ScanCommandOutput } from '@aws-sdk/lib-dynamodb';
 import logger from '../logger.js';
 import type { QueueConfiguration } from '../types/index.js';
 import type { MessageStore } from './MessageStore.js';
@@ -242,7 +243,7 @@ export class DdbMessageStore implements MessageStore {
     const names: string[] = [];
     let exclusiveStartKey: Record<string, unknown> | undefined;
     do {
-      const out: any = await this.docClient.send(
+      const out: ScanCommandOutput = await this.docClient.send(
         new ScanCommand({
           TableName: this.tableName,
           FilterExpression: 'sk = :cfg',
@@ -267,7 +268,7 @@ export class DdbMessageStore implements MessageStore {
     const pk = this.pk(queueName);
     let exclusiveStartKey: Record<string, unknown> | undefined;
     do {
-      const out: any = await this.docClient.send(
+      const out: QueryCommandOutput = await this.docClient.send(
         new QueryCommand({
           TableName: this.tableName,
           KeyConditionExpression: 'pk = :pk',
@@ -275,8 +276,8 @@ export class DdbMessageStore implements MessageStore {
           ProjectionExpression: 'pk, sk',
           ExclusiveStartKey: exclusiveStartKey,
         }),
-      );
-      const items: Array<{ pk: string; sk: string }> = out.Items ?? [];
+      )
+      const items: Array<{ pk: string; sk: string }> = (out.Items ?? []).map((it) => ({ pk: it.pk as string, sk: it.sk as string }));
       // BatchWrite up to 25 deletes at a time.
       for (let i = 0; i < items.length; i += 25) {
         const chunk = items.slice(i, i + 25);
@@ -328,7 +329,7 @@ export class DdbMessageStore implements MessageStore {
     // the envelope id). Strategy: Query by pk + filter by an "id"
     // attribute we store on the item, then DeleteItem with the real SK.
     const pk = this.pk(queueName);
-    const out: any = await this.docClient.send(
+    const out: QueryCommandOutput = await this.docClient.send(
       new QueryCommand({
         TableName: this.tableName,
         KeyConditionExpression: 'pk = :pk AND begins_with(sk, :prefix)',
@@ -341,7 +342,7 @@ export class DdbMessageStore implements MessageStore {
         ProjectionExpression: 'pk, sk',
       }),
     );
-    const items: Array<{ pk: string; sk: string }> = out.Items ?? [];
+    const items: Array<{ pk: string; sk: string }> = (out.Items ?? []).map((it) => ({ pk: it.pk as string, sk: it.sk as string }));
     for (const it of items) {
       await this.docClient.send(
         new DeleteCommand({
@@ -357,7 +358,7 @@ export class DdbMessageStore implements MessageStore {
     const out: Envelope<unknown>[] = [];
     let exclusiveStartKey: Record<string, unknown> | undefined;
     do {
-      const resp: any = await this.docClient.send(
+      const resp: QueryCommandOutput = await this.docClient.send(
         new QueryCommand({
           TableName: this.tableName,
           KeyConditionExpression: 'pk = :pk AND begins_with(sk, :prefix)',
