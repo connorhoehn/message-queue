@@ -100,7 +100,7 @@ type WsOutbound =
   | WsOutboundAckConfirmed
   | WsOutboundMessage;
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any — Express IncomingMessage typed as any by ws library
+// eslint-disable-next-line @typescript-eslint/no-explicit-any -- Express IncomingMessage typed as any by ws library
 type IncomingHttpHeaders = any;
 
 interface QueueSubscription {
