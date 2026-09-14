@@ -56,4 +56,8 @@ export class InMemoryConsumerOffsetStore implements ConsumerOffsetStore {
   async clearGroup(groupId: string): Promise<void> {
     this.byGroup.delete(groupId);
   }
+
+  async listGroups(): Promise<ReadonlyArray<string>> {
+    return Array.from(this.byGroup.keys());
+  }
 }

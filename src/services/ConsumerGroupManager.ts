@@ -45,6 +45,17 @@ export interface ConsumerGroupManagerOptions {
    */
   consumerOffsets?: ConsumerOffsetStore;
   /**
+   * Consumer session timeout. A member that has not heartbeated within
+   * this window is evicted by the periodic sweep. Default 30s (Kafka's
+   * `session.timeout.ms` order of magnitude). Tests shrink this so the
+   * eviction path can be exercised in milliseconds instead of minutes.
+   */
+  sessionTimeoutMs?: number;
+  /**
+   * How often the session-timeout sweep runs. Default 5s.
+   */
+  sessionSweepIntervalMs?: number;
+  /**
    * Metrics sink for consumer-group rebalance / active-member / committed-
    * offset counters. When omitted, resolves lazily to whatever
    * `setDefaultMetricsPort` has been wired with at the application
@@ -85,9 +96,7 @@ class OffsetStoreAdapter implements DcOffsetStore {
   }
 
   async listGroups(): Promise<ReadonlyArray<string>> {
-    // Not exercised by MQ today. A Scan-based impl would be straightforward
-    // but is intentionally deferred until a caller needs it.
-    return [];
+    return this.inner.listGroups();
   }
 
   async reset(
@@ -125,7 +134,7 @@ export class ConsumerGroupManager {
   private consumerOffsets: ConsumerOffsetStore;
   private dcOffsetStore: DcOffsetStore;
   private readonly explicitMetrics?: MetricsPort;
-  private readonly sessionTimeoutMs = 30000; // 30 seconds
+  private readonly sessionTimeoutMs: number;
   // Track last heartbeat time for session timeout detection
   private readonly heartbeatTracker = new Map<string, Map<string, number>>(); // groupId -> consumerId -> lastHeartbeatMs
   private readonly sessionTimeoutSweep: PeriodicSweep;
@@ -134,9 +143,10 @@ export class ConsumerGroupManager {
     this.consumerOffsets = opts.consumerOffsets ?? new InMemoryConsumerOffsetStore();
     this.dcOffsetStore = new OffsetStoreAdapter(this.consumerOffsets);
     this.explicitMetrics = opts.metrics;
+    this.sessionTimeoutMs = opts.sessionTimeoutMs ?? 30000; // 30 seconds
     // Start periodic session timeout check
     this.sessionTimeoutSweep = new PeriodicSweep({
-      intervalMs: 5000,
+      intervalMs: opts.sessionSweepIntervalMs ?? 5000,
       fn: () => this.checkSessionTimeouts(),
       onError: (err) => logger.warn({ err }, 'session timeout check failed'),
     });

@@ -79,4 +79,11 @@ export interface ConsumerOffsetStore {
 
   /** Delete every offset for a group (used at group teardown). */
   clearGroup(groupId: string): Promise<void>;
+
+  /**
+   * List all group IDs that have at least one committed offset.
+   * Used by admin surfaces (e.g. GET /consumer-groups) to discover
+   * groups that have durable offset state.
+   */
+  listGroups(): Promise<ReadonlyArray<string>>;
 }

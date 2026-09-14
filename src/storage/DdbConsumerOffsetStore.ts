@@ -29,6 +29,7 @@ import {
   GetCommand,
   PutCommand,
   QueryCommand,
+  ScanCommand,
 } from '@aws-sdk/lib-dynamodb';
 import logger from '../logger.js';
 import type {
@@ -188,6 +189,35 @@ export class DdbConsumerOffsetStore implements ConsumerOffsetStore {
       }
       exclusiveStartKey = resp.LastEvaluatedKey;
     } while (exclusiveStartKey);
+  }
+
+  async listGroups(): Promise<ReadonlyArray<string>> {
+    // Offsets for all groups live under distinct PKs, so discovery is a
+    // paginated Scan filtered on the `offset#` PK prefix. Bounded by
+    // (groups x partitions) rows — small in practice; admin-only caller.
+    const groupIds = new Set<string>();
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+    do {
+      const resp = await this.docClient.send(
+        new ScanCommand({
+          TableName: this.tableName,
+          FilterExpression: 'begins_with(#pk, :prefix)',
+          ExpressionAttributeNames: { '#pk': 'pk', '#gid': 'group_id' },
+          ExpressionAttributeValues: { ':prefix': OFFSET_PK_PREFIX },
+          ProjectionExpression: '#pk, #gid',
+          ExclusiveStartKey: exclusiveStartKey,
+        }),
+      );
+      for (const item of resp.Items ?? []) {
+        const groupId =
+          typeof item.group_id === 'string'
+            ? item.group_id
+            : String(item.pk ?? '').slice(OFFSET_PK_PREFIX.length);
+        if (groupId) groupIds.add(groupId);
+      }
+      exclusiveStartKey = resp.LastEvaluatedKey;
+    } while (exclusiveStartKey);
+    return Array.from(groupIds);
   }
 
   private fromItem(item: Record<string, unknown>): ConsumerOffsetRecord {
