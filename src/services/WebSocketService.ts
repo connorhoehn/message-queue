@@ -2,6 +2,7 @@
 
 import { WebSocket, WebSocketServer } from 'ws';
 import type { Server } from 'http';
+import { ServiceAuth } from '../api/serviceAuth.js';
 import { v4 as uuidv4 } from 'uuid';
 import logger from '../logger.js';
 import type { QueueService } from './QueueService.js';
@@ -112,6 +113,8 @@ interface QueueSubscription {
 }
 
 export interface WebSocketServiceOptions {
+  serviceAuth?: ServiceAuth;
+  disabled?: boolean;
   /**
    * Optional Redis pub/sub adapter for cross-pod fan-out (hub#1015).
    * When provided, the service:
@@ -154,9 +157,16 @@ export class WebSocketService {
     this.queueService = queueService;
     this.fanout = options.fanout ?? null;
     this.explicitMetrics = options.metrics;
+    const serviceAuth = options.serviceAuth ?? new ServiceAuth();
     this.wss = new WebSocketServer({
       server,
-      path: '/ws'
+      path: '/ws',
+      verifyClient: (info, done) => {
+        if (options.disabled) { done(false, 403, 'Queue ACL mode requires HTTP'); return; }
+        const result = serviceAuth.verify(info.req);
+        if (!result.ok) { done(false, result.status, result.code); return; }
+        done(true);
+      },
     });
 
     this.wss.on('connection', (ws, req) => {

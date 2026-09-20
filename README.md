@@ -423,3 +423,32 @@ Connor Hoehn
 ---
 
 **Generated with [Claude Code](https://claude.com/claude-code)**
+
+### Backend service authentication
+
+MQ now fails startup in `NODE_ENV=production` unless both
+`MQ_SERVICE_AUTH_SECRET` and comma-separated `MQ_SERVICE_AUTH_ALLOWED_SERVICES`
+are configured. Partial configuration also fails closed outside production.
+Only `/health` and `/ready` remain unsigned. Every other HTTP surface, including
+metrics, queue discovery, receipt deletion and ACL administration, requires
+`X-Service-Auth`; WebSocket upgrades use the same gate. The optional legacy
+`AUTH_ENABLED` ACL mode disables WS because its queue checks are HTTP-only.
+
+Sign each request using service-runtime 0.4.0 `createServiceRequestHeaders`
+(audience `message-queue`), binding method, path/query and exact UTF-8 body.
+Event-catalog 0.7.0 accepts this hook as `messageQueue.requestHeaders` or
+`DurableTransport.requestHeaders`. Its registry service reads the same
+`MQ_SERVICE_AUTH_SECRET` for outbound calls. The MQ CLI reads that variable
+and `SERVICE_ID` (default `mq-cli`, which must be in the receiver allowlist).
+Legacy body-only signatures are intentionally rejected. Do not put secrets in
+browser clients; the bundled admin UI needs an authenticated backend proxy.
+
+This is a trusted-backend boundary: an allowed caller can operate all queues.
+It does not make the legacy in-memory queue ACL map a durable per-user policy.
+Holders of the shared secret can assert any allowlisted identity. Scope the
+secret to this receiver, inject it from a secret store, use private/TLS
+transport, and keep business/user authorization in the calling API. Signatures
+expire after 60 seconds, but may be replayed unchanged within that window;
+message consumers and mutating callers still need idempotency. HTTP redirects
+are refused by signed clients. Production queue ownership/fencing and durable
+ACL policy remain separate limitations.

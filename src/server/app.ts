@@ -13,6 +13,7 @@ import { errorHandler } from '../api/errorHandler.js';
 import { metricsCollector } from '../api/metrics.js';
 import { QuotaEnforcer } from '../api/quotaMiddleware.js';
 import { AuthManager } from '../api/authMiddleware.js';
+import { ServiceAuth } from '../api/serviceAuth.js';
 import { swaggerSpec } from '../api/swagger.js';
 import { requestIdMiddleware } from './middleware/requestId.js';
 import { SchemaCatalogClient } from '../services/SchemaCatalogClient.js';
@@ -26,7 +27,7 @@ export interface AppLifecycle {
   isDraining?: () => boolean;
 }
 
-export function createApp(queueService: QueueService, lifecycle: AppLifecycle = {}) {
+export function createApp(queueService: QueueService, lifecycle: AppLifecycle = {}, serviceAuth = new ServiceAuth()) {
   const app = express();
   const config = loadConfig();
 
@@ -103,10 +104,7 @@ export function createApp(queueService: QueueService, lifecycle: AppLifecycle = 
     })
   );
 
-  app.use(express.json({ limit: `${config.maxMessageSize}b` }));
-
-  // Serve admin UI static files (production builds only)
-  app.use('/admin', express.static('dist/admin'));
+  app.use(express.json({ limit: `${config.maxMessageSize}b`, verify: serviceAuth.captureBody }));
 
   // Health check — single-node-only after Raft removal. Always healthy
   // if the process is up; cluster-aware probes were dead code (the
@@ -119,6 +117,10 @@ export function createApp(queueService: QueueService, lifecycle: AppLifecycle = 
   // Dependency outages remove readiness without turning liveness into a
   // restart loop. Hydration completes before production opens the listener.
   app.get('/ready', async (_req, res) => {
+    if (serviceAuth.unavailable) {
+      res.status(503).json({ status: 'not_ready', reason: 'service_auth_not_configured' });
+      return;
+    }
     if (lifecycle.isDraining?.()) {
       res.status(503).json({ status: 'not_ready', reason: 'draining' });
       return;
@@ -134,6 +136,11 @@ export function createApp(queueService: QueueService, lifecycle: AppLifecycle = 
       res.status(503).json({ status: 'not_ready', reason: 'storage_unavailable' });
     }
   });
+
+  // Only queue-free health probes are public. Protect ACL administration,
+  // receipts and metrics with the same boundary as publish/receive.
+  app.use(serviceAuth.middleware);
+  app.use('/admin', express.static('dist/admin'));
 
   // Metrics endpoint
   app.get('/metrics', (_req, res) => {

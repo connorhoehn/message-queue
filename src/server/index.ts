@@ -19,11 +19,14 @@ import {
   resolveMessageStoreKind,
 } from '../storage/QueueStorageFactory.js';
 import { createApp } from './app.js';
+import { ServiceAuth } from '../api/serviceAuth.js';
 import { setDefaultMetricsPort } from '../services/MetricsPort.js';
 import { metricsCollector } from '../api/metrics.js';
 
 async function main() {
   const config = loadConfig();
+  const serviceAuth = new ServiceAuth();
+  if (serviceAuth.unavailable) throw new Error('MQ service authentication requires a secret and caller allowlist');
 
   // Wire the services-layer metrics port to the api-layer collector.
   // Services never import from api/ directly — they read this port via
@@ -87,7 +90,7 @@ async function main() {
       if (!messageStore.checkReady) throw new Error('Durable store has no readiness probe');
       await messageStore.checkReady();
     } } : {}),
-  });
+  }, serviceAuth);
 
   const server = app.listen(config.port, config.host, () => {
     logger.info(
@@ -106,7 +109,9 @@ async function main() {
   }
 
   // Initialize WebSocket service
-  const wsService = new WebSocketService(server, queueService, { fanout });
+  const wsService = new WebSocketService(server, queueService, { fanout, serviceAuth,
+    // Legacy per-queue ACL checks are HTTP-only. Do not permit a WS bypass.
+    disabled: config.authEnabled });
 
   // Reuse the shared bounded lifecycle runner. Hooks run in reverse order:
   // stop admission, drain HTTP, then close queue runtimes and persistence.
