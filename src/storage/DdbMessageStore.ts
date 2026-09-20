@@ -139,6 +139,14 @@ export class DdbMessageStore implements MessageStore {
     );
   }
 
+  async checkReady(): Promise<void> {
+    const result = await this.rawClient.send(
+      new DescribeTableCommand({ TableName: this.tableName }),
+      { abortSignal: AbortSignal.timeout(1500) },
+    );
+    if (result.Table?.TableStatus !== 'ACTIVE') throw new Error('Queue storage table is not active');
+  }
+
   async shutdown(): Promise<void> {
     try {
       this.rawClient?.destroy();

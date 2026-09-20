@@ -43,6 +43,9 @@ export interface MessageStore {
   /** Optional shutdown (close clients, flush, etc). */
   shutdown(): Promise<void>;
 
+  /** Bounded dependency probe; must not scan message bodies. */
+  checkReady?(): Promise<void>;
+
   // -- queue config persistence ---------------------------------------------
 
   /**

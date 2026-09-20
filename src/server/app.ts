@@ -1,6 +1,7 @@
 // Express application setup
 
 import express from 'express';
+import { withTimeout } from 'distributed-core';
 import cors from 'cors';
 import { pinoHttp } from 'pino-http';
 import swaggerUi from 'swagger-ui-express';
@@ -19,7 +20,13 @@ import { SchemaValidator } from '../services/SchemaValidator.js';
 import { buildReplicationServices } from '../services/CrossDCReplication.js';
 import { setDefaultMetricsPort } from '../services/MetricsPort.js';
 
-export function createApp(queueService: QueueService) {
+export interface AppLifecycle {
+  /** Production boot supplies a bounded probe for required durable storage. */
+  checkReady?: () => Promise<void>;
+  isDraining?: () => boolean;
+}
+
+export function createApp(queueService: QueueService, lifecycle: AppLifecycle = {}) {
   const app = express();
   const config = loadConfig();
 
@@ -109,9 +116,23 @@ export function createApp(queueService: QueueService) {
     res.json({ status: 'healthy' });
   });
 
-  // Readiness check — single-node-only.
-  app.get('/ready', (_req, res) => {
-    res.json({ status: 'ready' });
+  // Dependency outages remove readiness without turning liveness into a
+  // restart loop. Hydration completes before production opens the listener.
+  app.get('/ready', async (_req, res) => {
+    if (lifecycle.isDraining?.()) {
+      res.status(503).json({ status: 'not_ready', reason: 'draining' });
+      return;
+    }
+    try {
+      if (lifecycle.checkReady) await withTimeout(lifecycle.checkReady(), 2000);
+      if (lifecycle.isDraining?.()) {
+        res.status(503).json({ status: 'not_ready', reason: 'draining' });
+        return;
+      }
+      res.json({ status: 'ready' });
+    } catch {
+      res.status(503).json({ status: 'not_ready', reason: 'storage_unavailable' });
+    }
   });
 
   // Metrics endpoint
@@ -153,6 +174,13 @@ export function createApp(queueService: QueueService) {
   }
 
   // API routes
+  app.use('/api/v1', (_req, res, next) => {
+    if (lifecycle.isDraining?.()) {
+      res.status(503).json({ error: 'service is draining' });
+      return;
+    }
+    next();
+  });
   app.use('/api/v1', createQueueRoutes(queueService, quotaEnforcer, authManager, routesOptions));
 
   // Error handler

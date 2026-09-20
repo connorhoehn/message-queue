@@ -106,6 +106,21 @@ alone does not select durable storage. On AWS, select `ddb`, provision
 `MESSAGE_QUEUE_TABLE` (default `mq-messages`, string keys `pk` and `sk`) and grant
 the task role access; leave the local endpoint override unset.
 
+### Readiness and shutdown
+
+`GET /health` remains process liveness with `{ "status": "healthy" }`.
+`GET /ready` checks the configured DDB message table with a bounded
+DescribeTable request and returns 503 during storage outages or shutdown.
+Memory mode has no durable dependency probe. This checks table availability,
+not every write permission, downstream schema service, or Redis fanout path.
+Use `/ready` for traffic admission and `/health` for liveness.
+
+SIGTERM/SIGINT stop API admission and WebSockets, drain HTTP, shut down queue
+runtimes, and close storage clients through service-runtime's bounded lifecycle
+manager. Allow at least 30 seconds before forced termination. Hook failures are
+logged; a normal process exit alone is not proof that all hooks succeeded.
+This does not add multi-process queue ownership or a zero-downtime rollout.
+
 ### Create a Queue
 
 ```bash

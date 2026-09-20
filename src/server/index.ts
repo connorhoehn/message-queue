@@ -2,6 +2,7 @@
 // Server entry point
 
 import { assertRequiredInProd } from 'distributed-core';
+import { createShutdownManager, drainHttpServer } from '@connorhoehn/service-runtime';
 import { loadConfig } from '../config.js';
 import logger from '../logger.js';
 import { QueueService } from '../services/QueueService.js';
@@ -79,7 +80,14 @@ async function main() {
   const retentionSweeper = new RetentionSweeper(queueService, 300); // 5 minutes
   retentionSweeper.start();
 
-  const app = createApp(queueService);
+  let draining = false;
+  const app = createApp(queueService, {
+    isDraining: () => draining,
+    ...(storeKind === 'ddb' ? { checkReady: async () => {
+      if (!messageStore.checkReady) throw new Error('Durable store has no readiness probe');
+      await messageStore.checkReady();
+    } } : {}),
+  });
 
   const server = app.listen(config.port, config.host, () => {
     logger.info(
@@ -100,24 +108,22 @@ async function main() {
   // Initialize WebSocket service
   const wsService = new WebSocketService(server, queueService, { fanout });
 
-  const shutdown = async (signal: string) => {
-    logger.info({ signal }, 'shutdown signal received, shutting down gracefully');
+  // Reuse the shared bounded lifecycle runner. Hooks run in reverse order:
+  // stop admission, drain HTTP, then close queue runtimes and persistence.
+  const shutdown = createShutdownManager({ logger });
+  shutdown.register('storage', async () => {
+    await Promise.all([messageStore, leaseStore, dlqStore, queueMetadataStore, consumerOffsetStore].map(store => store.shutdown()));
+  });
+  shutdown.register('queue runtimes', async () => {
+    await queueService.shutdownAll(5000);
+    await consumerGroupManager.shutdown();
+    if (fanout) await fanout.close();
+  });
+  shutdown.register('http', () => drainHttpServer(server, 5000));
+  shutdown.register('stop admission', () => {
+    draining = true;
     retentionSweeper.stop();
     wsService.close();
-    if (fanout) await fanout.close();
-    server.close(async () => {
-      await consumerGroupManager.shutdown();
-      logger.info('Server closed');
-      process.exit(0);
-    });
-  };
-
-  process.on('SIGTERM', () => {
-    void shutdown('SIGTERM');
-  });
-
-  process.on('SIGINT', () => {
-    void shutdown('SIGINT');
   });
 }
 
