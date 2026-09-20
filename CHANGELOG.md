@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Reject unknown `MESSAGE_QUEUE_STORE` values instead of silently choosing
+  volatile memory storage. Unset/blank still uses the development default.
+- Forward the SSH agent in Compose builds for private pinned dependencies.
+
 ## v0.2.2 (2026-05-22)
 
 ### Added

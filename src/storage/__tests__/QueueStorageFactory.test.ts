@@ -66,7 +66,7 @@ describe('QueueStorageFactory', () => {
       expect(resolveMessageStoreKind()).toBe('ddb');
     });
 
-    it('defaults to memory when env unset or unrecognized', () => {
+    it('defaults to memory only when env is unset, blank, or explicitly memory', () => {
       expect(resolveMessageStoreKind()).toBe('memory');
       process.env.MESSAGE_QUEUE_STORE = '';
       expect(resolveMessageStoreKind()).toBe('memory');
@@ -74,8 +74,12 @@ describe('QueueStorageFactory', () => {
       expect(resolveMessageStoreKind()).toBe('memory');
       process.env.MESSAGE_QUEUE_STORE = 'memory';
       expect(resolveMessageStoreKind()).toBe('memory');
-      process.env.MESSAGE_QUEUE_STORE = 'garbage';
-      expect(resolveMessageStoreKind()).toBe('memory');
+    });
+
+    it.each(['dydnamo', 'redis', 'false'])('rejects invalid storage mode %s', async (value) => {
+      process.env.MESSAGE_QUEUE_STORE = value;
+      expect(() => resolveMessageStoreKind()).toThrow('Invalid MESSAGE_QUEUE_STORE');
+      await expect(createMessageStore()).rejects.toThrow('Invalid MESSAGE_QUEUE_STORE');
     });
   });
 

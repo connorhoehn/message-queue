@@ -83,6 +83,13 @@ Pretty (colorized) logs are off by default so the prod-style
 `npm install --omit=dev` install doesn't need `pino-pretty`. To enable
 pretty logs locally: `LOG_PRETTY=true npm run dev`.
 
+`MESSAGE_QUEUE_STORE` accepts `memory`, `ddb`, `dynamodb`, or `dynamo`
+(case-insensitive). Unset or blank retains the memory default; an unknown value
+fails startup instead of silently disabling persistence. A DynamoDB endpoint
+alone does not select durable storage. On AWS, select `ddb`, provision
+`MESSAGE_QUEUE_TABLE` (default `mq-messages`, string keys `pk` and `sk`) and grant
+the task role access; leave the local endpoint override unset.
+
 ### Create a Queue
 
 ```bash

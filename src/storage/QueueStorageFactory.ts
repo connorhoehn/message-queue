@@ -76,7 +76,8 @@ export function resolveMessageStoreKind(
   if (override) return override;
   const raw = (process.env.MESSAGE_QUEUE_STORE ?? '').toLowerCase().trim();
   if (raw === 'ddb' || raw === 'dynamodb' || raw === 'dynamo') return 'ddb';
-  return 'memory';
+  if (raw === '' || raw === 'memory') return 'memory';
+  throw new Error('Invalid MESSAGE_QUEUE_STORE: expected memory, ddb, dynamodb, or dynamo');
 }
 
 export async function createMessageStore(
