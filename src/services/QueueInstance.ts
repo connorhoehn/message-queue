@@ -29,6 +29,7 @@ import {
   type BatchedQueue,
   type Envelope,
   type BatchLease,
+  type BatchCompleteResult,
   InMemoryBatchedQueue,
   InMemoryDedupStore,
   type DedupStore,
@@ -38,6 +39,7 @@ import {
   InMemoryDeadLetterQueue,
   type DeadLetterQueue,
 } from 'distributed-core/messaging-queue';
+import { DurableBackedBatchedQueue } from '../storage/DurableBackedBatchedQueue.js';
 import { v4 as uuidv4 } from 'uuid';
 import crypto from 'crypto';
 import { gzip, gunzip } from 'zlib';
@@ -128,6 +130,7 @@ interface BatchedQueueInternalState<T = unknown> {
   pending: Envelope<T>[] | undefined;
   pendingCount(): number;
   inflightCount(): number;
+  isRemovalPending?(id: string): boolean;
 }
 
 /**
@@ -142,6 +145,12 @@ function batchedQueueInternalState<T>(
     return candidate;
   }
   return undefined;
+}
+
+function assertBatchCompletion(result: BatchCompleteResult): void {
+  if (result.failed.length > 0) {
+    throw new Error(`Message completion failed: ${result.failed[0].reason}`);
+  }
 }
 
 export class QueueInstance {
@@ -672,7 +681,7 @@ export class QueueInstance {
 
     const expiredMessageIds: string[] = [];
     for (const [id, lease] of inflight) {
-      if (lease.leaseExpiresAtMs <= now) {
+      if (lease.leaseExpiresAtMs <= now && !bq.isRemovalPending?.(id)) {
         inflight.delete(id);
         (lease.envelope as { attemptCount?: number }).attemptCount = (lease.envelope.attemptCount ?? 0) + 1;
         bq.pending!.push(lease.envelope);
@@ -1117,7 +1126,7 @@ export class QueueInstance {
             );
 
             // Complete (remove from main queue)
-            await this.batchedQueue.completeBatch([lease]);
+            assertBatchCompletion(await this.batchedQueue.completeBatch([lease]));
           },
         );
         continue;
@@ -1230,17 +1239,14 @@ export class QueueInstance {
         await this.leaseStore.release(this.config.queue_name, receipt_handle, durable.claimedBy);
         throw new Error('Receipt handle has expired');
       }
-      // The lease exists durably but not in this process's memory. We
-      // can durably release it — the next consumer will see the body as
-      // already-pending (durable bodies survived; the in-memory inflight
-      // entry was lost across the restart). The actual envelope delete
-      // path is best-effort via the DurableBackedBatchedQueue contract.
+      // Recovered receipts must delete the body as well as the lease. Refuse
+      // if it has already been leased again; that newer consumer owns it.
+      if (!(this.batchedQueue instanceof DurableBackedBatchedQueue)
+          || !await this.batchedQueue.removePending(durable.messageId)) {
+        throw new Error('Receipt handle is no longer active for this message');
+      }
       await this.leaseStore.release(this.config.queue_name, receipt_handle, durable.claimedBy);
       span.setAttribute('mq.message_id', durable.messageId);
-      logger.debug(
-        { receipt_handle, message_id: durable.messageId, queue: this.config.queue_name },
-        'Durable-only lease released (cross-process delete)',
-      );
       return { success: true };
     }
 
@@ -1264,7 +1270,7 @@ export class QueueInstance {
     span.setAttribute('mq.message_id', internalMessage.message_id);
 
     // Complete the lease (removes from queue)
-    await this.batchedQueue.completeBatch([lease]);
+    assertBatchCompletion(await this.batchedQueue.completeBatch([lease]));
     const receivedAtMs = entry.receivedAtMs;
     this.receiptHandles.delete(receipt_handle);
     if (receivedAtMs !== undefined) {
@@ -1320,7 +1326,7 @@ export class QueueInstance {
 
     const gq = this.groupQueues.get(groupId);
     if (gq) {
-      await gq.completeBatch([entry.lease]);
+      assertBatchCompletion(await gq.completeBatch([entry.lease]));
     }
     const receivedAtMs = entry.receivedAtMs;
     handles!.delete(receipt_handle);
@@ -1375,7 +1381,7 @@ export class QueueInstance {
 
     // BatchedQueue doesn't support changing visibility directly
     // We nack the message and re-lease it with new timeout
-    await this.batchedQueue.nackBatch([lease], { retry: true });
+    assertBatchCompletion(await this.batchedQueue.nackBatch([lease], { retry: true }));
     this.receiptHandles.delete(receipt_handle);
 
     // Release the old durable lease (we are about to issue a new one
@@ -1542,7 +1548,7 @@ export class QueueInstance {
         nowMs: Date.now(),
       });
       if (leases.length > 0) {
-        await this.batchedQueue.completeBatch(leases);
+        assertBatchCompletion(await this.batchedQueue.completeBatch(leases));
       }
       if (leases.length < 100) break;
     }

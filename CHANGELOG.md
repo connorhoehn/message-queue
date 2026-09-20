@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Durable acknowledgements now commit MessageStore deletion before releasing
+  the in-memory lease, using distributed-core v0.46.1. A failed delete reports
+  failure and retains the receipt for retry; expiry cannot race the commit.
+- Recovered receipts remove both the durable body and receipt. Previously they
+  released only the receipt and reported success while the body replayed.
+  A receipt cannot remove a body already leased by a new consumer.
+- Queue operations now check per-item completion failures rather than silently
+  ignoring them. This does not add multi-process ownership or durable delays.
+
 - Reject unknown `MESSAGE_QUEUE_STORE` values instead of silently choosing
   volatile memory storage. Unset/blank still uses the development default.
 - Forward the SSH agent in Compose builds for private pinned dependencies.

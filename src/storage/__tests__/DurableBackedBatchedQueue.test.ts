@@ -154,13 +154,17 @@ describe('DurableBackedBatchedQueue', () => {
       expect(store.deleteMessage).toHaveBeenCalledWith('test-q', 'e2');
     });
 
-    it('swallows deleteMessage errors (TTL will reap)', async () => {
+    it('retains the lease after a durable delete error and allows retry', async () => {
       const store = makeStore();
       store.deleteMessage.mockRejectedValue(new Error('DDB timeout'));
       const q = makeQueue(store);
       await q.enqueueBatch([makeEnvelope('e1')]);
       const leases = await q.leaseBatch('w', leaseOpts());
-      await expect(q.completeBatch(leases)).resolves.toBeDefined();
+      expect((await q.completeBatch(leases)).completed).toEqual([]);
+      expect(q.inflightCount()).toBe(1);
+      store.deleteMessage.mockResolvedValue(undefined);
+      expect((await q.completeBatch(leases)).completed).toEqual(['e1']);
+      expect(q.inflightCount()).toBe(0);
     });
 
     it('returns BatchCompleteResult with completed ids', async () => {
@@ -198,13 +202,14 @@ describe('DurableBackedBatchedQueue', () => {
       expect(store.deleteMessage).toHaveBeenCalledWith('test-q', 'e1');
     });
 
-    it('swallows deleteMessage errors on nack-no-retry path', async () => {
+    it('keeps a failed nack-no-retry lease available for retry', async () => {
       const store = makeStore();
       store.deleteMessage.mockRejectedValue(new Error('DDB timeout'));
       const q = makeQueue(store);
       await q.enqueueBatch([makeEnvelope('e1')]);
       const leases = await q.leaseBatch('w', leaseOpts());
-      await expect(q.nackBatch(leases, { retry: false })).resolves.toBeDefined();
+      expect((await q.nackBatch(leases, { retry: false })).completed).toEqual([]);
+      expect(q.inflightCount()).toBe(1);
     });
 
     it('re-enqueues message on retry=true (visible in pendingCount)', async () => {

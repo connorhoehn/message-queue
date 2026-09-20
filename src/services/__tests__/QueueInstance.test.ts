@@ -38,8 +38,8 @@ describe('QueueInstance', () => {
         }));
       },
       ackBatch: async () => {},
-      nackBatch: async () => {},
-      completeBatch: async () => {},
+      nackBatch: async () => ({ completed: [], failed: [] }),
+      completeBatch: async () => ({ completed: [], failed: [] }),
       pendingCount: () => 0,
       inflightCount: () => 0,
     };

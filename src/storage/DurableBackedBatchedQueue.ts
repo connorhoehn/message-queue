@@ -1,7 +1,7 @@
 // DurableBackedBatchedQueue — composes an in-memory BatchedQueue with a
 // MessageStore, so:
 //   - enqueueBatch persists durably, THEN enqueues in memory.
-//   - completeBatch deletes durably AFTER completing in memory.
+//   - completeBatch commits durable deletion BEFORE releasing the lease.
 //   - nackBatch leaves the durable copy in place (retry survives crash).
 //
 // Implements BatchedQueue<T, BatchLease<T>>. We extend InMemoryBatchedQueue
@@ -17,11 +17,9 @@
 // InMemoryBatchedQueue.
 
 import {
-  type BatchCompleteResult,
   type BatchEnqueueResult,
   type BatchLease,
   type BatchLeaseOptions,
-  type BatchNackOptions,
   type Envelope,
   InMemoryBatchedQueue,
   type InMemoryBatchedQueueOptions,
@@ -29,7 +27,7 @@ import {
 import logger from '../logger.js';
 import type { MessageStore } from './MessageStore.js';
 
-export interface DurableBackedBatchedQueueOptions extends InMemoryBatchedQueueOptions {
+export interface DurableBackedBatchedQueueOptions extends Omit<InMemoryBatchedQueueOptions, 'beforeRemove'> {
   store: MessageStore;
   queueName: string;
   /** Skip durable persistence on enqueue (used during boot-hydration replay). */
@@ -42,7 +40,7 @@ export class DurableBackedBatchedQueue<T> extends InMemoryBatchedQueue<T> {
   private suspendDurablePersistOnEnqueue = false;
 
   constructor(opts: DurableBackedBatchedQueueOptions) {
-    super(opts);
+    super({ ...opts, beforeRemove: id => opts.store.deleteMessage(opts.queueName, id) });
     this.store = opts.store;
     this.queueName = opts.queueName;
     this.suspendDurablePersistOnEnqueue = opts.skipPersistOnEnqueue ?? false;
@@ -81,49 +79,6 @@ export class DurableBackedBatchedQueue<T> extends InMemoryBatchedQueue<T> {
       );
     }
     return super.enqueueBatch(envs);
-  }
-
-  override async completeBatch(
-    leases: ReadonlyArray<BatchLease<T>>,
-  ): Promise<BatchCompleteResult> {
-    const result = await super.completeBatch(leases);
-    // Only delete envelopes that were actually completed; in-flight
-    // failures (worker-mismatch etc.) leave the durable copy intact for
-    // safe retry.
-    for (const id of result.completed) {
-      try {
-        await this.store.deleteMessage(this.queueName, id);
-      } catch (err) {
-        logger.warn(
-          { queue: this.queueName, id, err },
-          'Durable deleteMessage failed; will be reaped by TTL',
-        );
-      }
-    }
-    return result;
-  }
-
-  override async nackBatch(
-    leases: ReadonlyArray<BatchLease<T>>,
-    opts?: BatchNackOptions,
-  ): Promise<BatchCompleteResult> {
-    const retry = opts?.retry ?? true;
-    const result = await super.nackBatch(leases, opts);
-    if (!retry) {
-      // Caller is dropping these (e.g. DLQ-routed). Delete durably so
-      // they don't re-appear on boot.
-      for (const id of result.completed) {
-        try {
-          await this.store.deleteMessage(this.queueName, id);
-        } catch (err) {
-          logger.warn(
-            { queue: this.queueName, id, err },
-            'Durable deleteMessage (nack-no-retry) failed; TTL will reap',
-          );
-        }
-      }
-    }
-    return result;
   }
 
   override async leaseBatch(

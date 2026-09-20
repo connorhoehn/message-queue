@@ -83,6 +83,22 @@ Pretty (colorized) logs are off by default so the prod-style
 `npm install --omit=dev` install doesn't need `pino-pretty`. To enable
 pretty logs locally: `LOG_PRETTY=true npm run dev`.
 
+Durable acknowledgements commit the stored body deletion before releasing the
+local lease. Store failures return an error, so clients can retry the same
+receipt while it remains active. A valid receipt recovered after a restart can
+remove the pending body, unless it has already been leased again.
+
+This remains a **single-active-process** queue. Restart hydration can redeliver
+before an earlier visibility timeout expires; consumers must be idempotent.
+Delays, FIFO deduplication and consumer-group shadow queues are not established
+as restart-durable. Do not enable overlapping replicas or infer those guarantees
+from the existence of DDB adapter classes.
+
+The reproducible MQ/MNS container acceptance profile lives in
+[realtime-examples middleware-foundation](https://github.com/connorhoehn/realtime-examples/tree/main/examples/middleware-foundation).
+It exercises actual HTTP publish/receive/ack across abrupt process and store
+replacement, including acknowledgement after MQ restarts.
+
 `MESSAGE_QUEUE_STORE` accepts `memory`, `ddb`, `dynamodb`, or `dynamo`
 (case-insensitive). Unset or blank retains the memory default; an unknown value
 fails startup instead of silently disabling persistence. A DynamoDB endpoint
