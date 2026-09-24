@@ -137,6 +137,13 @@ export interface ReceiveMessageRequest {
    *   - Historical message replay for groups registered after messages sent.
    */
   consumer_group_id?: string;
+  /**
+   * Local-only: aborted when the HTTP caller goes away. A parked long-poll
+   * returns empty without leasing, so a consumer that disconnected (a
+   * restarted pod, a killed client) does not take the next message and hide
+   * it for a visibility timeout. Never serialized to a peer.
+   */
+  abort_signal?: AbortSignal;
 }
 
 export interface ReceiveMessageResponse {

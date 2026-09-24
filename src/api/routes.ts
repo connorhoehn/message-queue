@@ -440,6 +440,7 @@ export function createQueueRoutes(
           ? parseInt(req.query.waitTimeSeconds as string, 10)
           : undefined,
         consumer_group_id: consumerGroupId,
+        abort_signal: abortOnClientGone(res),
       });
 
       // Phase 21-d — opt-in receive-side schema validation. Caller
@@ -508,6 +509,7 @@ export function createQueueRoutes(
         visibility_timeout,
         wait_time_seconds,
         consumer_group_id,
+        abort_signal: abortOnClientGone(res),
       });
       res.json(response);
     } catch (err) {
@@ -924,4 +926,19 @@ export function createQueueRoutes(
   });
 
   return router;
+}
+
+/**
+ * An AbortSignal that fires if the response's connection closes before the
+ * response was sent — the caller of a long-poll went away. `res` 'close'
+ * (not `req` 'close', which fires once the request body is read) is the
+ * signal for a dropped connection.
+ */
+function abortOnClientGone(res: import('express').Response): AbortSignal | undefined {
+  if (typeof res.once !== 'function') return undefined;
+  const controller = new AbortController();
+  res.once('close', () => {
+    if (!res.writableFinished) controller.abort();
+  });
+  return controller.signal;
 }

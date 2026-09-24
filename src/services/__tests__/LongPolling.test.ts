@@ -55,6 +55,27 @@ describe('Long Polling', () => {
     expect(elapsedMs).toBeLessThan(2500);
   });
 
+  it('a caller that disconnects stops waiting and does not take the next message', async () => {
+    const gone = new AbortController();
+    const zombie = queue.receiveMessage({ queue_name: 'test-long-poll', wait_time_seconds: 20, abort_signal: gone.signal });
+    const live = queue.receiveMessage({ queue_name: 'test-long-poll', wait_time_seconds: 20 });
+
+    const startTime = Date.now();
+    gone.abort();
+    expect(await zombie).toEqual({ messages: [] });
+    expect(Date.now() - startTime).toBeLessThan(500);
+
+    await queue.sendMessage({ queue_name: 'test-long-poll', message_body: 'for the live consumer' });
+    const result = await live;
+    expect(result.messages.map((m) => m.body)).toEqual(['for the live consumer']);
+    expect(queue.waitEmitter.listenerCount('message-available')).toBe(0);
+  }, 10000);
+
+  it('ignores an abort_signal that is not a real signal (a request forwarded from a peer)', async () => {
+    const result = await queue.receiveMessage({ queue_name: 'test-long-poll', wait_time_seconds: 1, abort_signal: {} as AbortSignal });
+    expect(result.messages).toHaveLength(0);
+  }, 10000);
+
   it('should return immediately when message arrives during wait', async () => {
     const startTime = Date.now();
 

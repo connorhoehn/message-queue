@@ -787,7 +787,14 @@ export class QueueInstance {
       return { messages: [] };
     }
     const clampedWait = Math.min(requestedWait, MAX_WAIT_TIME_SECONDS);
-    await this.waitForMessage(clampedWait * 1000);
+    const signal = isAbortSignal(request.abort_signal) ? request.abort_signal : undefined;
+    await this.waitForMessage(clampedWait * 1000, signal);
+
+    if (signal?.aborted) {
+      // The caller is gone: leasing now would hide the message from live
+      // consumers for a whole visibility timeout.
+      return { messages: [] };
+    }
 
     if (this.isShuttingDown) {
       // Don't lease against a shutting-down queue — the test/teardown
@@ -807,25 +814,29 @@ export class QueueInstance {
    * to clean it up on the happy path; on timeout we explicitly remove it
    * to avoid a slow leak when many polls expire empty.
    */
-  private waitForMessage(timeoutMs: number): Promise<void> {
+  private waitForMessage(timeoutMs: number, signal?: AbortSignal): Promise<void> {
     return new Promise<void>((resolve) => {
+      if (signal?.aborted) {
+        resolve();
+        return;
+      }
       let settled = false;
-      const onMessage = () => {
+      const finish = () => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        this.waitEmitter.off('message-available', finish);
+        signal?.removeEventListener('abort', finish);
         resolve();
       };
-      const timer = setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        this.waitEmitter.off('message-available', onMessage);
-        resolve();
-      }, timeoutMs);
+      const timer = setTimeout(finish, timeoutMs);
       // Don't keep the event loop alive solely on this timer — long
       // polls should never block process exit.
       if (typeof timer.unref === 'function') timer.unref();
-      this.waitEmitter.once('message-available', onMessage);
+      this.waitEmitter.once('message-available', finish);
+      // A caller that disconnected stops waiting now instead of holding a
+      // wake-up (and then a lease) for up to the full wait time.
+      signal?.addEventListener('abort', finish, { once: true });
     });
   }
 
@@ -1655,4 +1666,10 @@ export class QueueInstance {
     const copy = { ...envelope, attemptCount: 0 };
     await this.batchedQueue.enqueueBatch([copy]);
   }
+}
+
+/** A real AbortSignal — a request forwarded from a peer carries none (or `{}` after JSON). */
+function isAbortSignal(value: unknown): value is AbortSignal {
+  return typeof (value as AbortSignal | undefined)?.addEventListener === 'function'
+    && typeof (value as AbortSignal).aborted === 'boolean';
 }
