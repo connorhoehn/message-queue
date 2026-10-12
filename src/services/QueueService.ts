@@ -1318,6 +1318,10 @@ export class QueueService {
     return consumerGroupManager.getGroupInfo(groupId);
   }
 
+  listConsumerGroups(): { groupId: string; consumerCount: number; assignments: PartitionAssignment[] }[] {
+    return consumerGroupManager.listGroups();
+  }
+
   async shutdown(timeoutMs?: number): Promise<void> {
     return this.shutdownAll(timeoutMs);
   }

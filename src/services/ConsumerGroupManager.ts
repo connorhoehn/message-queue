@@ -425,6 +425,32 @@ export class ConsumerGroupManager {
       assignments,
     };
   }
+
+  /**
+   * List all consumer groups managed by this manager.
+   * Returns an array of group summaries including groupId, consumerCount, and assignments.
+   */
+  listGroups(): { groupId: string; consumerCount: number; assignments: PartitionAssignment[] }[] {
+    const result: { groupId: string; consumerCount: number; assignments: PartitionAssignment[] }[] = [];
+
+    for (const [groupId, group] of this.groups.entries()) {
+      const membership = group.current();
+      const assignments: PartitionAssignment[] = membership.assignment.map(
+        ([memberId, partitions]: readonly [string, readonly string[]]) => ({
+          consumer_id: memberId,
+          partitions: partitions.map((p: string) => parseInt(p, 10)),
+        })
+      );
+
+      result.push({
+        groupId,
+        consumerCount: membership.members.length,
+        assignments,
+      });
+    }
+
+    return result;
+  }
 }
 
 export const consumerGroupManager = new ConsumerGroupManager();

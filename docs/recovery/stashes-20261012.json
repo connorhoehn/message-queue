@@ -1,0 +1,19 @@
+{
+  "date": "2026-10-12",
+  "purpose": "Preserve original stash commits, index, and any untracked-file parent before cleanup. Recovery tags are pushed with main.",
+  "restore": "Fetch the recovery tag, then git stash apply <recoveryTag> in a clean disposable checkout of <recoveryTag>^1. Original untracked files are retained in the third parent where present.",
+  "stashes": [
+    {
+      "commit": "14ab54b4e6c3df1ab2b55654884c73de27d3234b",
+      "recoveryTag": "recovery/2026-10-12/stash-0-14ab54b4",
+      "subject": "On local-llm/consumer-groups-list: local-llm first run",
+      "disposition": "Recovered and integrated: GET /consumer-groups, manager and service listing methods, six HTTP tests and four manager tests. Focused suite: 35 passed; TypeScript build checked."
+    },
+    {
+      "commit": "12fc744a8714a082c2cc04aa9035b122ffd3fad7",
+      "recoveryTag": "recovery/2026-10-12/stash-1-12fc744a",
+      "subject": "WIP on main: ce2a7ba chore(message-queue): standardize TypeScript to ~5.6.3 (wave11-b)",
+      "disposition": "Superseded: obsolete Jest messaging-queue mapping is already removed and distributed-core has advanced beyond 0.19.4."
+    }
+  ]
+}
