@@ -1,9 +1,9 @@
 # message-queue
 
-Current version: **v0.2.2**
+Current version: **v0.2.3**
 
 ```
-"@connorhoehnslalom/message-queue": "github:connorhoehn/message-queue#v0.2.2"
+"@connorhoehnslalom/message-queue": "github:connorhoehnslalom/message-queue#v0.2.3"
 ```
 
 SQS-compliant message queue system with Node.js/TypeScript. Supports standard and FIFO queues, dead-letter queues, and consumer groups.

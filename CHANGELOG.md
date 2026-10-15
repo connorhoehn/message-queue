@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.2.3 - 2026-10-14
+
+- Maintenance (lane M1): distributed-core `ad0cec61` (0.46.1) -> v0.48.0 at the
+  full sha `077d7594cc412e3153ace47ce0f0b4be60df84d5`; service-runtime 0.4.0 ->
+  0.4.1 (`5f7275e`). One distributed-core copy in the install tree.
+- The service starts tracing, so the OpenTelemetry exporters stay as this repo's
+  own dependencies, moved to the ranges distributed-core now declares as
+  optional peers (auto-instrumentations ^0.77, sdk-node and OTLP exporter
+  ^0.219, plus `resources` ^2 and `semantic-conventions` ^1.41).
+- Docs: CLAUDE.md now names the real pin and lists the `/replication` import;
+  README install line points at `connorhoehnslalom/`.
+
 ## Unreleased
 
 - Durable acknowledgements now commit MessageStore deletion before releasing
