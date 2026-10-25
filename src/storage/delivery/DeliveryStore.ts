@@ -1,0 +1,92 @@
+import type { Message, QueueConfiguration } from "../../client/types.cjs";
+
+/** An incarnation, not just a name. Receipts from a deleted queue never cross it. */
+export interface DeliveryQueue {
+  name: string;
+  generation: string;
+  configuration: QueueConfiguration;
+}
+
+export interface DeliveryWriteOptions {
+  signal?: AbortSignal;
+}
+
+export interface EnqueueDelivery extends DeliveryWriteOptions {
+  body: string;
+  attributes?: Record<string, string>;
+  systemAttributes?: Record<string, string>;
+  delaySeconds?: number;
+}
+
+export interface ReceiveDelivery extends DeliveryWriteOptions {
+  maxMessages?: number;
+  visibilitySeconds?: number;
+  /** Bounded discovery; the next call can resume without hydrating the queue. */
+  cursor?: string;
+  maxPages?: number;
+}
+
+export interface DeliveryPage {
+  messages: Message[];
+  /** Advisory discovery cursor. It never authorizes a claim. */
+  cursor?: string;
+}
+
+/**
+ * Storage owns delivery authority. A returned message already has a committed
+ * attempt; a refused/stale mutation returns false, while storage failure throws.
+ * This is deliberately separate from the legacy body-only MessageStore.
+ */
+export interface DeliveryStore {
+  ensureQueue(
+    name: string,
+    configuration?: Partial<QueueConfiguration>,
+    options?: DeliveryWriteOptions,
+  ): Promise<{
+    queue: DeliveryQueue;
+    created: boolean;
+    conflicts: Array<{ field: string; current: unknown; requested: unknown }>;
+  }>;
+  getQueue(
+    name: string,
+    options?: DeliveryWriteOptions,
+  ): Promise<DeliveryQueue | null>;
+  deleteQueue(
+    queue: DeliveryQueue,
+    options?: DeliveryWriteOptions,
+  ): Promise<boolean>;
+  enqueue(
+    queue: DeliveryQueue,
+    message: EnqueueDelivery,
+  ): Promise<{ messageId: string; md5: string; sequence: string }>;
+  receive(
+    queue: DeliveryQueue,
+    options?: ReceiveDelivery,
+  ): Promise<DeliveryPage>;
+  acknowledge(
+    queue: DeliveryQueue,
+    receipt: string,
+    options?: DeliveryWriteOptions,
+  ): Promise<boolean>;
+  renew(
+    queue: DeliveryQueue,
+    receipt: string,
+    visibilitySeconds: number,
+    options?: DeliveryWriteOptions,
+  ): Promise<string | null>;
+}
+
+export class DeliveryStoreError extends Error {
+  constructor(
+    public readonly code:
+      | "UnsupportedOperation"
+      | "InvalidParameterValue"
+      | "StaleQueue"
+      | "Contention"
+      | "CorruptState",
+    message: string,
+  ) {
+    super(message);
+    this.name = "DeliveryStoreError";
+  }
+}

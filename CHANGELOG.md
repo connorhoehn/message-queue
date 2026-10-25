@@ -2,6 +2,7 @@
 
 ## Unreleased — chassis runtime profiles
 
+- Add the initial transactional v2 delivery store: generation-fenced enqueue/claim/ACK/renewal, persisted delay/retention/receive count, bounded discovery, and retained append history. Fourteen real DynamoDB Local contract tests pass. The store is not yet wired to QueueService/server; FIFO, DLQ, subscriptions and process acceptance remain open, and durable profiles remain disabled.
 - Preflight explicit queue profiles and replica counts before opening stores or listeners, using service-runtime capability evaluation. Collect invalid selectors and unsupported guarantees without echoing configuration values.
 - Reject production/durable claims for the legacy body-only DDB implementation. Its transactional replacement and migration remain in progress; this is not a claim that durable profiles are available.
 - Record v2 delivery/receipt/FIFO/subscription design and preserve the existing storage-kind resolver import as a compatibility re-export.

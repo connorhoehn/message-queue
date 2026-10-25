@@ -1,9 +1,35 @@
 # Transactional delivery state (C3–C5)
 
-Status: implementation design, 2026-10-25. The released 0.3.0 client does not
-repair queue storage. The C0 characterization still describes the legacy DDB
-path. The new runtime preflight deliberately does not advertise durable delivery
-for that path. The implementation and acceptance tests below are still required.
+Status: initial store implementation, 2026-10-25. The released 0.3.0 client does
+not repair queue storage. `src/storage/delivery/DdbDeliveryStore.ts` now implements
+the standard competing-consumer lifecycle in a separate v2 namespace. It is
+**not wired into QueueService or the server**. The C0 characterization still
+describes the active legacy DDB path; runtime preflight continues to reject
+durable profiles. The full implementation and acceptance below remain required.
+
+## Verified store checkpoint
+
+`test/integration/ddb-delivery-store.test.ts` exercises real transactions using
+independent clients and a UUID-owned DynamoDB Local table. It covers concurrent
+ensure/enqueue/claim, replacement-client visibility and receive count, receipt
+rotation, stale ACK/renewal, ACK-versus-renewal races, accepted delay, pagination,
+queue-generation fencing, logical retention, failed writes, uncertain responses,
+append retention after ACK, and cancellation before mutation. An opted-in run
+fails when the local endpoint is unavailable; it never passes a no-op body.
+
+Run with `MQ_DDB_INTEGRATION=1 DYNAMODB_ENDPOINT=http://127.0.0.1:8000 npm test --
+--runInBand test/integration/ddb-delivery-store.test.ts`. The test accepts only
+loopback HTTP endpoints and deletes only its own table. Build and changed-file
+lint are also required. This proves store semantics, **not separate-process HTTP
+recovery, host readiness or scale**.
+
+The current store rejects FIFO, redrive, enforced schemas and quotas explicitly.
+Subscriptions, host connection lifecycle, physical cleanup of retired generation
+partitions, migration tooling, and the QueueService adapter are not implemented.
+Only append bodies and receipt indexes carry delayed GC timestamps; delivery
+records require explicit cleanup. The constructor accepts an existing document
+client and table and never provisions infrastructure. Claim discovery is bounded
+and returns an advisory cursor; a host must resume it and wrap after the end.
 
 ## Ownership
 
