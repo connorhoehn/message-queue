@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.3.0 - 2026-10-25
+
+- Publish `./client` and browser-safe `./types`. The HTTP client shares one implementation between Node import/require, signs through service-runtime 0.5.0, bounds requests through response bodies, supports cancellation and visibility extension, and preserves explicit broker errors / Retry-After.
+- Queue ensure is strict by default; only an explicit `allowConflict` inspection returns a conflicting definition. Stale receipts are distinguished from queue absence and validation errors. Existing REST routes and root imports remain available.
+- Add a build-on-git-install hook and build before packing, so git and tarball consumers receive the client artifacts. Server message/configuration types re-export the same definitions.
+- Queue metadata now includes `FifoQueue`; the signed client-to-broker integration covers ensure, send, receive, renewal, ACK and inspection.
+- This client release does not repair the known durable store semantics; the C0 characterization and single-process limitation remain applicable.
+
 ## v0.2.3 - 2026-10-14
 
 - Maintenance (lane M1): distributed-core `ad0cec61` (0.46.1) -> v0.48.0 at the

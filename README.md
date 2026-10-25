@@ -452,3 +452,46 @@ expire after 60 seconds, but may be replayed unchanged within that window;
 message consumers and mutating callers still need idempotency. HTTP redirects
 are refused by signed clients. Production queue ownership/fencing and durable
 ACL policy remain separate limitations.
+
+## HTTP client and shared types
+
+Node consumers import `HttpMessageQueue` and `MessageQueueError` from
+`@connorhoehnslalom/message-queue/client`. Browser/type-only consumers use
+`@connorhoehnslalom/message-queue/types`; that entrypoint has no Node, SDK or
+server imports. The client imports only the service-runtime signing boundary
+and Node crypto. It never creates a queue service or starts background timers
+on import. Import and require resolve the same client and error classes.
+
+```ts
+import { HttpMessageQueue } from '@connorhoehnslalom/message-queue/client';
+
+const queue = new HttpMessageQueue({ baseUrl: 'http://127.0.0.1:3000',
+  serviceId: 'worker', secret: process.env.SERVICE_AUTH_SECRET });
+await queue.ensureQueue({ name: 'jobs', fifo: false, visibilityTimeoutSeconds: 60 });
+const [message] = await queue.receive('jobs', { waitSeconds: 10, max: 1 });
+if (message) {
+  // Commit an idempotent business result before acknowledging.
+  await queue.ack('jobs', message.receipt_handle);
+}
+```
+
+`ensure(name, configuration)` exposes the full queue configuration; conflicts
+throw by default. `{ allowConflict: true }` returns the conflict for explicit
+operator inspection, without accepting or changing that configuration.
+`send` accepts FIFO group/dedup IDs, delay and catalog schema metadata.
+`extend` returns `success` and an optional replacement receipt; use that receipt
+for later renewals and ACK. False means the broker explicitly rejected a stale
+receipt. Other failures throw, including unknown queues and validation errors.
+
+Each operation accepts `signal` and `timeoutMs`. The default 10-second request
+deadline includes headers, signing and the response body; receive adds the
+requested long-poll wait unless given an explicit deadline. The client does not
+retry mutations automatically. `MessageQueueError` exposes `status`, `code` and
+optional `retryAfterMs`, without echoing request/response bodies. A timeout after
+send or ACK can leave an uncertain outcome: use stable deduplication IDs and
+idempotent result writes. Redirects are rejected to protect signed headers.
+
+The CommonJS-compatible client artifact is a compatibility boundary for existing
+consumers. The queue server remains ESM; no repository-wide module migration is
+part of this release. Run `npm run build` before client Jest tests, which consume
+built artifacts. Git installs build missing artifacts via `prepare`.

@@ -1467,6 +1467,7 @@ export class QueueInstance {
         ApproximateNumberOfMessagesDelayed: this.delayedStore.size().toString(),
         ApproximateNumberOfMessagesInDLQ: dlqDepth.toString(),
         VisibilityTimeout: this.config.visibility_timeout_seconds.toString(),
+        FifoQueue: this.config.fifo_queue.toString(),
         MessageRetentionPeriod: this.config.message_retention_period_seconds.toString(),
         MaximumMessageSize: this.config.max_message_size_bytes.toString(),
         MaxInflightMessages: maxInflight.toString(),

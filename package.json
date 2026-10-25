@@ -1,6 +1,6 @@
 {
   "name": "@connorhoehnslalom/message-queue",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "In-process and standalone message queue with SQS-compliant semantics",
   "type": "module",
   "main": "./dist/index.js",
@@ -26,7 +26,10 @@
     "test:e2e:ui": "cd src/admin && npx playwright test",
     "test:e2e:ui:headed": "cd src/admin && npx playwright test --headed",
     "test:helm": "helm lint ./helm/message-queue && helm template mq ./helm/message-queue --values helm/message-queue/values.yaml > /dev/null",
-    "audit:standalone": "bash scripts/audit-standalone.sh"
+    "audit:standalone": "bash scripts/audit-standalone.sh",
+    "prepare": "test -f dist/client/index.cjs || npm run build",
+    "prepack": "npm run build",
+    "verify:client": "npm run build && node scripts/verify-client-package.mjs"
   },
   "keywords": [
     "message-queue",
@@ -41,7 +44,7 @@
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1046.0",
     "@aws-sdk/lib-dynamodb": "^3.1046.0",
-    "@connorhoehn/service-runtime": "github:connorhoehn/service-runtime#5f7275e5f53377526a82076714618672f8f53d22",
+    "@connorhoehn/service-runtime": "github:connorhoehn/service-runtime#0776e24890478b9a3098bd132c47f086e0e6994a",
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/auto-instrumentations-node": "^0.77.0",
     "@opentelemetry/exporter-trace-otlp-http": "^0.219.0",
@@ -88,5 +91,38 @@
   },
   "engines": {
     "node": ">=20.0.0"
-  }
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./client": {
+      "types": "./dist/client/index.d.cts",
+      "import": "./dist/client/index.cjs",
+      "require": "./dist/client/index.cjs"
+    },
+    "./types": {
+      "types": "./dist/client/types.d.cts",
+      "default": "./dist/client/types.cjs"
+    },
+    "./package.json": "./package.json",
+    "./*": "./*"
+  },
+  "typesVersions": {
+    "*": {
+      "client": [
+        "dist/client/index.d.cts"
+      ],
+      "types": [
+        "dist/client/types.d.cts"
+      ]
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "docs"
+  ]
 }

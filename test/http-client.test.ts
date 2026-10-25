@@ -1,0 +1,152 @@
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { createServer, type Server, type IncomingMessage, type ServerResponse } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { HttpMessageQueue, MessageQueueError } from '../dist/client/index.cjs';
+import { verifyServiceRequest } from '@connorhoehn/service-runtime/signing';
+
+let server: Server | undefined;
+afterEach(async () => {
+  if (server) {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server!.close(() => resolve()));
+    server = undefined;
+  }
+});
+
+async function fixture(handler: (req: IncomingMessage, res: ServerResponse, body: string) => void): Promise<string> {
+  server = createServer(async (req, res) => {
+    let body = '';
+    for await (const chunk of req) body += String(chunk);
+    handler(req, res, body);
+  });
+  await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+
+describe('owner HTTP client at a real HTTP boundary', () => {
+  it('signs exact bytes and preserves FIFO, scoped receive and rotated receipts', async () => {
+    const seen: Array<{ method: string; target: string; body: unknown; auth: boolean }> = [];
+    const baseUrl = await fixture((req, res, body) => {
+      const method = req.method!;
+      const target = req.url!;
+      const auth = verifyServiceRequest(req.headers['x-service-auth'] as string, { method, target, body },
+        { secret: 'test-secret', allowedServices: ['client'], audience: 'message-queue' }).ok;
+      seen.push({ method, target, body: body ? JSON.parse(body) : undefined, auth });
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify(method === 'PUT' ? { status: 'created' }
+        : target.endsWith('/receive') ? { messages: [{ message_id: 'm', receipt_handle: 'r', body: 'hello', approximate_receive_count: 2 }] }
+          : method === 'PATCH' ? { success: true, new_receipt_handle: 'r-next' }
+            : method === 'DELETE' ? { success: true } : { message_id: 'm' }));
+    });
+    const client = new HttpMessageQueue({ baseUrl, serviceId: 'client', secret: 'test-secret' });
+    await client.ensureQueue({ name: 'q:jobs', fifo: true, visibilityTimeoutSeconds: 60,
+      redrive: { deadLetterQueue: 'q:failed', maxReceiveCount: 4 } });
+    expect(await client.send('q:jobs', 'héllo', { groupId: 'g', deduplicationId: 'd', delaySeconds: 3, eventName: 'job:queued', schemaVersion: 1 })).toEqual({ message_id: 'm' });
+    const [message] = await client.receive('q:jobs', { max: 5, waitSeconds: 1, visibilityTimeoutSeconds: 90, consumerGroupId: 'workers' });
+    const extended = await client.extend('q:jobs', message.receipt_handle, 90);
+    expect(extended).toEqual({ success: true, new_receipt_handle: 'r-next' });
+    expect(await client.ack('q:jobs', extended.new_receipt_handle!)).toBe(true);
+    expect(seen.every(request => request.auth)).toBe(true);
+    expect(seen[0]).toMatchObject({ method: 'PUT', target: '/api/v1/queues/q%3Ajobs', body: { configuration: {
+      fifo_queue: true, visibility_timeout_seconds: 60, redrive_policy: { dead_letter_target_arn: 'arn:message-queue:queue:q:failed', max_receive_count: 4 },
+    } } });
+    expect(seen[1].body).toEqual({ message_body: 'héllo', message_group_id: 'g', message_deduplication_id: 'd', delay_seconds: 3, event_name: 'job:queued', schema_version: 1 });
+    expect(seen[2]).toMatchObject({ method: 'POST', target: '/api/v1/queues/q%3Ajobs/messages/receive',
+      body: { max_number_of_messages: 5, wait_time_seconds: 1, visibility_timeout: 90, consumer_group_id: 'workers' } });
+    expect(seen[4].target).toBe('/api/v1/queues/q%3Ajobs/messages/r-next');
+  });
+
+  it('rejects configuration conflicts unless an operator explicitly inspects them', async () => {
+    const baseUrl = await fixture((_req, res) => { res.writeHead(409); res.end(JSON.stringify({ status: 'conflict', conflicts: [{ field: 'fifo_queue', current: false, requested: true }] })); });
+    const client = new HttpMessageQueue({ baseUrl });
+    await expect(client.ensureQueue({ name: 'q', fifo: true, visibilityTimeoutSeconds: 60 })).rejects.toMatchObject({ status: 409, code: 'ConfigurationConflict' });
+    expect(await client.ensure('q', { fifo_queue: true }, { allowConflict: true })).toMatchObject({ status: 'conflict', conflicts: [{ field: 'fifo_queue' }] });
+  });
+
+  it.each([400, 404])('only recognizes explicit stale receipt errors (%s)', async status => {
+    let code = 'ValidationException';
+    const baseUrl = await fixture((_req, res) => { res.writeHead(status); res.end(JSON.stringify({ error_code: code })); });
+    const client = new HttpMessageQueue({ baseUrl });
+    await expect(client.ack('q', 'r')).rejects.toMatchObject({ status, code });
+    code = 'QueueDoesNotExist';
+    await expect(client.extend('q', 'r', 60)).rejects.toMatchObject({ status, code });
+    code = 'InvalidReceiptHandle';
+    expect(await client.ack('q', 'r')).toBe(false);
+    expect(await client.extend('q', 'r', 60)).toEqual({ success: false });
+  });
+
+  it('preserves status and Retry-After for non-JSON failures without leaking bodies', async () => {
+    const baseUrl = await fixture((_req, res) => { res.writeHead(503, { 'retry-after': '7' }); res.end('<html>private password</html>'); });
+    await expect(new HttpMessageQueue({ baseUrl }).send('q', 'sensitive')).rejects.toMatchObject({
+      status: 503, code: 'HttpError', retryAfterMs: 7000, message: 'Queue POST request failed (503, HttpError)',
+    });
+  });
+
+  it('distinguishes missing metadata from permission or routing failures', async () => {
+    let code = 'QueueDoesNotExist';
+    const baseUrl = await fixture((_req, res) => { res.writeHead(404); res.end(JSON.stringify({ error_code: code })); });
+    const client = new HttpMessageQueue({ baseUrl });
+    expect(await client.inspect('q')).toBeNull();
+    code = 'NotFound';
+    await expect(client.inspect('q')).rejects.toMatchObject({ status: 404, code: 'NotFound' });
+  });
+
+  it('uses a single deadline through stalled response bodies', async () => {
+    const baseUrl = await fixture((_req, res) => { res.writeHead(200); res.write('{'); });
+    await expect(new HttpMessageQueue({ baseUrl, timeoutMs: 40 }).send('q', 'x')).rejects.toMatchObject({ code: 'Timeout' });
+  });
+
+  it('does not follow redirects with signed or caller-provided headers', async () => {
+    const baseUrl = await fixture((_req, res) => { res.writeHead(302, { location: '/elsewhere' }); res.end(); });
+    await expect(new HttpMessageQueue({ baseUrl }).send('q', 'x')).rejects.toMatchObject({ code: 'TransportError' });
+  });
+});
+
+describe('bounded client operations and validation', () => {
+  it.each(['http://user:pass@localhost', 'http://localhost/api/v1', 'http://localhost/?q=1', 'ftp://localhost', 'http://localhost/#fragment'])('rejects non-origin baseUrl %s', baseUrl => {
+    expect(() => new HttpMessageQueue({ baseUrl })).toThrow();
+  });
+
+  it('bounds a stalled signing hook before any fetch', async () => {
+    const fetchImpl = jest.fn<typeof fetch>();
+    const client = new HttpMessageQueue({ baseUrl: 'http://localhost', timeoutMs: 20, fetchImpl,
+      requestHeaders: () => new Promise(() => {}) });
+    await expect(client.send('q', 'x')).rejects.toMatchObject({ code: 'Timeout' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('cancels even when a custom fetch ignores AbortSignal', async () => {
+    const controller = new AbortController();
+    const fetchImpl = jest.fn<typeof fetch>(() => new Promise(() => {}));
+    const client = new HttpMessageQueue({ baseUrl: 'http://localhost', fetchImpl });
+    const pending = client.receive('q', { signal: controller.signal });
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'Aborted' });
+  });
+
+  it('does not send a mutation if it was already cancelled', async () => {
+    const fetchImpl = jest.fn<typeof fetch>();
+    const client = new HttpMessageQueue({ baseUrl: 'http://localhost', fetchImpl });
+    await expect(client.send('q', 'x', { signal: AbortSignal.abort() })).rejects.toMatchObject({ code: 'Aborted' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('adds long-poll wait to its default deadline', async () => {
+    const fetchImpl = jest.fn<typeof fetch>(() => new Promise(resolve => setTimeout(() => resolve(Response.json({ messages: [] })), 40)));
+    const client = new HttpMessageQueue({ baseUrl: 'http://localhost', timeoutMs: 10, fetchImpl });
+    expect(await client.receive('q', { waitSeconds: 1 })).toEqual([]);
+  });
+
+  it.each(['not-json', '{}', '{"messages":[{"body":"x"}]}'])('rejects invalid successful responses %s', body => {
+    const client = new HttpMessageQueue({ baseUrl: 'http://localhost', fetchImpl: async () => new Response(body) });
+    return expect(client.receive('q')).rejects.toMatchObject({ code: 'InvalidResponse' });
+  });
+
+  it('does not report success for an empty or false acknowledgement', async () => {
+    let response = {};
+    const client = new HttpMessageQueue({ baseUrl: 'http://localhost', fetchImpl: async () => Response.json(response) });
+    await expect(client.ack('q', 'r')).rejects.toBeInstanceOf(MessageQueueError);
+    response = { success: false };
+    expect(await client.ack('q', 'r')).toBe(false);
+  });
+});

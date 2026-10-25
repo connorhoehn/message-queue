@@ -1,76 +1,7 @@
+import type { Message, QueueConfiguration } from '../client/types.cjs';
+export type { Message, QueueConfiguration, RedrivePolicy, SendMessageResponse, EnsureQueueResponse, ChangeMessageVisibilityResponse } from '../client/types.cjs';
+
 // Type definitions for message queue API
-
-export interface Message {
-  message_id: string;
-  body: string;
-  attributes: Record<string, string>;
-  system_attributes: Record<string, string>;
-  md5_of_body: string;
-  receipt_handle: string;
-  sent_timestamp: string;
-  first_receive_timestamp?: string;
-  approximate_receive_count: number;
-  message_group_id?: string;
-  message_deduplication_id?: string;
-  sequence_number?: string;
-}
-
-export interface QueueConfiguration {
-  queue_name: string;
-  visibility_timeout_seconds: number;
-  message_retention_period_seconds: number;
-  max_message_size_bytes: number;
-  /** Maximum number of in-flight (leased) messages allowed at once. 0 / undefined = unlimited. */
-  max_inflight_messages?: number;
-  receive_wait_time_seconds: number;
-  delay_seconds: number;
-  redrive_policy?: RedrivePolicy;
-  fifo_queue: boolean;
-  content_based_deduplication: boolean;
-  deduplication_scope?: 'queue' | 'messageGroup';
-  fifo_throughput_limit?: 'perQueue' | 'perMessageGroupId';
-  /**
-   * JSON Schema object used to validate message bodies server-side.
-   *
-   * P4.2: when set, defaults to **advisory** — schema is registered
-   * for inspection / DLQ enrichment but NOT enforced on send. To
-   * enforce, also set `message_schema_enforce: true`.
-   */
-  message_schema?: Record<string, unknown>;
-  /**
-   * P4.2: opt-in inline-schema enforcement. When true and
-   * `message_schema` is set, sends that fail validation are rejected
-   * with `SchemaValidationError`. Default false (advisory).
-   */
-  message_schema_enforce?: boolean;
-  /**
-   * P5 Phase 1: hard cap on queue depth (pending + in-flight messages).
-   * When a producer tries to enqueue and the queue is at or above this
-   * limit, the send is rejected with HTTP 429 QUEUE_DEPTH_EXCEEDED.
-   * Absent / 0 = unlimited (default).
-   */
-  max_depth?: number;
-  /**
-   * P5.3: when the queue's approximate depth reaches this value,
-   * subsequent sends are rejected with `BackpressureError` (HTTP 429
-   * + `Retry-After`). Absent / 0 = no backpressure (default).
-   *
-   * M2-blocking from platform-api's perspective: outbox-drainer
-   * silently DLQ's failed publishes after 3 retries, so MQ must
-   * signal "slow down" rather than 5xx-fail when depth runs hot.
-   */
-  backpressure_threshold?: number;
-  /**
-   * P5.3: value for the `Retry-After` response header (seconds)
-   * when backpressure fires. Default 5.
-   */
-  backpressure_retry_after_seconds?: number;
-}
-
-export interface RedrivePolicy {
-  dead_letter_target_arn: string;
-  max_receive_count: number;
-}
 
 export interface SendMessageRequest {
   queue_name: string;
@@ -95,20 +26,6 @@ export interface MessageAttributeValue {
   string_value?: string;
   binary_value?: Buffer;
   data_type: 'String' | 'Number' | 'Binary';
-}
-
-export interface SendMessageResponse {
-  message_id: string;
-  md5_of_message_body: string;
-  md5_of_message_attributes?: string;
-  sequence_number?: string;
-  /**
-   * Phase 5 (wave3-mq-7): set when warn-mode schema validation routed
-   * the message to a `{queue}-schema-invalid` sub-queue.
-   */
-  schema_warnings?: Array<{ path: string; message: string }>;
-  /** Sub-queue the warn-mode message was actually written to. */
-  schema_invalid_queue?: string;
 }
 
 export interface ReceiveMessageRequest {
@@ -185,11 +102,6 @@ export interface ChangeMessageVisibilityRequest {
   visibility_timeout: number;
 }
 
-export interface ChangeMessageVisibilityResponse {
-  success: boolean;
-  new_receipt_handle?: string;
-}
-
 export interface CreateQueueRequest {
   queue_name: string;
   configuration: Partial<QueueConfiguration>;
@@ -198,20 +110,6 @@ export interface CreateQueueRequest {
 export interface CreateQueueResponse {
   queue_url: string;
   queue_arn: string;
-}
-
-/**
- * Result of an idempotent ensure-queue call (Phase 4.1).
- * - 'created': queue did not exist and was created with the requested config.
- * - 'noop':    queue existed with config that matches the request (no change).
- * - 'conflict': queue existed but the requested config differs; `conflicts`
- *               lists per-field deltas so the caller can decide what to do.
- */
-export interface EnsureQueueResponse {
-  status: 'created' | 'noop' | 'conflict';
-  queue_url?: string;
-  queue_arn?: string;
-  conflicts?: Array<{ field: string; current: unknown; requested: unknown }>;
 }
 
 export interface DeleteQueueRequest {
