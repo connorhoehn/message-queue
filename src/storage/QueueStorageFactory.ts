@@ -32,7 +32,8 @@ import type { LeaseStore } from './LeaseStore.js';
 import type { MessageStore } from './MessageStore.js';
 import type { QueueMetadataStore } from './QueueMetadataStore.js';
 
-export type MessageStoreKind = 'memory' | 'ddb';
+import { resolveMessageStoreKind, type MessageStoreKind } from './kind.js';
+export { resolveMessageStoreKind, type MessageStoreKind } from './kind.js';
 
 export interface CreateMessageStoreOptions {
   kind?: MessageStoreKind;
@@ -69,16 +70,6 @@ let cachedLease: LeaseStore | null = null;
 let cachedDlq: DlqStore | null = null;
 let cachedQueueMetadata: QueueMetadataStore | null = null;
 let cachedConsumerOffsets: ConsumerOffsetStore | null = null;
-
-export function resolveMessageStoreKind(
-  override?: MessageStoreKind,
-): MessageStoreKind {
-  if (override) return override;
-  const raw = (process.env.MESSAGE_QUEUE_STORE ?? '').toLowerCase().trim();
-  if (raw === 'ddb' || raw === 'dynamodb' || raw === 'dynamo') return 'ddb';
-  if (raw === '' || raw === 'memory') return 'memory';
-  throw new Error('Invalid MESSAGE_QUEUE_STORE: expected memory, ddb, dynamodb, or dynamo');
-}
 
 export async function createMessageStore(
   opts: CreateMessageStoreOptions = {},

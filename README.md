@@ -495,3 +495,19 @@ The CommonJS-compatible client artifact is a compatibility boundary for existing
 consumers. The queue server remains ESM; no repository-wide module migration is
 part of this release. Run `npm run build` before client Jest tests, which consume
 built artifacts. Git installs build missing artifacts via `prepare`.
+
+## Runtime profiles (unreleased chassis work)
+
+`MESSAGE_QUEUE_PROFILE` selects `local-ephemeral`, `durable-single`, or
+`durable-replicated`; `MESSAGE_QUEUE_REPLICAS` declares the intended process
+count. Development defaults to local ephemeral with one process. Production
+must select a profile and satisfy durable delivery requirements before stores or
+listeners open. A replica count must agree with the selected profile.
+
+The current memory and legacy DDB paths support only local ephemeral operation.
+DDB preserves bodies but has not passed restart-safe delivery acceptance. Both
+durable profiles are deliberately rejected until the transactional store and its
+failure tests are implemented. This source change is not a released durability
+upgrade; existing v0.3.0 consumer pins remain unchanged. The
+[delivery-state design](docs/delivery-state-v2.md) defines the repair and migration
+boundary. Never relabel an adapter just because its database is persistent.

@@ -16,14 +16,16 @@ import {
   createLeaseStore,
   createMessageStore,
   createQueueMetadataStore,
-  resolveMessageStoreKind,
 } from '../storage/QueueStorageFactory.js';
 import { createApp } from './app.js';
 import { ServiceAuth } from '../api/serviceAuth.js';
 import { setDefaultMetricsPort } from '../services/MetricsPort.js';
 import { metricsCollector } from '../api/metrics.js';
+import { assertQueueRuntime } from '../runtime/capabilities.js';
 
 async function main() {
+  // Reject impossible profiles before constructing clients, opening stores or listeners.
+  const runtime = assertQueueRuntime();
   const config = loadConfig();
   const serviceAuth = new ServiceAuth();
   if (serviceAuth.unavailable) throw new Error('MQ service authentication requires a secret and caller allowlist');
@@ -33,7 +35,7 @@ async function main() {
   // `getDefaultMetricsPort()`. See hub#1254.
   setDefaultMetricsPort(metricsCollector);
 
-  logger.info('Running in single-node mode');
+  logger.info({ runtime }, 'Queue runtime requirements satisfied');
 
   // MQ-Phase 1/2/3/6: pluggable storage adapters (default memory;
   // MESSAGE_QUEUE_STORE=ddb activates the DDB-backed durability floor
@@ -45,7 +47,7 @@ async function main() {
   // or DDB_REQUIRED=true) a failed/missing DDB connection exits(1).
   // In dev/test it logs a warning and continues. The structured
   // "required: yes/no" banner makes the gate state greppable from boot logs.
-  const storeKind = resolveMessageStoreKind();
+  const storeKind = runtime.store;
   const messageStore = await createMessageStore();
 
   if (storeKind === 'ddb') {
