@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { spawn, type ChildProcess } from "node:child_process";
+import { promisify } from "node:util";
+import { DynamoDBDocumentClient, UpdateCommand } from "@aws-sdk/lib-dynamodb";
+import { DdbDeliveryStore } from "../../src/storage/delivery/DdbDeliveryStore.js";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { createServer, request as httpRequest, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -537,6 +540,94 @@ live("transactional delivery through separate signed queue processes", () => {
     expect(await a.client.ack(target, moved[0].receipt_handle)).toBe(true);
     expect(await b.client.receive(target)).toEqual([]);
   }, 15000);
+
+  test("durable subscription copies and offline backlog survive process replacement through the public client", async () => {
+    const name = "subscription-http";
+    await a.client.ensureQueue({ name, fifo: false, visibilityTimeoutSeconds: 30 });
+    await a.client.send(name, "before latest");
+    const { subscription: alpha } = await a.client.ensureSubscription(name, "alpha", "latest");
+    const { subscription: beta } = await b.client.ensureSubscription(name, "beta", "latest");
+    const member = await a.client.joinSubscription(name, alpha, "worker");
+    await b.client.leaveSubscription(name, alpha, member);
+    const sent = await a.client.send(name, "all workers offline");
+    await stop(a, "SIGKILL"); a = await boot();
+    const replacement = await a.client.joinSubscription(name, alpha, "worker");
+    const competing = await Promise.all([a.client.receive(name, { subscription: alpha }), b.client.receive(name, { subscription: alpha })]);
+    expect(competing.flat()).toHaveLength(1);
+    const message = competing.flat()[0]!;
+    expect(message.message_id).toBe(sent.message_id);
+    await b.client.commitSubscriptionOffset(name, alpha, replacement, Number(message.sequence_number));
+    expect((await a.client.getSubscription(name, "alpha"))?.committedOffset).toBe(2);
+    expect(await b.client.ack(name, message.receipt_handle)).toBe(true);
+    expect(await a.client.receive(name, { subscription: alpha })).toEqual([]);
+    expect((await b.client.receive(name, { subscription: beta }))[0]!.message_id).toBe(sent.message_id);
+    await expect(a.client.ensureSubscription(name, "alpha", "earliest")).rejects.toMatchObject({ status: 409, code: "SubscriptionConflict" });
+  }, 15000);
+
+  test("explicit unsubscribe fences prior receipts, membership and offsets on another process", async () => {
+    const name = "subscription-replace-http";
+    await a.client.ensureQueue({ name, fifo: false, visibilityTimeoutSeconds: 30 });
+    await a.client.send(name, "saved");
+    const { subscription } = await a.client.ensureSubscription(name, "group", "earliest");
+    const worker = await a.client.joinSubscription(name, subscription, "worker");
+    const [old] = await a.client.receive(name, { subscription });
+    await b.client.removeSubscription(name, subscription);
+    expect(await a.client.getSubscription(name, "group")).toBeNull();
+    const { subscription: current } = await b.client.ensureSubscription(name, "group", "earliest");
+    expect(current.generation).not.toBe(subscription.generation);
+    expect(await b.client.ack(name, old!.receipt_handle)).toBe(false);
+    expect((await b.client.extend(name, old!.receipt_handle, 30)).success).toBe(false);
+    await expect(a.client.heartbeatSubscription(name, subscription, worker)).rejects.toMatchObject({ status: 409, code: "StaleMember" });
+    await expect(a.client.commitSubscriptionOffset(name, subscription, worker, 1)).rejects.toMatchObject({ status: 409, code: "StaleSubscription" });
+    await expect(a.client.receive(name, { subscription })).rejects.toMatchObject({ status: 409, code: "StaleSubscription" });
+    expect((await b.client.receive(name, { subscription: current }))[0]!.message_id).toBe(old!.message_id);
+  });
+
+  test("invalid subscription input never falls through to default delivery, and unsubscribe cancels a parked poll", async () => {
+    const name = "subscription-validation-http";
+    await a.client.ensureQueue({ name, fifo: false, visibilityTimeoutSeconds: 30 });
+    await a.client.send(name, "default retained");
+    for (const subscription of [null, {}, { id: "g" }, { id: "bad/id", generation: "invalid" }]) {
+      expect((await wire(a, "POST", `/api/v1/queues/${name}/messages/receive`, { subscription })).status).toBe(400);
+    }
+    expect(await a.client.receive(name)).toHaveLength(1);
+    const { subscription } = await a.client.ensureSubscription(name, "poll", "latest");
+    const pending = a.client.receive(name, { subscription, waitSeconds: 20 }).then(() => null, error => error);
+    await sleep(150);
+    await b.client.removeSubscription(name, subscription);
+    expect(await pending).toMatchObject({ status: 409, code: "StaleSubscription" });
+  }, 5000);
+
+  test("signed inventory and its CLI report bounded/legacy history without modifying delivery", async () => {
+    const document = DynamoDBDocumentClient.from(raw, { marshallOptions: { removeUndefinedValues: true } });
+    const owner = new DdbDeliveryStore({ tableName, client: document });
+    const { queue } = await owner.ensureQueue("inventory-cli");
+    for (let index = 0; index < 101; index++) await owner.enqueue(queue, { body: `private-body-${index}` });
+    const first = await a.client.inventorySubscriptionHistory(queue.name, { maxItems: 1 });
+    expect(first).toMatchObject({ queueGeneration: queue.generation, cursor: 1, throughSequence: 101, pending: true, retained: 1 });
+    const run = async (maxPages: string) => {
+      try {
+        const result = await promisify(execFile)(process.execPath, ["scripts/inventory-subscription-history.mjs", queue.name, maxPages], {
+          env: { ...process.env, MESSAGE_QUEUE_URL: a.origin, MQ_SERVICE_AUTH_ID: "delivery-test", MQ_SERVICE_AUTH_SECRET: secret, MQ_API_KEY: "" }, timeout: 10000,
+        });
+        return { code: 0, summary: JSON.parse(result.stdout) };
+      } catch (error) {
+        const result = error as { code: number; stdout: string };
+        if (result.code !== 2) throw error;
+        return { code: result.code, summary: JSON.parse(result.stdout) };
+      }
+    };
+    expect(await run("1")).toMatchObject({ code: 2, summary: { pages: 1, cursor: 100, pending: true, retained: 100, missingEligibility: 0 } });
+    expect(await run("2")).toMatchObject({ code: 0, summary: { pages: 2, cursor: 101, pending: false, retained: 101, missingEligibility: 0 } });
+    await document.send(new UpdateCommand({ TableName: tableName, Key: { pk: `v2#queue#${queue.name}#${queue.generation}`, sk: "a#0000000000000001" }, UpdateExpression: "REMOVE eligibleAt" }));
+    const incompatible = await run("2");
+    expect(incompatible).toMatchObject({ code: 2, summary: { retained: 101, missingEligibility: 1, pending: false } });
+    expect(JSON.stringify(incompatible)).not.toContain("private-body");
+    const { subscription } = await b.client.ensureSubscription(queue.name, "legacy", "earliest");
+    await expect(b.client.receive(queue.name, { subscription })).rejects.toMatchObject({ code: "LegacyHistory", status: 409 });
+    expect((await b.client.getSubscription(queue.name, "legacy"))?.cursor).toBe(0);
+    expect((await b.client.receive(queue.name))[0]!.body).toBe("private-body-0");
+  });
 
   test("unsupported features fail explicitly and shutdown drains a live long poll within its bound", async () => {
     expect(

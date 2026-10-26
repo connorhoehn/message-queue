@@ -1,6 +1,6 @@
 import { createServiceRequestHeaders } from '@connorhoehn/service-runtime/signing';
 import type {
-  ChangeMessageVisibilityResponse, EnsureQueueResponse, MessageQueue, QueueConfiguration,
+  ChangeMessageVisibilityResponse, EnsureQueueResponse, SubscriptionMessageQueue, SubscriptionHandle, SubscriptionMember, QueueSubscription, SubscriptionHistoryOptions, SubscriptionHistoryPage, QueueConfiguration,
   QueueDefinition, QueueMessage, QueueSnapshot, ReceiveOptions, RequestOptions, SendOptions,
 } from './types.cjs';
 export type * from './types.cjs';
@@ -29,6 +29,9 @@ function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
+const identity = (value: unknown): value is string => typeof value === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(value);
+const generation = (value: unknown): value is string => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
+
 function deadline(value: number): number {
   if (!Number.isSafeInteger(value) || value < 1 || value > 2_147_483_647) {
     throw new RangeError('Queue request timeoutMs must be a positive timer-safe integer');
@@ -47,7 +50,7 @@ function retryAfter(value: string | null): number | undefined {
 }
 
 /** One CommonJS-compatible implementation shared by import and require consumers. */
-export class HttpMessageQueue implements MessageQueue {
+export class HttpMessageQueue implements SubscriptionMessageQueue {
   readonly backend = 'http' as const;
   private readonly base: string;
   private readonly fetchImpl: typeof fetch;
@@ -147,7 +150,7 @@ export class HttpMessageQueue implements MessageQueue {
   async receive(queue: string, options: ReceiveOptions = {}): Promise<QueueMessage[]> {
     const { body } = await this.call('POST', `/queues/${encodeURIComponent(queue)}/messages/receive`, {
       max_number_of_messages: options.max ?? 1, visibility_timeout: options.visibilityTimeoutSeconds,
-      wait_time_seconds: options.waitSeconds, consumer_group_id: options.consumerGroupId,
+      wait_time_seconds: options.waitSeconds, consumer_group_id: options.consumerGroupId, subscription: options.subscription,
     }, { ...options, timeoutMs: options.timeoutMs ?? this.timeoutMs + (options.waitSeconds ?? 0) * 1000 });
     if (!Array.isArray(body.messages) || !body.messages.every((m: unknown) => object(m)
       && typeof m.message_id === 'string' && m.message_id.length > 0 && typeof m.receipt_handle === 'string' && m.receipt_handle.length > 0
@@ -180,6 +183,74 @@ export class HttpMessageQueue implements MessageQueue {
       if (error instanceof MessageQueueError && error.code === 'InvalidReceiptHandle' && [400, 404].includes(error.status)) return { success: false };
       throw error;
     }
+  }
+
+  async inventorySubscriptionHistory(queue: string, options: SubscriptionHistoryOptions = {}): Promise<SubscriptionHistoryPage> {
+    const query = new URLSearchParams();
+    for (const key of ['cursor', 'maxItems', 'queueGeneration', 'throughSequence'] as const) if (options[key] !== undefined) query.set(key, String(options[key]));
+    const { body } = await this.call('GET', `/queues/${encodeURIComponent(queue)}/subscription-history?${query}`, undefined, options);
+    if (!generation(body.queueGeneration) || typeof body.pending !== 'boolean'
+      || !['cursor', 'throughSequence', 'retained', 'expired'].every(key => Number.isSafeInteger(body[key]) && Number(body[key]) >= 0)
+      || Number(body.cursor) > Number(body.throughSequence) || !Array.isArray(body.missingEligibilitySequences)
+      || body.pending !== (Number(body.cursor) < Number(body.throughSequence))
+      || Number(body.cursor) < (options.cursor ?? 0)
+      || body.missingEligibilitySequences.length > Number(body.retained)
+      || !body.missingEligibilitySequences.every(value => Number.isSafeInteger(value) && value > (options.cursor ?? 0) && value <= Number(body.cursor)))
+      throw new MessageQueueError('Queue history response is invalid', 200, 'InvalidResponse');
+    return body as unknown as SubscriptionHistoryPage;
+  }
+
+  private subscriptionPath(queue: string, id: string): string {
+    return `/queues/${encodeURIComponent(queue)}/subscriptions/${encodeURIComponent(id)}`;
+  }
+
+  private readSubscription(value: unknown): QueueSubscription {
+    if (!object(value) || !identity(value.id) || !generation(value.generation)
+      || !['earliest', 'latest'].includes(value.startPosition as string)
+      || !Number.isSafeInteger(value.cursor) || Number(value.cursor) < 0
+      || !Number.isSafeInteger(value.committedOffset) || Number(value.committedOffset) < 0 || Number(value.committedOffset) > Number(value.cursor))
+      throw new MessageQueueError('Queue subscription response is invalid', 200, 'InvalidResponse');
+    return value as unknown as QueueSubscription;
+  }
+  private readMember(value: unknown): SubscriptionMember {
+    if (!object(value) || !identity(value.id) || !generation(value.token)
+      || !Number.isSafeInteger(value.expiresAt) || Number(value.expiresAt) < 0)
+      throw new MessageQueueError('Queue member response is invalid', 200, 'InvalidResponse');
+    return value as unknown as SubscriptionMember;
+  }
+  private success(body: Record<string, unknown>): void {
+    if (body.success !== true) throw new MessageQueueError('Queue mutation response is invalid', 200, 'InvalidResponse');
+  }
+  async ensureSubscription(queue: string, id: string, startPosition: 'earliest' | 'latest', options?: RequestOptions): Promise<{ subscription: QueueSubscription; created: boolean }> {
+    const { body } = await this.call('PUT', this.subscriptionPath(queue, id), { startPosition }, options);
+    if (typeof body.created !== 'boolean') throw new MessageQueueError('Queue subscription response is invalid', 200, 'InvalidResponse');
+    return { subscription: this.readSubscription(body.subscription), created: body.created };
+  }
+  async getSubscription(queue: string, id: string, options?: RequestOptions): Promise<QueueSubscription | null> {
+    try {
+      const { body } = await this.call('GET', this.subscriptionPath(queue, id), undefined, options);
+      return this.readSubscription(body.subscription);
+    } catch (error) {
+      if (error instanceof MessageQueueError && error.status === 404 && error.code === 'SubscriptionDoesNotExist') return null;
+      throw error;
+    }
+  }
+  async removeSubscription(queue: string, subscription: SubscriptionHandle, options?: RequestOptions): Promise<void> {
+    this.success((await this.call('DELETE', this.subscriptionPath(queue, subscription.id), { generation: subscription.generation }, options)).body);
+  }
+  async joinSubscription(queue: string, subscription: SubscriptionHandle, memberId: string, leaseSeconds?: number, options?: RequestOptions): Promise<SubscriptionMember> {
+    const { body } = await this.call('POST', `${this.subscriptionPath(queue, subscription.id)}/members/${encodeURIComponent(memberId)}/join`, { generation: subscription.generation, leaseSeconds }, options);
+    return this.readMember(body.member);
+  }
+  async heartbeatSubscription(queue: string, subscription: SubscriptionHandle, member: SubscriptionMember, leaseSeconds?: number, options?: RequestOptions): Promise<SubscriptionMember> {
+    const { body } = await this.call('POST', `${this.subscriptionPath(queue, subscription.id)}/members/${encodeURIComponent(member.id)}/heartbeat`, { generation: subscription.generation, token: member.token, leaseSeconds }, options);
+    return this.readMember(body.member);
+  }
+  async leaveSubscription(queue: string, subscription: SubscriptionHandle, member: SubscriptionMember, options?: RequestOptions): Promise<void> {
+    this.success((await this.call('POST', `${this.subscriptionPath(queue, subscription.id)}/members/${encodeURIComponent(member.id)}/leave`, { generation: subscription.generation, token: member.token }, options)).body);
+  }
+  async commitSubscriptionOffset(queue: string, subscription: SubscriptionHandle, member: SubscriptionMember, offset: number, options?: RequestOptions): Promise<void> {
+    this.success((await this.call('POST', `${this.subscriptionPath(queue, subscription.id)}/offset`, { generation: subscription.generation, member, offset }, options)).body);
   }
 
   /** Dependency readiness, not merely process liveness; failure remains explicit. */

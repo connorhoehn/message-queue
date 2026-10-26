@@ -56,6 +56,52 @@ describe('owner HTTP client at a real HTTP boundary', () => {
     expect(seen[4].target).toBe('/api/v1/queues/q%3Ajobs/messages/r-next');
   });
 
+  it('signs subscription lifetime, membership, offsets and bounded history requests', async () => {
+    const subscription = { id: 'consumer:search', generation: '12345678-1234-1234-1234-123456789abc', startPosition: 'earliest', cursor: 1, committedOffset: 0 };
+    const member = { id: 'worker:one', token: 'abcdef12-1234-1234-1234-123456789abc', expiresAt: Date.now() + 30000 };
+    const seen: Array<{ method: string; target: string; body: unknown }> = [];
+    const baseUrl = await fixture((req, res, body) => {
+      expect(verifyServiceRequest(req.headers['x-service-auth'] as string, { method: req.method!, target: req.url!, body },
+        { secret: 'test-secret', allowedServices: ['client'], audience: 'message-queue' }).ok).toBe(true);
+      seen.push({ method: req.method!, target: req.url!, body: body ? JSON.parse(body) : undefined });
+      const result = req.url!.includes('/subscription-history?') ? { queueGeneration: subscription.generation, cursor: 1, throughSequence: 2, retained: 1, expired: 0, missingEligibilitySequences: [], pending: true }
+        : req.url!.endsWith('/join') || req.url!.endsWith('/heartbeat') ? { member }
+        : req.url!.endsWith('/receive') ? { messages: [] }
+        : req.method === 'PUT' ? { subscription, created: true }
+        : req.method === 'GET' ? { subscription } : { success: true };
+      res.end(JSON.stringify(result));
+    });
+    const client = new HttpMessageQueue({ baseUrl, secret: 'test-secret', serviceId: 'client' });
+    expect(await client.ensureSubscription('q', subscription.id, 'earliest')).toEqual({ subscription, created: true });
+    expect(await client.getSubscription('q', subscription.id)).toEqual(subscription);
+    expect(await client.joinSubscription('q', subscription, member.id, 30)).toEqual(member);
+    expect(await client.heartbeatSubscription('q', subscription, member, 60)).toEqual(member);
+    await client.commitSubscriptionOffset('q', subscription, member, 1);
+    await client.receive('q', { subscription });
+    await client.leaveSubscription('q', subscription, member);
+    await client.removeSubscription('q', subscription);
+    await client.inventorySubscriptionHistory('q', { cursor: 0, throughSequence: 2, maxItems: 1, queueGeneration: subscription.generation });
+    expect(seen[0]).toEqual({ method: 'PUT', target: '/api/v1/queues/q/subscriptions/consumer%3Asearch', body: { startPosition: 'earliest' } });
+    expect(seen[2]).toMatchObject({ method: 'POST', target: '/api/v1/queues/q/subscriptions/consumer%3Asearch/members/worker%3Aone/join', body: { generation: subscription.generation, leaseSeconds: 30 } });
+    expect(seen[3].body).toEqual({ generation: subscription.generation, token: member.token, leaseSeconds: 60 });
+    expect(seen[4].body).toEqual({ generation: subscription.generation, member, offset: 1 });
+    expect(seen[5].body).toMatchObject({ subscription });
+    expect(seen[6].body).toEqual({ generation: subscription.generation, token: member.token });
+    expect(seen[7]).toMatchObject({ method: 'DELETE', body: { generation: subscription.generation } });
+    expect(seen[8].target).toContain('/subscription-history?cursor=0&maxItems=1&queueGeneration=');
+  });
+
+  it('only treats a typed subscription absence as missing', async () => {
+    let code = 'SubscriptionDoesNotExist';
+    const baseUrl = await fixture((_req, res) => { res.writeHead(404); res.end(JSON.stringify({ error_code: code })); });
+    const client = new HttpMessageQueue({ baseUrl });
+    expect(await client.getSubscription('q', 'group')).toBeNull();
+    code = 'QueueDoesNotExist';
+    await expect(client.getSubscription('q', 'group')).rejects.toMatchObject({ code });
+    code = 'NotFound';
+    await expect(client.getSubscription('q', 'group')).rejects.toMatchObject({ code });
+  });
+
   it('rejects configuration conflicts unless an operator explicitly inspects them', async () => {
     const baseUrl = await fixture((_req, res) => { res.writeHead(409); res.end(JSON.stringify({ status: 'conflict', conflicts: [{ field: 'fifo_queue', current: false, requested: true }] })); });
     const client = new HttpMessageQueue({ baseUrl });
@@ -170,6 +216,29 @@ describe('bounded client operations and validation', () => {
   it.each(['not-json', '{}', '{"messages":[{"body":"x"}]}'])('rejects invalid successful responses %s', body => {
     const client = new HttpMessageQueue({ baseUrl: 'http://localhost', fetchImpl: async () => new Response(body) });
     return expect(client.receive('q')).rejects.toMatchObject({ code: 'InvalidResponse' });
+  });
+
+  it('rejects malformed subscription, membership and inventory responses', async () => {
+    const subscription = { id: 'group', generation: '12345678-1234-1234-1234-123456789abc', startPosition: 'earliest', cursor: 1, committedOffset: 0 };
+    const member = { id: 'worker', token: subscription.generation, expiresAt: Date.now() + 30000 };
+    let response: unknown;
+    const client = new HttpMessageQueue({ baseUrl: 'http://localhost', fetchImpl: async () => Response.json(response) });
+    for (const invalid of [null, { ...subscription, id: '' }, { ...subscription, generation: '-'.repeat(36) }, { ...subscription, cursor: 0.5 }, { ...subscription, committedOffset: 2 }]) {
+      response = { subscription: invalid, created: true };
+      await expect(client.ensureSubscription('q', 'group', 'earliest')).rejects.toMatchObject({ code: 'InvalidResponse' });
+    }
+    for (const invalid of [null, { ...member, token: '' }, { ...member, expiresAt: Infinity }]) {
+      response = { member: invalid };
+      await expect(client.joinSubscription('q', subscription, 'worker')).rejects.toMatchObject({ code: 'InvalidResponse' });
+    }
+    const page = { queueGeneration: subscription.generation, cursor: 1, throughSequence: 2, pending: true, retained: 1, expired: 0, missingEligibilitySequences: [] };
+    for (const invalid of [{ ...page, pending: false }, { ...page, cursor: 3 }, { ...page, missingEligibilitySequences: [2] }, { ...page, queueGeneration: '' }]) {
+      response = invalid;
+      await expect(client.inventorySubscriptionHistory('q')).rejects.toMatchObject({ code: 'InvalidResponse' });
+    }
+    response = { success: false };
+    await expect(client.removeSubscription('q', subscription)).rejects.toMatchObject({ code: 'InvalidResponse' });
+    await expect(client.commitSubscriptionOffset('q', subscription, member, 1)).rejects.toMatchObject({ code: 'InvalidResponse' });
   });
 
   it('does not report success for an empty or false acknowledgement', async () => {

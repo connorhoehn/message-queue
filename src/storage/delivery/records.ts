@@ -1,3 +1,8 @@
+import type {
+  SubscriptionHandle,
+  QueueSubscription,
+  SubscriptionMember,
+} from "../../client/types.cjs";
 import type { TransactWriteCommandInput } from "@aws-sdk/lib-dynamodb";
 import type { DeliveryQueue } from "./DeliveryStore.js";
 
@@ -10,6 +15,7 @@ export interface QueueRow extends DeliveryQueue, Key {
   nextSequence: number;
 }
 export interface DeliveryRow extends Key {
+  subscription?: SubscriptionHandle;
   sequence: number;
   messageId: string;
   eligibleAt: number;
@@ -46,9 +52,37 @@ export const sequenceKey = (sequence: number) =>
 export const partition = (queue: DeliveryQueue) =>
   `v2#queue#${queue.name}#${queue.generation}`;
 export const pointerKey = (name: string): Key => ({ pk: directory, sk: name });
-export const deliveryKey = (queue: DeliveryQueue, sequence: number): Key => ({
+export const scopeName = (subscription?: SubscriptionHandle) =>
+  subscription ? `sub-${subscription.generation}` : "default";
+export const deliveryPrefix = (subscription?: SubscriptionHandle) =>
+  `d#${scopeName(subscription)}#`;
+export const subscriptionKey = (queue: DeliveryQueue, id: string): Key => ({
   pk: partition(queue),
-  sk: `d#default#${sequenceKey(sequence)}`,
+  sk: `s#${id}`,
+});
+export interface SubscriptionRow extends QueueSubscription, Key {}
+export interface MemberRow extends SubscriptionMember, Key {}
+export const memberKey = (
+  queue: DeliveryQueue,
+  subscription: SubscriptionHandle,
+  id: string,
+): Key => ({ pk: partition(queue), sk: `m#${subscription.generation}#${id}` });
+export const publicSubscription = (
+  row: SubscriptionRow,
+): QueueSubscription => ({
+  id: row.id,
+  generation: row.generation,
+  startPosition: row.startPosition,
+  cursor: row.cursor,
+  committedOffset: row.committedOffset,
+});
+export const deliveryKey = (
+  queue: DeliveryQueue,
+  sequence: number,
+  subscription?: SubscriptionHandle,
+): Key => ({
+  pk: partition(queue),
+  sk: `${deliveryPrefix(subscription)}${sequenceKey(sequence)}`,
 });
 export const appendKey = (queue: DeliveryQueue, sequence: number): Key => ({
   pk: partition(queue),

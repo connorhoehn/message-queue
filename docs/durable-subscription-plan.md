@@ -1,8 +1,8 @@
 # C5 durable subscriptions: implementation plan
 
-Status: planned, 2026-10-26. Only the append-eligibility prerequisite below is
-implemented. Durable subscription APIs remain explicitly unsupported. Do not
-enable a durable production profile based on this document.
+Status: implemented in 0.5.0, 2026-10-26; local store and signed separate-process
+acceptance verified. Production durable profiles remain gated on C9 host adoption,
+migration and end-to-end readiness/result acceptance. No shared data was migrated.
 
 ## First prerequisite: retain accepted eligibility
 
@@ -96,7 +96,7 @@ Use `/queues/:queueName/subscriptions/:subscriptionId` for ensure/read/delete,
 with explicit generation on mutation. Member/session operations live below this
 resource. Queue administrators manage subscription lifetime; authorized receivers
 join, heartbeat, leave, consume and commit offsets. Validate path identities,
-body shapes, safe integers and generation tokens before storage I/O. Return 409
+body shapes, safe integers and generation tokens before storage mutations. Return 409
 for stale subscription/session generations, never a successful no-op reset.
 
 The existing receive endpoint may accept an explicit subscription handle; the
@@ -134,3 +134,41 @@ loopback DynamoDB fixture. Include:
 Physical cleanup, per-queue sequence contention and throughput measurement remain
 explicit operational limits. A DynamoDB Local correctness pass does not establish
 AWS capacity or managed-nosql-store transaction compatibility.
+
+
+## C5 acceptance record — 2026-10-26
+
+The implementation shares the existing transaction/receipt/FIFO authority.
+`DdbSubscriptions` owns lifetime, bounded expansion and member sessions; explicit
+HTTP/client methods expose it without changing legacy group semantics. Queue
+ACLs also protect ACK and visibility extension. A custom store without the new
+optional subscription port fails explicitly.
+
+All 28 subscription store cases pass against real DynamoDB Local on Node 20.0.0
+and 25.9.0. They include independent copies, competing workers, last-member exit,
+original delay, atomic latest/send boundaries, lost-response/cursor races, all
+unsubscribe mutation races, token replacement/expiry, FIFO head/expansion races,
+retention during expansion, two-scope standard/FIFO DLQ, unavailable targets,
+lost committed DLQ response, the 1MB query boundary, cancellation, malformed
+options, queue recreation and read-only legacy inventory. The 34 existing
+default-delivery cases also pass on both runtimes.
+
+The 14 signed separate-process cases pass on both runtimes. The additions prove
+subscription backlog after SIGKILL/replacement, cross-process generation fencing,
+parked poll cancellation, and the actual inventory CLI's complete/incomplete/
+incompatible outcomes. Thirteen API permission/boundary cases and 28 owner-client
+cases pass; the client checks exact signed subscription targets, invalid successful
+responses and missing-resource distinctions.
+
+`inventory-subscription-history.mjs` performs a bounded, body-free, read-only scan
+using the public client. It pins queue generation and the accepted sequence
+boundary. It detects incompatible retained records and never modifies eligibility,
+imports data, advances a subscription or resets a queue. Physical cleanup,
+actual imports and host deployment remain separate work. For old records with
+unrecoverable eligibility, an operator must deliberately choose a compatible
+new starting boundary or wait for retention; there is no inferred repair.
+
+Membership/visibility leases use application time and require synchronized clocks
+and bounded storage latency. Replacement-token and generation checks are atomic;
+this is not a server-clock or cross-region lease guarantee. Local correctness
+does not establish production capacity or alternative DynamoDB-wire compatibility.

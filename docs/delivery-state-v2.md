@@ -1,11 +1,11 @@
 # Transactional delivery state (C3–C5)
 
-Status: C3/C4 local policy acceptance, 2026-10-26. The released 0.3.0 client does
+Status: C3/C4/C5 local acceptance, 2026-10-26. The released 0.3.0 client does
 not repair queue storage. `src/storage/delivery/DdbDeliveryStore.ts` now implements
 the standard and FIFO competing-consumer lifecycle in a separate v2 namespace. It is
 available through QueueService and the server using explicit `ddb-v2` selection.
 The C0 characterization still describes the legacy `ddb` path; runtime preflight continues to reject
-durable profiles. The full implementation and acceptance below remain required.
+durable profiles. C9 host adoption and end-to-end result/readiness acceptance remain required.
 
 ## Verified store checkpoint
 
@@ -24,12 +24,12 @@ lint are also required. This suite proves store semantics; the separate process
 suite below supplies the HTTP and lifecycle evidence. Neither establishes scale.
 
 `test/integration/ddb-delivery-http.test.ts` launches the compiled server in two
-independent child processes and uses the public signed HTTP client. Ten cases
+independent child processes and uses the public signed HTTP client. Fourteen cases
 cover cross-process discovery and renewal/ACK, SIGKILL/replacement visibility and
 receive counts, competing claims, persisted delay, generation fencing, a real
 storage-proxy outage, cancelled polls and bounded shutdown without hook errors.
 FIFO order/dedup and automatic DLQ movement are also exercised after SIGKILL and
-replacement. The store suite now has 31 cases, including competing FIFO sends,
+replacement. The default store suite now has 34 cases, including competing FIFO sends,
 both directions of the last-head enqueue/ACK race, dedup response recovery after
 ACK/restart, retention progression, failed/uncertain DLQ transactions, target
 replacement, policy cycles and generation checks, and maximum-size provenance.
@@ -46,8 +46,8 @@ custom completion callback returns. Its owner suite passes 360 tests and its
 lifecycle suite passes nine tests on Node 20.0.0.
 
 The current store rejects operator redrive/replay, enforced schemas, quotas and
-per-message-group throughput settings explicitly. Subscriptions, physical cleanup
-of retired generation partitions, migration tooling and C5 are not implemented. Durable WebSocket
+per-message-group throughput settings explicitly. Physical cleanup of retired
+generation partitions and data import remain unimplemented. Durable WebSocket
 subscriptions and legacy-only administration fail explicitly rather than using
 in-memory state. `openDeliveryStore` owns the SDK connection, validates the table
 key schema, probes readiness and closes on failure/shutdown. The table must be
@@ -55,7 +55,7 @@ explicitly provisioned and named by `MESSAGE_QUEUE_DELIVERY_TABLE`; this path
 never creates tables or hydrates legacy records. `openQueueRuntime` rolls back
 earlier stores when a later startup step fails. Stop-admission cancels parked
 receives before HTTP drain while accepted writes/ACKs can finish.
-Only append bodies and receipt indexes carry delayed GC timestamps; delivery
+Append bodies, receipt indexes and member sessions carry delayed GC timestamps; delivery
 records require explicit cleanup. The constructor accepts an existing document
 client and table and never provisions infrastructure. Claim discovery is bounded
 and returns an advisory cursor; the QueueService adapter resumes it and wraps
@@ -83,7 +83,7 @@ supported migration mode.
   generation and next ordered sequence. Every mutation conditions on its active
   generation. Deleting/recreating a name must not revive an old receipt or worker.
 - An immutable append record stores the accepted body, metadata, enqueue sequence
-  and logical retention deadline. This record supports future group subscriptions
+  and logical retention deadline. This record supports durable group subscriptions
   after the default competing-consumer delivery has been acknowledged.
 - Each delivery scope has separate ordered delivery records: eligibility time,
   retention deadline, receive count, current receipt and lease deadline. Default
@@ -118,8 +118,8 @@ explicit tests; successful transfer cannot depend on an in-memory diagnostic.
 
 ## Subscriptions
 
-The following subscription operations are planned work, not implemented guarantees.
-The concrete owner/transaction/API/test sequence is in
+Release 0.5.0 implements the subscription operations below, with 28 real store
+cases plus signed HTTP/process coverage. The transaction/API/test record is in
 [durable-subscription-plan.md](durable-subscription-plan.md). Release 0.4.1
 preserves accepted eligibility in new append rows; old rows without that field
 need explicit replay migration handling before earliest subscriptions can use them.

@@ -1,7 +1,9 @@
+import type { SubscriptionHandle } from "../../client/types.cjs";
 import { createHash } from "node:crypto";
 import type { DeliveryQueue } from "./DeliveryStore.js";
 import {
   deliveryKey,
+  scopeName,
   partition,
   type Key,
   type Write,
@@ -11,9 +13,13 @@ import {
 
 const hash = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
-export const groupKey = (queue: DeliveryQueue, groupId: string): Key => ({
+export const groupKey = (
+  queue: DeliveryQueue,
+  groupId: string,
+  subscription?: SubscriptionHandle,
+): Key => ({
   pk: partition(queue),
-  sk: `g#default#${hash(groupId)}`,
+  sk: `g#${scopeName(subscription)}#${hash(groupId)}`,
 });
 export const dedupKey = (
   queue: DeliveryQueue,
@@ -31,14 +37,16 @@ export function appendGroupWrites(
   groupId: string,
   sequence: number,
   group: GroupRow | null,
+  subscription?: SubscriptionHandle,
+  tail = sequence,
 ): Write[] {
-  const key = groupKey(queue, groupId);
+  const key = groupKey(queue, groupId, subscription);
   if (!group)
     return [
       {
         Put: {
           TableName: table,
-          Item: { ...key, head: sequence, tail: sequence },
+          Item: { ...key, head: sequence, tail },
           ConditionExpression: "attribute_not_exists(pk)",
         },
       },
@@ -52,14 +60,14 @@ export function appendGroupWrites(
         ConditionExpression: "tail = :previous",
         ExpressionAttributeValues: {
           ":previous": group.tail,
-          ":next": sequence,
+          ":next": tail,
         },
       },
     },
     {
       Update: {
         TableName: table,
-        Key: deliveryKey(queue, group.tail),
+        Key: deliveryKey(queue, group.tail, subscription),
         UpdateExpression: "SET nextSequence = :next",
         ConditionExpression:
           "groupId = :group AND attribute_not_exists(nextSequence)",
@@ -77,7 +85,7 @@ export function headGuard(
   return {
     ConditionCheck: {
       TableName: table,
-      Key: groupKey(queue, delivery.groupId!),
+      Key: groupKey(queue, delivery.groupId!, delivery.subscription),
       ConditionExpression: "head = :sequence",
       ExpressionAttributeValues: { ":sequence": delivery.sequence },
     },
@@ -90,7 +98,7 @@ export function removeHeadWrite(
   queue: DeliveryQueue,
   delivery: DeliveryRow,
 ): Write {
-  const Key = groupKey(queue, delivery.groupId!);
+  const Key = groupKey(queue, delivery.groupId!, delivery.subscription);
   if (delivery.nextSequence !== undefined)
     return {
       Update: {

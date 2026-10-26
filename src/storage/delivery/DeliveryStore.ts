@@ -1,3 +1,5 @@
+import type { SubscriptionStore } from "./SubscriptionStore.js";
+import type { SubscriptionHandle } from "../../client/types.cjs";
 import type { Message, QueueConfiguration } from "../../client/types.cjs";
 
 /** An incarnation, not just a name. Receipts from a deleted queue never cross it. */
@@ -21,6 +23,7 @@ export interface EnqueueDelivery extends DeliveryWriteOptions {
 }
 
 export interface ReceiveDelivery extends DeliveryWriteOptions {
+  subscription?: SubscriptionHandle;
   maxMessages?: number;
   visibilitySeconds?: number;
   /** Bounded discovery; the next call can resume without hydrating the queue. */
@@ -40,6 +43,8 @@ export interface DeliveryPage {
  * This is deliberately separate from the legacy body-only MessageStore.
  */
 export interface DeliveryStore {
+  /** Explicitly absent on custom stores without durable subscriptions. */
+  readonly subscriptions?: SubscriptionStore;
   listQueues(
     prefix?: string,
     options?: DeliveryWriteOptions,
@@ -92,6 +97,10 @@ export class DeliveryStoreError extends Error {
       | "UnsupportedOperation"
       | "InvalidParameterValue"
       | "StaleQueue"
+      | "StaleSubscription"
+      | "StaleMember"
+      | "SubscriptionConflict"
+      | "LegacyHistory"
       | "DeadLetterUnavailable"
       | "Contention"
       | "CorruptState",

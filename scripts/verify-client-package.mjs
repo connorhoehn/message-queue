@@ -34,11 +34,16 @@ console.log('Packed import/require identity and isolated client/types runtime pa
 `);
   execFileSync(process.execPath, [join(temporary, 'verify.mjs')], { stdio: 'inherit', timeout: 15_000 });
   writeFileSync(join(temporary, 'browser.ts'), `
-import type { MessageQueue, QueueConfiguration, QueueMessage } from '@connorhoehnslalom/message-queue/types';
+import type { MessageQueue, SubscriptionMessageQueue, SubscriptionHandle, SubscriptionMember, SubscriptionHistoryPage, QueueConfiguration, QueueMessage } from '@connorhoehnslalom/message-queue/types';
 import * as emptyRuntime from '@connorhoehnslalom/message-queue/types';
 const configuration: Partial<QueueConfiguration> = { fifo_queue: true };
 export function consume(queue: MessageQueue, message: QueueMessage) {
   return queue.extend('jobs', message.receipt_handle, 60);
+}
+export async function subscribe(queue: SubscriptionMessageQueue, subscription: SubscriptionHandle, member: SubscriptionMember): Promise<SubscriptionHistoryPage> {
+  await queue.receive('jobs', { subscription });
+  await queue.commitSubscriptionOffset('jobs', subscription, member, 1);
+  return queue.inventorySubscriptionHistory('jobs');
 }
 export { configuration, emptyRuntime };
 `);

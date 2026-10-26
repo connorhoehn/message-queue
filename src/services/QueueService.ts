@@ -174,6 +174,11 @@ export class QueueService {
     if (this.delivery) throw new DeliveryStoreError('UnsupportedOperation', `${operation} is not yet available for transactional delivery`);
   }
 
+  subscriptionOperations(): DeliveryQueueOperations {
+    if (!this.delivery) throw new DeliveryStoreError('UnsupportedOperation', 'Durable subscriptions require transactional delivery storage');
+    return this.delivery;
+  }
+
   /** Storage-backed listing for transports; the synchronous legacy API is retained. */
   async listQueuesAsync(prefix?: string): Promise<string[]> {
     return this.delivery ? this.delivery.listQueues(prefix) : this.listQueues(prefix);
@@ -721,6 +726,7 @@ export class QueueService {
 
   async receiveMessage(request: ReceiveMessageRequest): Promise<ReceiveMessageResponse> {
     if (this.delivery) return this.delivery.receiveMessage(request);
+    if (request.subscription !== undefined) throw new DeliveryStoreError('UnsupportedOperation', 'Durable subscription handles cannot select ephemeral delivery');
     return this.forwardOrHandle(
       request.queue_name,
       'queue:receiveMessage',

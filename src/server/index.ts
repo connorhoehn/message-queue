@@ -63,7 +63,7 @@ async function main() {
     // Legacy per-queue ACL checks are HTTP-only. Do not permit a WS bypass.
     disabled: config.authEnabled });
   if (storage.transactional) {
-    // Durable subscriptions are not implemented yet; never fall back to local fan-out.
+    // Durable subscriptions use HTTP polling; legacy WS fan-out has no receipt authority.
     server.on('upgrade', (_request, socket) => {
       socket.end('HTTP/1.1 501 Not Implemented\r\nConnection: close\r\n\r\n');
     });

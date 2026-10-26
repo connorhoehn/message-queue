@@ -29,6 +29,7 @@ import {
   ReplicationAlreadyRunningError,
   pairKey,
 } from '../services/CrossDCReplication.js';
+import { mountSubscriptionRoutes } from './routes/subscriptions.js';
 import { mountConsumerGroupRoutes } from './routes/consumer-groups.js';
 
 export interface QueueRoutesOptions {
@@ -54,6 +55,7 @@ export function createQueueRoutes(
   options: QueueRoutesOptions = {},
 ) {
   const router = Router();
+  mountSubscriptionRoutes(router, queueService, authManager);
   const schemaDeps = options.schemaValidation;
   const replicationServices =
     options.replicationServices ?? new Map<string, CrossDCReplicationService>();
@@ -497,7 +499,7 @@ export function createQueueRoutes(
   router.post('/queues/:queueName/messages/receive', authManager.requireReceivePermission(), quotaEnforcer.receiveQuotaCheck(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
-      const { max_number_of_messages, visibility_timeout, wait_time_seconds, consumer_group_id } = req.body ?? {};
+      const { max_number_of_messages, visibility_timeout, wait_time_seconds, consumer_group_id, subscription } = req.body ?? {};
       if (max_number_of_messages !== undefined) validateMaxMessages(max_number_of_messages);
       if (visibility_timeout !== undefined) validateVisibilityTimeout(visibility_timeout);
       const response = await queueService.receiveMessage({
@@ -506,6 +508,7 @@ export function createQueueRoutes(
         visibility_timeout,
         wait_time_seconds,
         consumer_group_id,
+        subscription,
         abort_signal: abortOnClientGone(res),
       });
       res.json(response);
@@ -515,7 +518,7 @@ export function createQueueRoutes(
   });
 
   // Delete message
-  router.delete('/queues/:queueName/messages/:receiptHandle', async (req, res, next) => {
+  router.delete('/queues/:queueName/messages/:receiptHandle', authManager.requireReceivePermission(), async (req, res, next) => {
     try {
       const response = await queueService.deleteMessage({
         queue_name: req.params.queueName,
@@ -528,7 +531,7 @@ export function createQueueRoutes(
   });
 
   // Change message visibility
-  router.patch('/queues/:queueName/messages/:receiptHandle', async (req, res, next) => {
+  router.patch('/queues/:queueName/messages/:receiptHandle', authManager.requireReceivePermission(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
       validateVisibilityTimeout(req.body.visibility_timeout);

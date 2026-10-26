@@ -510,9 +510,9 @@ listeners open. A replica count must agree with the selected profile.
 
 The current memory and legacy DDB paths support only local ephemeral operation.
 DDB preserves bodies but has not passed restart-safe delivery acceptance. Both
-durable profiles are deliberately rejected until the transactional store and its
-complete FIFO/redrive/subscription failure tests pass. Version 0.4.0 includes the
-experimental store, but does not enable production durability guarantees. The
+durable profiles remain rejected until C9 host adoption, migration and end-to-end
+result/readiness acceptance pass. Version 0.5.0 includes the transactional store
+and durable subscriptions, but does not enable production durability guarantees. The
 [delivery-state design](docs/delivery-state-v2.md) defines the repair and migration
 boundary. Never relabel an adapter just because its database is persistent.
 
@@ -526,8 +526,79 @@ dead-letter transfer. Create the DLQ first with the same FIFO mode; configure it
 broker ARN in `redrive_policy`. Queue- or message-group-scoped deduplication uses
 an explicit ID or the body hash when content-based deduplication is enabled.
 Dead-letter provenance is broker metadata and does not consume the producer's
-message-size allowance. Durable subscriptions, operator redrive/replay, quotas,
-enforced schemas and per-group throughput settings remain explicitly unsupported.
-Its table readiness, separate-process claim/restart behavior and
-shutdown are covered in `test/integration/ddb-delivery-http.test.ts`; the broader
-C5, migration and scale acceptance remain open. Existing consumer pins are unchanged.
+message-size allowance. Operator redrive/replay, quotas, enforced schemas and
+per-group throughput settings remain explicitly unsupported. Its table readiness,
+separate-process claim/restart behavior and shutdown are covered in
+`test/integration/ddb-delivery-http.test.ts`. Migration, C9 host acceptance and
+scale acceptance remain open. Existing consumer pins are unchanged.
+
+
+## Durable subscriptions (experimental `ddb-v2`)
+
+A subscription is a persistent queue-scoped delivery group. Independent groups
+receive independent copies; workers using the same handle compete for one current
+receipt. Subscription lifetime is independent of worker sessions. Leaving the
+last worker does not delete backlog. The default queue consumer stays independent.
+
+```ts
+const { subscription } = await queue.ensureSubscription('jobs', 'search-index', 'earliest');
+const member = await queue.joinSubscription('jobs', subscription, 'worker-1', 30);
+const messages = await queue.receive('jobs', { subscription, waitSeconds: 10 });
+for (const message of messages) {
+  // Commit the durable, idempotent business result first.
+  await queue.ack('jobs', message.receipt_handle);
+}
+await queue.leaveSubscription('jobs', subscription, member);
+// Only explicit removeSubscription destroys the subscription pointer.
+```
+
+`earliest` copies retained history, including messages already ACKed by the default
+consumer; original delay and retention still apply. `latest` starts at an atomic
+acceptance boundary. Repeated ensure preserves progress and rejects a conflicting
+start policy. Every handle includes a random generation; unsubscribe/recreate
+invalidates old receipts, membership and offsets. Never silently reacquire a new
+handle in response to a stale-generation error.
+
+Member join rotates that member ID's token. Renew with `heartbeatSubscription`
+before the bounded 1–300 second lease expires. `commitSubscriptionOffset` requires
+a live member and a monotonic offset no greater than the materialization cursor.
+The offset is observational: it does **not** ACK or skip any delivery. Receipt
+ownership, rather than member identity, arbitrates message processing. Application
+clocks must be synchronized and request latency bounded, as for delivery leases.
+
+HTTP routes are rooted at `/api/v1/queues/:queue/subscriptions/:id`: PUT ensures,
+GET reads, DELETE removes with `{ generation }`. POST member operations use
+`/members/:memberId/join`, `/heartbeat`, `/leave`; POST `/offset` commits progress.
+Queue admins manage lifetime; receivers read, join, consume, renew, ACK and commit.
+The client sends the handle through POST `/messages/receive`. Legacy group IDs,
+unfenced legacy offsets and WebSocket fan-out are separate ephemeral APIs and stay
+unavailable in `ddb-v2`; durable polling never falls back to them.
+
+Materialization scans at most 20 append records per receive and commits
+copies, FIFO links and cursor together. A poll may return empty while advancing
+past expired history; continue polling. The transaction has at most 62 writes and
+references bodies instead of copying them. Retention can remove work before an
+offline subscriber returns. Unsubscribed generations become inaccessible immediately;
+physical cleanup and per-queue sequence contention remain operational limits.
+
+Before replaying older data, run the read-only inventory against the selected
+broker, using its existing signed-service and queue-admin credentials:
+
+```sh
+MESSAGE_QUEUE_URL=http://127.0.0.1:3000 \
+  node scripts/inventory-subscription-history.mjs jobs 1000
+```
+
+`MQ_SERVICE_AUTH_ID`, `MQ_SERVICE_AUTH_SECRET` and optional `MQ_API_KEY` supply auth.
+The script pins queue generation and the accepted sequence boundary, scans at most
+100 records per request, and emits counts without message bodies. Exit 2 means
+incomplete scanning or retained rows missing eligibility; exit 0 means only that
+this history check passed. The corresponding client method is
+`inventorySubscriptionHistory`; HTTP GET `/queues/:queue/subscription-history`
+requires queue-admin access. No import, mutation or reset is performed.
+
+Old records without `eligibleAt` fail replay with `LegacyHistory` (409). They cannot
+be assigned today's delay or treated as immediate. See the migration choices and
+transaction boundaries in [the subscription design](docs/durable-subscription-plan.md).
+Use a new `latest` subscription or wait for the incompatible interval to expire
+only as an explicit operator choice; no automatic migration is supplied.

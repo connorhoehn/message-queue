@@ -49,7 +49,7 @@ export function errorHandler(
 
   // Map known errors to HTTP status codes
   if (err instanceof DeliveryStoreError) {
-    const status = err.code === 'UnsupportedOperation' ? 501 : err.code === 'InvalidParameterValue' ? 400 : err.code === 'StaleQueue' ? 409 : 503;
+    const status = err.code === 'UnsupportedOperation' ? 501 : err.code === 'InvalidParameterValue' ? 400 : ['StaleQueue', 'StaleSubscription', 'StaleMember', 'SubscriptionConflict', 'LegacyHistory'].includes(err.code) ? 409 : 503;
     res.status(status).json({ error_code: err.code, error_message: err.message });
     return;
   }

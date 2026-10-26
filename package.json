@@ -1,6 +1,6 @@
 {
   "name": "@connorhoehnslalom/message-queue",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "In-process and standalone message queue with SQS-compliant semantics",
   "type": "module",
   "main": "./dist/index.js",
@@ -124,6 +124,7 @@
     "dist",
     "README.md",
     "docs",
-    "scripts/build.mjs"
+    "scripts/build.mjs",
+    "scripts/inventory-subscription-history.mjs"
   ]
 }

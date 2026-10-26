@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 — 2026-10-26
+
+- Add explicit queue-scoped durable subscriptions to experimental `ddb-v2`: independent delivery/FIFO/DLQ generations, atomic bounded materialization, earliest/latest boundaries, and backlog independent of worker lifetime. Default delivery keys and legacy ephemeral APIs remain compatible.
+- Add token-fenced member sessions and monotonic offsets. Offset observations cannot acknowledge or skip deliveries; unsubscribe/recreate invalidates old receipt, membership and progress mutations.
+- Publish additive signed client methods and queue-authorized HTTP routes. ACK and visibility renewal now also enforce receive permission. Invalid durable handles never fall through to memory or default delivery.
+- Add a bounded read-only history inventory API/CLI. It pins queue generation and an accepted sequence boundary, reports missing original eligibility without bodies, and exits unsuccessfully for incomplete/incompatible scans. Replay refuses unsupported old records; no migration or reset runs automatically.
+- Verify 28 subscription store cases plus 34 default-delivery and 14 separate-process HTTP cases on Node 20.0.0 and 25.9.0, including cursor/ACK races, expiry, FIFO expansion, uncertain DLQ responses, SIGKILL recovery and inventory. Durable production profiles remain gated on C9 host/result/readiness acceptance; capacity and data import remain outside this local correctness release.
+
 ## 0.4.2 — 2026-10-26
 
 - Clean generated output before compilation. A release comparison found retired forwarding/cluster/priority-queue modules still included when packing a long-lived checkout. The ESM build script removes only this package’s `dist` and invokes its local compiler; it is included in the package for git prepare/prepack. Fresh and long-lived checkout artifacts must match.

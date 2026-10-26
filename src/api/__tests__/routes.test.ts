@@ -248,7 +248,7 @@ describe('Queue Routes', () => {
       const handler = (router.stack.find((layer: any) =>
         layer.route?.path === '/queues/:queueName/messages/:receiptHandle' &&
         layer.route?.methods?.delete
-      ) as any)?.route?.stack[0]?.handle;
+      ) as any)?.route?.stack[1]?.handle; // [0] enforces receive permission
 
       await handler(mockReq, mockRes, mockNext);
 

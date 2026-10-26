@@ -105,7 +105,7 @@ export interface ChangeMessageVisibilityResponse {
   new_receipt_handle?: string;
 }
 
-export type QueueMessage = Pick<Message, 'message_id' | 'receipt_handle' | 'body' | 'approximate_receive_count' | 'message_group_id'>;
+export type QueueMessage = Pick<Message, 'message_id' | 'receipt_handle' | 'body' | 'approximate_receive_count' | 'message_group_id' | 'sequence_number'>;
 
 export interface QueueDefinition {
   name: string;
@@ -128,7 +128,38 @@ export interface SendOptions extends RequestOptions {
   schemaVersion?: number;
 }
 
+/** Queue-scoped durable incarnation. Never substitute a bare legacy group ID. */
+export interface SubscriptionHandle { id: string; generation: string }
+export interface QueueSubscription extends SubscriptionHandle {
+  startPosition: 'earliest' | 'latest';
+  cursor: number;
+  committedOffset: number;
+}
+export interface SubscriptionHistoryOptions extends RequestOptions {
+  cursor?: number;
+  maxItems?: number;
+  /** Pin subsequent pages to the first response's queue incarnation and high-water mark. */
+  queueGeneration?: string;
+  throughSequence?: number;
+}
+export interface SubscriptionHistoryPage {
+  queueGeneration: string;
+  throughSequence: number;
+  cursor: number;
+  pending: boolean;
+  retained: number;
+  expired: number;
+  missingEligibilitySequences: number[];
+}
+
+export interface SubscriptionMember {
+  id: string;
+  token: string;
+  expiresAt: number;
+}
+
 export interface ReceiveOptions extends RequestOptions {
+  subscription?: SubscriptionHandle;
   max?: number;
   visibilityTimeoutSeconds?: number;
   waitSeconds?: number;
@@ -151,4 +182,17 @@ export interface MessageQueue {
   receive(queue: string, options?: ReceiveOptions): Promise<QueueMessage[]>;
   ack(queue: string, receipt: string, options?: RequestOptions): Promise<boolean>;
   extend(queue: string, receipt: string, visibilityTimeoutSeconds: number, options?: RequestOptions): Promise<ChangeMessageVisibilityResponse>;
+}
+
+
+/** Explicit durable APIs; ephemeral/custom MessageQueue implementations need not implement these. */
+export interface SubscriptionMessageQueue extends MessageQueue {
+  inventorySubscriptionHistory(queue: string, options?: SubscriptionHistoryOptions): Promise<SubscriptionHistoryPage>;
+  ensureSubscription(queue: string, id: string, startPosition: 'earliest' | 'latest', options?: RequestOptions): Promise<{ subscription: QueueSubscription; created: boolean }>;
+  getSubscription(queue: string, id: string, options?: RequestOptions): Promise<QueueSubscription | null>;
+  removeSubscription(queue: string, subscription: SubscriptionHandle, options?: RequestOptions): Promise<void>;
+  joinSubscription(queue: string, subscription: SubscriptionHandle, memberId: string, leaseSeconds?: number, options?: RequestOptions): Promise<SubscriptionMember>;
+  heartbeatSubscription(queue: string, subscription: SubscriptionHandle, member: SubscriptionMember, leaseSeconds?: number, options?: RequestOptions): Promise<SubscriptionMember>;
+  leaveSubscription(queue: string, subscription: SubscriptionHandle, member: SubscriptionMember, options?: RequestOptions): Promise<void>;
+  commitSubscriptionOffset(queue: string, subscription: SubscriptionHandle, member: SubscriptionMember, offset: number, options?: RequestOptions): Promise<void>;
 }

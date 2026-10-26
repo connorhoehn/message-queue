@@ -6,6 +6,9 @@ import {
   TransactWriteCommand,
   type DynamoDBDocumentClient,
 } from "@aws-sdk/lib-dynamodb";
+import { subscriptionHandle } from "./subscriptionValidation.js";
+import { DdbSubscriptions } from "./DdbSubscriptions.js";
+import type { SubscriptionHandle } from "../../client/types.cjs";
 import type { Message } from "../../client/types.cjs";
 import {
   DeliveryStoreError,
@@ -27,6 +30,7 @@ import {
   type Key,
   type Write,
   type QueueRow,
+  type SubscriptionRow,
   type DeliveryRow,
   type AppendRow,
   type ReceiptRow,
@@ -34,6 +38,9 @@ import {
   type DedupRow,
   type AcceptedDelivery,
   directory,
+  scopeName,
+  deliveryPrefix,
+  subscriptionKey,
   partition,
   pointerKey,
   deliveryKey,
@@ -67,12 +74,22 @@ export class DdbDeliveryStore implements DeliveryStore {
   private readonly table: string;
   private readonly now: () => number;
   private readonly pageSize: number;
+  readonly subscriptions: DdbSubscriptions;
 
   constructor(options: DdbDeliveryStoreOptions) {
     this.client = options.client;
     this.table = options.tableName;
     this.now = options.now ?? Date.now;
     this.pageSize = boundedInteger(options.pageSize ?? 50, 1, 100, "pageSize");
+    this.subscriptions = new DdbSubscriptions({
+      client: this.client,
+      table: this.table,
+      now: this.now,
+      get: <T>(key: Key, opts?: DeliveryWriteOptions) => this.get<T>(key, opts),
+      current: (queue, opts) => this.current(queue, opts ?? {}),
+      guard: (queue) => this.guard(queue),
+      transact: (writes, opts) => this.transact(writes, opts),
+    });
   }
 
   private async get<T>(
@@ -100,6 +117,37 @@ export class DdbDeliveryStore implements DeliveryStore {
         },
       },
     };
+  }
+
+  private scopeGuards(
+    queue: DeliveryQueue,
+    subscription?: SubscriptionHandle,
+  ): Write[] {
+    return [
+      this.guard(queue),
+      ...(subscription ? [this.subscriptions.guard(queue, subscription)] : []),
+    ];
+  }
+
+  private async scopeActive(
+    queue: DeliveryQueue,
+    subscription: SubscriptionHandle | undefined,
+    options: DeliveryWriteOptions,
+  ): Promise<boolean> {
+    if (
+      (await this.getQueue(queue.name, options))?.generation !==
+      queue.generation
+    )
+      return false;
+    return (
+      !subscription ||
+      (
+        await this.get<SubscriptionRow>(
+          subscriptionKey(queue, subscription.id),
+          options,
+        )
+      )?.generation === subscription.generation
+    );
   }
 
   /** Only explicit conditional rejection means refusal. Outages remain failures. */
@@ -564,6 +612,8 @@ export class DdbDeliveryStore implements DeliveryStore {
     const messageId = randomUUID();
     for (let retry = 0; retry < 16; retry++) {
       const source = await this.current(queue, options);
+      if (observed.subscription)
+        await this.subscriptions.current(queue, observed.subscription, options);
       const policy = source.configuration.redrive_policy;
       if (!policy) return;
       const delivery = await this.get<DeliveryRow>(
@@ -581,7 +631,7 @@ export class DdbDeliveryStore implements DeliveryStore {
         return;
       if (delivery.groupId) {
         const group = await this.get<GroupRow>(
-          groupKey(queue, delivery.groupId),
+          groupKey(queue, delivery.groupId, delivery.subscription),
           options,
         );
         if (group?.head !== delivery.sequence) return;
@@ -608,7 +658,11 @@ export class DdbDeliveryStore implements DeliveryStore {
       const targetRow = await this.current(target, options);
       const transferId = createHash("sha256")
         .update(
-          JSON.stringify([queue.generation, "default", delivery.sequence]),
+          JSON.stringify([
+            queue.generation,
+            scopeName(delivery.subscription),
+            delivery.sequence,
+          ]),
         )
         .digest("hex");
       const prepared = await this.prepareEnqueue(
@@ -624,6 +678,13 @@ export class DdbDeliveryStore implements DeliveryStore {
             ...append.systemAttributes,
             DeadLetterSourceQueue: queue.name,
             DeadLetterSourceMessageId: append.messageId,
+            ...(delivery.subscription
+              ? {
+                  DeadLetterSubscriptionId: delivery.subscription.id,
+                  DeadLetterSubscriptionGeneration:
+                    delivery.subscription.generation,
+                }
+              : {}),
             DeadLetterReceiveCount: String(delivery.receiveCount),
             OriginalSentTimestamp: String(append.sentAt),
             ...(append.dedupId
@@ -639,7 +700,7 @@ export class DdbDeliveryStore implements DeliveryStore {
       const transferNow = this.now();
       if (delivery.expiresAt <= transferNow) return;
       const writes = [
-        this.guard(queue),
+        ...this.scopeGuards(queue, delivery.subscription),
         ...prepared.writes,
         ...this.unlinkWrites(
           queue,
@@ -682,6 +743,9 @@ export class DdbDeliveryStore implements DeliveryStore {
     options: ReceiveDelivery = {},
   ): Promise<DeliveryPage> {
     const current = await this.current(queue, options);
+    const subscription = options.subscription;
+    if (subscription !== undefined) subscriptionHandle(subscription);
+    const prefix = deliveryPrefix(subscription);
     const max = boundedInteger(options.maxMessages ?? 1, 1, 10, "maxMessages");
     const pages = boundedInteger(options.maxPages ?? 16, 1, 100, "maxPages");
     const visibility = boundedInteger(
@@ -693,12 +757,15 @@ export class DdbDeliveryStore implements DeliveryStore {
     );
     if (
       options.cursor !== undefined &&
-      !/^d#default#\d{16}$/.test(options.cursor)
+      (!options.cursor.startsWith(prefix) ||
+        !/^\d{16}$/.test(options.cursor.slice(prefix.length)))
     )
       throw new DeliveryStoreError(
         "InvalidParameterValue",
         "Invalid delivery cursor",
       );
+    if (subscription !== undefined)
+      await this.subscriptions.expand(queue, subscription, options);
     let cursor: Key | undefined = options.cursor
       ? { pk: partition(queue), sk: options.cursor }
       : undefined;
@@ -712,7 +779,7 @@ export class DdbDeliveryStore implements DeliveryStore {
           KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
           ExpressionAttributeValues: {
             ":pk": partition(queue),
-            ":prefix": "d#default#",
+            ":prefix": prefix,
           },
           ExclusiveStartKey: cursor,
           Limit: this.pageSize,
@@ -725,7 +792,7 @@ export class DdbDeliveryStore implements DeliveryStore {
         if (delivery.expiresAt <= now) {
           await this.transact(
             [
-              this.guard(queue),
+              ...this.scopeGuards(queue, subscription),
               ...this.unlinkWrites(queue, delivery, "expiresAt <= :now", {
                 ":now": now,
               }),
@@ -738,7 +805,7 @@ export class DdbDeliveryStore implements DeliveryStore {
           continue;
         if (delivery.groupId) {
           const group = await this.get<GroupRow>(
-            groupKey(queue, delivery.groupId),
+            groupKey(queue, delivery.groupId, delivery.subscription),
             options,
           );
           if (group?.head !== delivery.sequence) continue;
@@ -769,7 +836,7 @@ export class DdbDeliveryStore implements DeliveryStore {
           delivery.expiresAt,
         );
         const writes: Write[] = [
-          this.guard(queue),
+          ...this.scopeGuards(queue, subscription),
           {
             Update: {
               TableName: this.table,
@@ -870,7 +937,7 @@ export class DdbDeliveryStore implements DeliveryStore {
       if (
         await this.transact(
           [
-            this.guard(queue),
+            ...this.scopeGuards(queue, delivery.subscription),
             ...this.unlinkWrites(
               queue,
               delivery,
@@ -884,8 +951,8 @@ export class DdbDeliveryStore implements DeliveryStore {
         return true;
       // A concurrent enqueue may have linked the last head. Read its new link;
       // a stale receipt/generation still cannot authorize the removal.
-      const active = await this.getQueue(queue.name, options);
-      if (active?.generation !== queue.generation) return false;
+      if (!(await this.scopeActive(queue, delivery.subscription, options)))
+        return false;
     }
     throw new DeliveryStoreError(
       "Contention",
@@ -914,7 +981,7 @@ export class DdbDeliveryStore implements DeliveryStore {
     const nextReceipt = randomUUID();
     const committed = await this.transact(
       [
-        this.guard(queue),
+        ...this.scopeGuards(queue, delivery.subscription),
         {
           Update: {
             TableName: this.table,

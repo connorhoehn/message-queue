@@ -1,3 +1,5 @@
+import type { SubscriptionHandle, SubscriptionMember, SubscriptionHistoryOptions } from "../client/types.cjs";
+import type { SubscriptionStore } from "../storage/delivery/SubscriptionStore.js";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
   DeliveryStoreError,
@@ -81,6 +83,38 @@ export class DeliveryQueueOperations {
     return queue;
   }
 
+  private subscriptionRun<T>(name: string, operation: (store: SubscriptionStore, queue: DeliveryQueue, signal: AbortSignal) => Promise<T>): Promise<T> {
+    return this.run(async signal => {
+      if (!this.store.subscriptions) throw new DeliveryStoreError('UnsupportedOperation', 'Storage does not support durable subscriptions');
+      return operation(this.store.subscriptions, await this.queue(name, signal), signal);
+    });
+  }
+
+  inventorySubscriptionHistory(name: string, options: SubscriptionHistoryOptions = {}) {
+    return this.subscriptionRun(name, (store, queue, signal) => store.inventoryHistory(queue, { ...options, signal }));
+  }
+  ensureSubscription(name: string, id: string, startPosition: 'earliest' | 'latest') {
+    return this.subscriptionRun(name, (store, queue, signal) => store.ensure(queue, id, startPosition, { signal }));
+  }
+  getSubscription(name: string, id: string) {
+    return this.subscriptionRun(name, (store, queue, signal) => store.get(queue, id, { signal }));
+  }
+  removeSubscription(name: string, subscription: SubscriptionHandle) {
+    return this.subscriptionRun(name, (store, queue, signal) => store.remove(queue, subscription, { signal }));
+  }
+  joinSubscription(name: string, subscription: SubscriptionHandle, memberId: string, leaseSeconds?: number) {
+    return this.subscriptionRun(name, (store, queue, signal) => store.join(queue, subscription, memberId, leaseSeconds, { signal }));
+  }
+  heartbeatSubscription(name: string, subscription: SubscriptionHandle, member: SubscriptionMember, leaseSeconds?: number) {
+    return this.subscriptionRun(name, (store, queue, signal) => store.heartbeat(queue, subscription, member, leaseSeconds, { signal }));
+  }
+  leaveSubscription(name: string, subscription: SubscriptionHandle, member: SubscriptionMember) {
+    return this.subscriptionRun(name, (store, queue, signal) => store.leave(queue, subscription, member, { signal }));
+  }
+  commitSubscriptionOffset(name: string, subscription: SubscriptionHandle, member: SubscriptionMember, offset: number) {
+    return this.subscriptionRun(name, (store, queue, signal) => store.commitOffset(queue, subscription, member, offset, { signal }));
+  }
+
   async ensureQueue(request: CreateQueueRequest): Promise<EnsureQueueResponse> {
     return this.run(async (signal) => {
       const result = await this.store.ensureQueue(
@@ -124,7 +158,9 @@ export class DeliveryQueueOperations {
           "StaleQueue",
           "Queue changed during deletion",
         );
-      this.discovery.delete(queue.generation);
+      for (const key of this.discovery.keys()) {
+        if (key.startsWith(`${queue.generation}:`)) this.discovery.delete(key);
+      }
       return { success: true };
     });
   }
@@ -213,7 +249,7 @@ export class DeliveryQueueOperations {
     ) {
       throw new DeliveryStoreError(
         "UnsupportedOperation",
-        "Delivery v2 subscriptions and receive request deduplication are not yet available",
+        "Legacy consumer group IDs and receive request deduplication are unavailable for transactional delivery; use an explicit subscription handle",
       );
     }
     if (request.abort_signal?.aborted) return { messages: [] };
@@ -227,6 +263,7 @@ export class DeliveryQueueOperations {
     return this.run(
       async (signal) => {
         const queue = await this.queue(request.queue_name, signal);
+        const discoveryKey = `${queue.generation}:${request.subscription?.generation ?? 'default'}`;
         const waitSeconds =
           request.wait_time_seconds ??
           queue.configuration.receive_wait_time_seconds;
@@ -237,13 +274,14 @@ export class DeliveryQueueOperations {
             signal,
             maxMessages: request.max_number_of_messages,
             visibilitySeconds: request.visibility_timeout,
-            cursor: this.discovery.get(queue.generation),
+            cursor: this.discovery.get(discoveryKey),
+            subscription: request.subscription,
           });
           if (page.cursor) {
             if (this.discovery.size >= 1024)
               this.discovery.delete(this.discovery.keys().next().value!);
-            this.discovery.set(queue.generation, page.cursor);
-          } else this.discovery.delete(queue.generation);
+            this.discovery.set(discoveryKey, page.cursor);
+          } else this.discovery.delete(discoveryKey);
           if (page.messages.length) return { messages: page.messages };
           if (Date.now() >= deadline) return { messages: [] };
           await sleep(

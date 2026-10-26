@@ -1,3 +1,4 @@
+import type { SubscriptionHandle } from "../client/types.cjs";
 import type { Message, QueueConfiguration } from '../client/types.cjs';
 export type { Message, QueueConfiguration, RedrivePolicy, SendMessageResponse, EnsureQueueResponse, ChangeMessageVisibilityResponse } from '../client/types.cjs';
 
@@ -29,6 +30,7 @@ export interface MessageAttributeValue {
 }
 
 export interface ReceiveMessageRequest {
+  subscription?: SubscriptionHandle;
   queue_name: string;
   max_number_of_messages?: number;
   visibility_timeout?: number;
