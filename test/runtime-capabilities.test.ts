@@ -9,7 +9,17 @@ describe('queue runtime capability preflight', () => {
   it('requires an explicit delivery table and keeps unfinished v2 guarantees unavailable', () => {
     expect(() => assertQueueRuntime({ MESSAGE_QUEUE_STORE: 'ddb-v2' })).toThrow(/MESSAGE_QUEUE_DELIVERY_TABLE/);
     expect(assertQueueRuntime({ MESSAGE_QUEUE_STORE: 'ddb-v2', MESSAGE_QUEUE_DELIVERY_TABLE: 'test-delivery' })).toMatchObject({ store: 'ddb-v2', profile: 'local-ephemeral' });
-    expect(() => assertQueueRuntime({ MESSAGE_QUEUE_STORE: 'ddb-v2', MESSAGE_QUEUE_DELIVERY_TABLE: 'test-delivery', MESSAGE_QUEUE_PROFILE: 'durable-single' })).toThrow(/durable-redrive/);
+    expect(assertQueueRuntime({ MESSAGE_QUEUE_STORE: 'ddb-v2', MESSAGE_QUEUE_DELIVERY_TABLE: 'test-delivery', MESSAGE_QUEUE_PROFILE: 'durable-single' }))
+      .toMatchObject({ store: 'ddb-v2', profile: 'durable-single', replicas: 1 });
+    expect(assertQueueRuntime({ NODE_ENV: 'production', MESSAGE_QUEUE_STORE: 'ddb-v2', MESSAGE_QUEUE_DELIVERY_TABLE: 'test-delivery', MESSAGE_QUEUE_PROFILE: 'durable-single' }))
+      .toMatchObject({ profile: 'durable-single' });
+  });
+
+  it('keeps replicated ddb-v2 refused until a replicated host matrix passes', () => {
+    expect(() => assertQueueRuntime({ MESSAGE_QUEUE_STORE: 'ddb-v2', MESSAGE_QUEUE_DELIVERY_TABLE: 'test-delivery', MESSAGE_QUEUE_PROFILE: 'durable-replicated' }))
+      .toThrow(/shared-delivery/);
+    expect(() => assertQueueRuntime({ MESSAGE_QUEUE_STORE: 'ddb-v2', MESSAGE_QUEUE_DELIVERY_TABLE: 'test-delivery', MESSAGE_QUEUE_PROFILE: 'durable-single', MESSAGE_QUEUE_REPLICAS: '2' }))
+      .toThrow(RuntimeCapabilityError);
   });
   it('preserves explicit local ephemeral operation and canonical storage aliases', () => {
     expect(assertQueueRuntime({})).toMatchObject({ profile: 'local-ephemeral', replicas: 1, store: 'memory' });

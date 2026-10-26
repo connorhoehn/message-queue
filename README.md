@@ -509,10 +509,13 @@ must select a profile and satisfy durable delivery requirements before stores or
 listeners open. A replica count must agree with the selected profile.
 
 The current memory and legacy DDB paths support only local ephemeral operation.
-DDB preserves bodies but has not passed restart-safe delivery acceptance. Both
-durable profiles remain rejected until C9 host adoption, migration and end-to-end
-result/readiness acceptance pass. Version 0.5.0 includes the transactional store
-and durable subscriptions, but does not enable production durability guarantees. The
+DDB preserves bodies but has not passed restart-safe delivery acceptance. Since
+0.5.2, `ddb-v2` with `MESSAGE_QUEUE_PROFILE=durable-single` (one process) is
+accepted, including under `NODE_ENV=production`: it passed its owner acceptance
+and the C9 host matrix (realtime-examples `acceptance.py --durable-result`).
+`durable-replicated` stays refused until a replicated host matrix passes. Enabling
+the profile covers fresh `ddb-v2` tables only; moving data from the legacy store
+still needs the paused-writer migration described below. The
 [delivery-state design](docs/delivery-state-v2.md) defines the repair and migration
 boundary. Never relabel an adapter just because its database is persistent.
 

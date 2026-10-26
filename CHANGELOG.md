@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.2 — 2026-10-26
+
+- Enable `MESSAGE_QUEUE_PROFILE=durable-single` for the `ddb-v2` store, including under `NODE_ENV=production`. It declares persistent delivery, atomic claim, fenced receipts, durable scheduling, redrive and subscriptions after passing its owner acceptance and the C9 host matrix: realtime-examples `acceptance.py --durable-result` ran platform-api's outbox -> broker -> consumer -> idempotent projection path against this broker as `durable-single` in production mode, across broker, consumer and store SIGKILL, redelivery of committed results and a stale completion, with one business result per event.
+- `durable-replicated` stays refused (`shared-delivery` is not declared) until a replicated host matrix passes. Memory and legacy `ddb` stay local-ephemeral. Fresh `ddb-v2` tables only; legacy data still needs the paused-writer migration.
+
 ## 0.5.1 — 2026-10-26
 
 - `ddb-v2` accepts message retention up to 365 days. The legacy store created queues with the 30/90/365-day retention event-catalog declarations request, so the 14-day cap refused those policies (found by the C9 durable-result harness when platform-api's work-graph queue was rejected with `InvalidParameterValue`). Retention only sets body expiry.

@@ -14,9 +14,19 @@ const profiles: readonly string[] = ['local-ephemeral', 'durable-single', 'durab
 const durableRequirements = ['persistent-delivery', 'atomic-claim', 'fenced-receipts',
   'durable-scheduling', 'durable-redrive', 'durable-subscriptions'] as const;
 
-/** These describe the current adapters, not the guarantees their database could offer. */
+/**
+ * These describe the current adapters, not the guarantees their database could
+ * offer. `ddb-v2` declares the single-process durable guarantees after passing
+ * both its owner acceptance (C3-C5: SIGKILL recovery, fenced receipts, delays,
+ * redrive and subscriptions on DynamoDB Local) and the C9 host matrix (outbox ->
+ * broker -> consumer -> idempotent result across broker, consumer and store
+ * loss). It does not declare `shared-delivery`: replicated operation has not
+ * passed a host matrix, so durable-replicated stays refused.
+ */
 export function queueStorageCapabilities(store: MessageStoreKind): readonly string[] {
-  return store === 'memory' ? ['single-process'] : ['single-process', 'persistent-bodies'];
+  if (store === 'memory') return ['single-process'];
+  if (store === 'ddb-v2') return ['single-process', 'persistent-bodies', ...durableRequirements];
+  return ['single-process', 'persistent-bodies'];
 }
 
 export function assertQueueRuntime(
