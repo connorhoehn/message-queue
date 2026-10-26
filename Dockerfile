@@ -23,8 +23,9 @@ COPY tsconfig.json ./
 # Install dependencies (SSH agent forwarding required for private github: pin)
 RUN --mount=type=ssh npm ci --ignore-scripts
 
-# Copy source code
+# Copy source code and the build entry `npm run build` invokes
 COPY src ./src
+COPY scripts/build.mjs ./scripts/build.mjs
 
 # Build TypeScript
 RUN npm run build
@@ -61,8 +62,10 @@ RUN apk add --no-cache git openssh-client python3 make g++ \
 COPY package*.json ./
 RUN --mount=type=ssh npm ci --only=production --ignore-scripts && npm cache clean --force
 
-# Copy built application from builder
+# Copy built application from builder, plus the read-only history inventory
+# CLI operators run before any subscription migration decision.
 COPY --from=builder /app/dist ./dist
+COPY scripts/inventory-subscription-history.mjs ./scripts/inventory-subscription-history.mjs
 
 # Copy built admin UI from admin-builder
 COPY --from=admin-builder /app/admin/dist ./dist/admin
