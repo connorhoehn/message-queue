@@ -26,6 +26,7 @@ it('uses the public client against the signed broker routes without a wire adapt
   await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve));
   const client = new HttpMessageQueue({ baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     secret: 'local-contract-test', serviceId: 'contract-client' });
+  await client.ready();
   await client.ensureQueue({ name: 'client-contract', fifo: true, visibilityTimeoutSeconds: 30 });
   await client.ensureQueue({ name: 'client-contract', fifo: true, visibilityTimeoutSeconds: 30 });
   await expect(client.ensureQueue({ name: 'client-contract', fifo: false, visibilityTimeoutSeconds: 30 })).rejects.toMatchObject({ status: 409 });
@@ -37,5 +38,6 @@ it('uses the public client against the signed broker routes without a wire adapt
   expect(await client.ack('client-contract', extended.new_receipt_handle ?? received.receipt_handle)).toBe(true);
   expect(await client.receive('client-contract')).toEqual([]);
   expect(await client.inspect('client-contract')).toMatchObject({ ready: 0, inFlight: 0, fifo: true });
+  expect(await client.attributes('client-contract')).toMatchObject({ FifoQueue: 'true' });
   expect(await client.inspect('absent-contract')).toBeNull();
 });

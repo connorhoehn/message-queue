@@ -483,6 +483,10 @@ operator inspection, without accepting or changing that configuration.
 for later renewals and ACK. False means the broker explicitly rejected a stale
 receipt. Other failures throw, including unknown queues and validation errors.
 
+`ready()` checks the dependency-aware root `/ready` endpoint. `attributes(queue)`
+returns raw broker attributes, or `null` only for an absent queue; `inspect(queue)`
+normalizes those attributes into the client inspection contract.
+
 Each operation accepts `signal` and `timeoutMs`. The default 10-second request
 deadline includes headers, signing and the response body; receive adds the
 requested long-poll wait unless given an explicit deadline. The client does not
@@ -496,7 +500,7 @@ consumers. The queue server remains ESM; no repository-wide module migration is
 part of this release. Run `npm run build` before client Jest tests, which consume
 built artifacts. Git installs build missing artifacts via `prepare`.
 
-## Runtime profiles (unreleased chassis work)
+## Runtime profiles (experimental delivery store)
 
 `MESSAGE_QUEUE_PROFILE` selects `local-ephemeral`, `durable-single`, or
 `durable-replicated`; `MESSAGE_QUEUE_REPLICAS` declares the intended process
@@ -507,8 +511,8 @@ listeners open. A replica count must agree with the selected profile.
 The current memory and legacy DDB paths support only local ephemeral operation.
 DDB preserves bodies but has not passed restart-safe delivery acceptance. Both
 durable profiles are deliberately rejected until the transactional store and its
-complete FIFO/redrive/subscription failure tests pass. This source change is not a released durability
-upgrade; existing v0.3.0 consumer pins remain unchanged. The
+complete FIFO/redrive/subscription failure tests pass. Version 0.4.0 includes the
+experimental store, but does not enable production durability guarantees. The
 [delivery-state design](docs/delivery-state-v2.md) defines the repair and migration
 boundary. Never relabel an adapter just because its database is persistent.
 

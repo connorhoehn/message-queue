@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased — chassis runtime profiles
+## 0.4.0 — 2026-10-26
+
+- Add bounded `HttpMessageQueue.ready()` and raw `attributes()` queries for event-catalog adoption. Both share signing, cancellation, response-body deadlines and explicit errors with message operations. Readiness calls the dependency-aware root `/ready` endpoint. Experimental `ddb-v2` and all limitations below are included in this additive release; durable production profiles remain disabled.
 
 - Derive FIFO deduplication scope from persisted policy, even when a direct store caller supplies a stale/conflicting queue handle. The real DDB scope regression fails before the fix and passes afterward.
 - Add transactional FIFO group head/tail links, five-minute queue/group-scoped producer deduplication, retention unlinking, and atomic automatic dead-letter transfer to `ddb-v2`. Queue deletion/recreation and current receipts fence every transition. Policy creation rejects missing/mismatched targets and cycles while condition-checking the target chain's generations. Transfer identity cannot be suppressed by a producer dedup reservation; failed transfer retains the source. Broker metadata is excluded from the producer size allowance so DLQ provenance cannot strand an accepted body. Thirty-one real DDB store cases and ten separate-process HTTP cases cover the combined lifecycle. The HTTP and storage layers now share `.fifo` name validation. Durable profiles/subscriptions, operator redrive/replay, migration and scale remain unavailable or unaccepted.

@@ -91,6 +91,36 @@ describe('owner HTTP client at a real HTTP boundary', () => {
     await expect(client.inspect('q')).rejects.toMatchObject({ status: 404, code: 'NotFound' });
   });
 
+  it('uses signed root readiness and unwraps owner attributes without losing fields', async () => {
+    const targets: string[] = [];
+    const baseUrl = await fixture((req, res, body) => {
+      expect(verifyServiceRequest(req.headers['x-service-auth'] as string, { method: req.method!, target: req.url!, body },
+        { secret: 'test-secret', allowedServices: ['client'], audience: 'message-queue' }).ok).toBe(true);
+      targets.push(req.url!);
+      res.end(JSON.stringify(req.url === '/ready' ? { status: 'ready' } : { attributes: { ApproximateNumberOfMessages: '7', MaximumMessageSize: '100' } }));
+    });
+    const client = new HttpMessageQueue({ baseUrl, secret: 'test-secret', serviceId: 'client' });
+    await client.ready();
+    expect(await client.attributes('q')).toEqual({ ApproximateNumberOfMessages: '7', MaximumMessageSize: '100' });
+    expect(await client.inspect('q')).toMatchObject({ ready: 7 });
+    expect(targets[0]).toBe('/ready');
+  });
+
+  it('rejects storage-unready and success-shaped invalid readiness', async () => {
+    let status = 503;
+    const baseUrl = await fixture((_req, res) => { res.writeHead(status); res.end(JSON.stringify({ status: 'not_ready' })); });
+    const client = new HttpMessageQueue({ baseUrl });
+    await expect(client.ready()).rejects.toMatchObject({ status: 503 });
+    status = 200;
+    await expect(client.ready()).rejects.toMatchObject({ code: 'InvalidResponse' });
+  });
+
+  it.each(['ready', 'attributes'] as const)('bounds a stalled %s response body', async operation => {
+    const baseUrl = await fixture((_req, res) => { res.writeHead(200); res.write('{'); });
+    const client = new HttpMessageQueue({ baseUrl, timeoutMs: 30 });
+    await expect(operation === 'ready' ? client.ready() : client.attributes('q')).rejects.toMatchObject({ code: 'Timeout' });
+  });
+
   it('uses a single deadline through stalled response bodies', async () => {
     const baseUrl = await fixture((_req, res) => { res.writeHead(200); res.write('{'); });
     await expect(new HttpMessageQueue({ baseUrl, timeoutMs: 40 }).send('q', 'x')).rejects.toMatchObject({ code: 'Timeout' });

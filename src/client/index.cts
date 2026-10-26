@@ -89,7 +89,7 @@ export class HttpMessageQueue implements MessageQueue {
     try {
       return await Promise.race([aborted, (async () => {
         controller.signal.throwIfAborted();
-        const target = path.startsWith('/api/') ? path : `/api/v1${path}`;
+        const target = path === '/ready' || path.startsWith('/api/') ? path : `/api/v1${path}`;
         const url = this.base + target;
         const body = payload === undefined ? '' : JSON.stringify(payload);
         const customHeaders = await this.options.requestHeaders?.({ url, method, body });
@@ -182,7 +182,14 @@ export class HttpMessageQueue implements MessageQueue {
     }
   }
 
-  async inspect(queue: string, options?: RequestOptions): Promise<QueueSnapshot | null> {
+  /** Dependency readiness, not merely process liveness; failure remains explicit. */
+  async ready(options?: RequestOptions): Promise<void> {
+    const { body } = await this.call('GET', '/ready', undefined, options);
+    if (body.status !== 'ready') throw new MessageQueueError('Queue readiness response is invalid', 200, 'InvalidResponse');
+  }
+
+  /** Raw owner attributes for consumers needing more than the common snapshot. */
+  async attributes(queue: string, options?: RequestOptions): Promise<Record<string, unknown> | null> {
     let result;
     try { result = await this.call('GET', `/queues/${encodeURIComponent(queue)}/attributes`, undefined, options); }
     catch (error) {
@@ -191,6 +198,12 @@ export class HttpMessageQueue implements MessageQueue {
     }
     const attrs = result.body.attributes;
     if (!object(attrs)) throw new MessageQueueError('Queue attributes response is invalid', 200, 'InvalidResponse');
+    return attrs;
+  }
+
+  async inspect(queue: string, options?: RequestOptions): Promise<QueueSnapshot | null> {
+    const attrs = await this.attributes(queue, options);
+    if (!attrs) return null;
     const count = (key: string): number | null => {
       const raw = attrs[key];
       if (typeof raw !== 'number' && (typeof raw !== 'string' || !/^\d+$/.test(raw))) return null;
