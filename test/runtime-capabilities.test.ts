@@ -6,6 +6,11 @@ import { RuntimeCapabilityError } from '@connorhoehn/service-runtime/capabilitie
 import { assertQueueRuntime, queueStorageCapabilities } from '../src/runtime/capabilities.js';
 
 describe('queue runtime capability preflight', () => {
+  it('requires an explicit delivery table and keeps unfinished v2 guarantees unavailable', () => {
+    expect(() => assertQueueRuntime({ MESSAGE_QUEUE_STORE: 'ddb-v2' })).toThrow(/MESSAGE_QUEUE_DELIVERY_TABLE/);
+    expect(assertQueueRuntime({ MESSAGE_QUEUE_STORE: 'ddb-v2', MESSAGE_QUEUE_DELIVERY_TABLE: 'test-delivery' })).toMatchObject({ store: 'ddb-v2', profile: 'local-ephemeral' });
+    expect(() => assertQueueRuntime({ MESSAGE_QUEUE_STORE: 'ddb-v2', MESSAGE_QUEUE_DELIVERY_TABLE: 'test-delivery', MESSAGE_QUEUE_PROFILE: 'durable-single' })).toThrow(/durable-redrive/);
+  });
   it('preserves explicit local ephemeral operation and canonical storage aliases', () => {
     expect(assertQueueRuntime({})).toMatchObject({ profile: 'local-ephemeral', replicas: 1, store: 'memory' });
     expect(assertQueueRuntime({ MESSAGE_QUEUE_STORE: 'DynamoDB' })).toMatchObject({ store: 'ddb', profile: 'local-ephemeral' });

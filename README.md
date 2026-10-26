@@ -99,7 +99,7 @@ The reproducible MQ/MNS container acceptance profile lives in
 It exercises actual HTTP publish/receive/ack across abrupt process and store
 replacement, including acknowledgement after MQ restarts.
 
-`MESSAGE_QUEUE_STORE` accepts `memory`, `ddb`, `dynamodb`, or `dynamo`
+`MESSAGE_QUEUE_STORE` accepts `memory`, `ddb`, `ddb-v2`, `dynamodb`, or `dynamo`
 (case-insensitive). Unset or blank retains the memory default; an unknown value
 fails startup instead of silently disabling persistence. A DynamoDB endpoint
 alone does not select durable storage. On AWS, select `ddb`, provision
@@ -507,7 +507,17 @@ listeners open. A replica count must agree with the selected profile.
 The current memory and legacy DDB paths support only local ephemeral operation.
 DDB preserves bodies but has not passed restart-safe delivery acceptance. Both
 durable profiles are deliberately rejected until the transactional store and its
-failure tests are implemented. This source change is not a released durability
+complete FIFO/redrive/subscription failure tests pass. This source change is not a released durability
 upgrade; existing v0.3.0 consumer pins remain unchanged. The
 [delivery-state design](docs/delivery-state-v2.md) defines the repair and migration
 boundary. Never relabel an adapter just because its database is persistent.
+
+The experimental `ddb-v2` path now serves the standard queue HTTP lifecycle from
+transactional storage. Set `MESSAGE_QUEUE_STORE=ddb-v2` and explicitly supply
+`MESSAGE_QUEUE_DELIVERY_TABLE` for a pre-provisioned table with string `pk`/`sk`
+keys. Local verification also supplies `DYNAMODB_ENDPOINT`. This path does not
+create a table, hydrate legacy data or accept production/durable profiles yet.
+It rejects FIFO, redrive, durable subscriptions and unsupported administration
+explicitly. Its table readiness, separate-process claim/restart behavior and
+shutdown are covered in `test/integration/ddb-delivery-http.test.ts`; the broader
+C4–C5 and scale acceptance remain open. Existing consumer pins are unchanged.

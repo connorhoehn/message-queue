@@ -118,10 +118,12 @@ export function createQueueRoutes(
   });
 
   // List queues
-  router.get('/queues', async (req, res) => {
-    const prefix = req.query.prefix as string | undefined;
-    const queues = queueService.listQueues(prefix);
-    res.json({ queues });
+  router.get('/queues', async (req, res, next) => {
+    try {
+      const prefix = req.query.prefix as string | undefined;
+      const queues = await queueService.listQueuesAsync(prefix);
+      res.json({ queues });
+    } catch (error) { next(error); }
   });
 
   // Delete queue
@@ -161,11 +163,6 @@ export function createQueueRoutes(
   // Inspect queue (deep stats for admin UI)
   router.get('/queues/:queueName/inspect', async (req, res, next) => {
     try {
-      const queue = queueService.getQueue(req.params.queueName);
-      if (!queue) {
-        res.status(404).json({ error: `Queue ${req.params.queueName} does not exist` });
-        return;
-      }
       const attrs = await queueService.getQueueAttributes({
         queue_name: req.params.queueName,
       });

@@ -44,7 +44,7 @@
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1046.0",
     "@aws-sdk/lib-dynamodb": "^3.1046.0",
-    "@connorhoehn/service-runtime": "github:connorhoehn/service-runtime#0776e24890478b9a3098bd132c47f086e0e6994a",
+    "@connorhoehn/service-runtime": "github:connorhoehn/service-runtime#c01db0e6dfe0e6b91081ae92ee5cc3c1e77d2ad6",
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/auto-instrumentations-node": "^0.77.0",
     "@opentelemetry/exporter-trace-otlp-http": "^0.219.0",

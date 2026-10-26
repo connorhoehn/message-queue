@@ -1,10 +1,10 @@
 # Transactional delivery state (C3–C5)
 
-Status: initial store implementation, 2026-10-25. The released 0.3.0 client does
+Status: standard delivery API integration, 2026-10-26. The released 0.3.0 client does
 not repair queue storage. `src/storage/delivery/DdbDeliveryStore.ts` now implements
 the standard competing-consumer lifecycle in a separate v2 namespace. It is
-**not wired into QueueService or the server**. The C0 characterization still
-describes the active legacy DDB path; runtime preflight continues to reject
+available through QueueService and the server using explicit `ddb-v2` selection.
+The C0 characterization still describes the legacy `ddb` path; runtime preflight continues to reject
 durable profiles. The full implementation and acceptance below remain required.
 
 ## Verified store checkpoint
@@ -20,16 +20,44 @@ fails when the local endpoint is unavailable; it never passes a no-op body.
 Run with `MQ_DDB_INTEGRATION=1 DYNAMODB_ENDPOINT=http://127.0.0.1:8000 npm test --
 --runInBand test/integration/ddb-delivery-store.test.ts`. The test accepts only
 loopback HTTP endpoints and deletes only its own table. Build and changed-file
-lint are also required. This proves store semantics, **not separate-process HTTP
-recovery, host readiness or scale**.
+lint are also required. This suite proves store semantics; the separate process
+suite below supplies the HTTP and lifecycle evidence. Neither establishes scale.
+
+`test/integration/ddb-delivery-http.test.ts` launches the compiled server in two
+independent child processes and uses the public signed HTTP client. Eight cases
+cover cross-process discovery and renewal/ACK, SIGKILL/replacement visibility and
+receive counts, competing claims, persisted delay, generation fencing, a real
+storage-proxy outage, cancelled polls and bounded shutdown without hook errors.
+The fixture creates/deletes its own UUID table, owns every child it stops, and
+never resets or restarts the shared application. Run it alongside the store test
+with the same explicit local opt-in, after `npm run build`.
+
+The HTTP suite also runs on Node 20.0.0. It exposed an early-Node keep-alive drain
+problem in service-runtime; the queue now pins v0.5.1, whose isolated regression
+failed before the fix and passes afterward. The shared helper closes sockets
+when they become idle during drain, preserves accepted response bodies, reports
+hook failure as exit code 1, and leaves no shutdown-budget timer behind when a
+custom completion callback returns. Its owner suite passes 360 tests and its
+lifecycle suite passes nine tests on Node 20.0.0.
 
 The current store rejects FIFO, redrive, enforced schemas and quotas explicitly.
-Subscriptions, host connection lifecycle, physical cleanup of retired generation
-partitions, migration tooling, and the QueueService adapter are not implemented.
+Subscriptions, physical cleanup of retired generation partitions, migration
+tooling and the remaining C4–C5 guarantees are not implemented. Durable WebSocket
+subscriptions and legacy-only administration fail explicitly rather than using
+in-memory state. `openDeliveryStore` owns the SDK connection, validates the table
+key schema, probes readiness and closes on failure/shutdown. The table must be
+explicitly provisioned and named by `MESSAGE_QUEUE_DELIVERY_TABLE`; this path
+never creates tables or hydrates legacy records. `openQueueRuntime` rolls back
+earlier stores when a later startup step fails. Stop-admission cancels parked
+receives before HTTP drain while accepted writes/ACKs can finish.
 Only append bodies and receipt indexes carry delayed GC timestamps; delivery
 records require explicit cleanup. The constructor accepts an existing document
 client and table and never provisions infrastructure. Claim discovery is bounded
-and returns an advisory cursor; a host must resume it and wrap after the end.
+and returns an advisory cursor; the QueueService adapter resumes it and wraps
+after the end. Its cursor cache is bounded and disposable. Queue listings and
+approximate counts read paginated storage with an operation deadline; inspection
+is currently proportional to retained delivery rows, not a constant-time scale
+claim. If the deadline expires the request fails rather than fabricating counts.
 
 ## Ownership
 
@@ -85,6 +113,9 @@ explicit tests; successful transfer cannot depend on an in-memory diagnostic.
 
 ## Subscriptions
 
+The following FIFO/redrive/subscription operations are planned work, not claims
+about the current standard-queue implementation.
+
 Keep subscription lifetime separate from live workers. A subscription stores its
 generation, earliest/latest starting position and materialization cursor. A
 bounded transaction copies a page of append records into that scope and advances
@@ -96,6 +127,42 @@ generation; re-subscription gets a new one. Old offset commits, ACKs and worker
 heartbeats must fail against the new generation. The legacy ephemeral consumer
 group API remains a deliberate compatibility mode, not an implicit durable
 subscription.
+
+## Next implementation: FIFO and dead-letter transactions
+
+Reuse the v2 delivery authority rather than reintroducing QueueInstance locks.
+Keep queue generations, the immutable append log, receipt predicates and the
+existing server adapter. Extract record/key helpers as the transaction builders
+grow; do not create another independently authoritative scheduling service.
+
+For each delivery scope and FIFO message group, store head/tail sequence numbers
+and a next-sequence link on each delivery. Enqueue must atomically advance the
+queue sequence, retain the body/delivery, reserve deduplication, advance the group
+tail, and link the previous tail. Compare the observed tail and require its link
+to be unset. Claim condition-checks that this delivery is the group's head; a
+delayed or leased head therefore blocks only its own group. ACK/expiry advance
+the head using the stored next link, or remove an empty group only if head and
+tail still match. If enqueue wins a race with last-item removal, retry removal
+from fresh links rather than orphaning the new tail. Expired non-head deliveries
+remain logically ineligible until they can be unlinked from the head; never TTL
+delete them independently.
+
+Deduplication records retain the original accepted response for the dedup window,
+including after ACK and restart. The reservation and retained message are one
+transaction. A concurrent duplicate reads the committed record and returns the
+original response; a failed first write cannot consume the ID. Content-based
+deduplication hashes the body, and explicit queue-versus-message-group scope must
+match the declared queue configuration.
+
+On receive-count exhaustion, compose destination enqueue and source release in
+one transaction, including both queues' generation predicates, FIFO progression
+and a stable transfer identity. An unavailable/missing destination must leave the
+source retained. Reject self-targets and policy cycles; when creating policy
+links, condition-check the generations read while walking the target chain so a
+concurrent delete/recreate cannot invalidate validation. Avoid touching the same
+DDB item twice in a transaction when composing the builders. Test uncertain
+responses, competing transfers and destination FIFO contention against real DDB,
+then extend the existing separate-process fixture instead of building a new stack.
 
 ## DynamoDB constraints and bounds
 

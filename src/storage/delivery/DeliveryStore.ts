@@ -38,6 +38,14 @@ export interface DeliveryPage {
  * This is deliberately separate from the legacy body-only MessageStore.
  */
 export interface DeliveryStore {
+  listQueues(
+    prefix?: string,
+    options?: DeliveryWriteOptions,
+  ): Promise<DeliveryQueue[]>;
+  inspect(
+    queue: DeliveryQueue,
+    options?: DeliveryWriteOptions,
+  ): Promise<{ ready: number; inFlight: number; delayed: number }>;
   ensureQueue(
     name: string,
     configuration?: Partial<QueueConfiguration>,

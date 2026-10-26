@@ -24,6 +24,16 @@ describe('Long Polling', () => {
     await queue.shutdown();
   });
 
+  it('beginDrain wakes parked receives while an accepted receipt can still be acknowledged', async () => {
+    await queue.sendMessage({ queue_name: 'test-long-poll', message_body: 'already accepted' });
+    const [message] = (await queue.receiveMessage({ queue_name: 'test-long-poll' })).messages;
+    const pending = queue.receiveMessage({ queue_name: 'test-long-poll', wait_time_seconds: 20 });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    queue.beginDrain();
+    expect(await pending).toEqual({ messages: [] });
+    expect(await queue.deleteMessage({ queue_name: 'test-long-poll', receipt_handle: message.receipt_handle })).toEqual({ success: true });
+  });
+
   it('should return immediately when messages are available', async () => {
     await queue.sendMessage({
       queue_name: 'test-long-poll',

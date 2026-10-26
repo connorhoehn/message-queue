@@ -84,6 +84,20 @@ describe('QueueStorageFactory', () => {
   });
 
   describe('createMessageStore', () => {
+    it('does not silently use cached memory when transactional delivery is requested', async () => {
+      const cached = await createMessageStore();
+      await expect(createMessageStore({ kind: 'ddb-v2' })).rejects.toThrow('legacy adapters cannot be mixed');
+      await cached.shutdown();
+    });
+
+    it('closes a partially initialized store when opening it fails', async () => {
+      const raw = makeStubClient();
+      jest.spyOn(raw, 'send').mockRejectedValue(new Error('injected init failure'));
+      const closed = jest.spyOn(raw, 'destroy');
+      await expect(createMessageStore({ kind: 'ddb', ddb: { clientOverride: raw } })).rejects.toThrow('injected init failure');
+      expect(closed).toHaveBeenCalledTimes(1);
+    });
+
     it('returns InMemoryMessageStore by default', async () => {
       const store = await createMessageStore({ forceNew: true });
       expect(store).toBeInstanceOf(InMemoryMessageStore);

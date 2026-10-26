@@ -18,7 +18,7 @@ const noop = (_req: Request, _res: Response, next: NextFunction) => next();
 const mockQueueService = {
   createQueue: jest.fn(),
   deleteQueue: jest.fn(),
-  listQueues: jest.fn(),
+  listQueuesAsync: jest.fn(),
   getQueueAttributes: jest.fn(),
   sendMessage: jest.fn(),
   sendMessageBatch: jest.fn(),
@@ -131,7 +131,7 @@ describe('Queue Routes', () => {
 
   describe('GET /queues - List Queues', () => {
     it('should list all queues', async () => {
-      (mockQueueService.listQueues as jest.MockedFunction<any>).mockReturnValue(['queue1', 'queue2']);
+      (mockQueueService.listQueuesAsync as jest.MockedFunction<any>).mockResolvedValue(['queue1', 'queue2']);
       mockReq.query = {};
 
       const handler = (router.stack.find((layer: any) =>
@@ -140,12 +140,12 @@ describe('Queue Routes', () => {
 
       await handler(mockReq, mockRes, mockNext);
 
-      expect(mockQueueService.listQueues).toHaveBeenCalledWith(undefined);
+      expect(mockQueueService.listQueuesAsync).toHaveBeenCalledWith(undefined);
       expect(mockRes.json).toHaveBeenCalledWith({ queues: ['queue1', 'queue2'] });
     });
 
     it('should filter queues by prefix', async () => {
-      (mockQueueService.listQueues as jest.MockedFunction<any>).mockReturnValue(['test-queue1', 'test-queue2']);
+      (mockQueueService.listQueuesAsync as jest.MockedFunction<any>).mockResolvedValue(['test-queue1', 'test-queue2']);
       mockReq.query = { prefix: 'test-' };
 
       const handler = (router.stack.find((layer: any) =>
@@ -154,7 +154,7 @@ describe('Queue Routes', () => {
 
       await handler(mockReq, mockRes, mockNext);
 
-      expect(mockQueueService.listQueues).toHaveBeenCalledWith('test-');
+      expect(mockQueueService.listQueuesAsync).toHaveBeenCalledWith('test-');
     });
   });
 

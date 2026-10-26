@@ -9,6 +9,8 @@ describe('E2E Workflow Tests', () => {
     queueService = new QueueService();
   });
 
+  afterEach(async () => { await queueService.shutdownAll(); });
+
   describe('Multi-queue workflow', () => {
     it('should handle multiple queues independently', async () => {
       // Create multiple queues
@@ -388,24 +390,21 @@ describe('E2E Workflow Tests', () => {
       });
       expect(immediateReceive.messages).toHaveLength(0);
 
-      // Wait for custom delay to expire (1 second)
-      await new Promise((resolve) => setTimeout(resolve, 1100));
-
       const afterCustomDelay = await queueService.receiveMessage({
         queue_name: queueName,
-        max_number_of_messages: 10,
+        max_number_of_messages: 1,
+        wait_time_seconds: 3,
       });
 
       // Should receive custom delay message
       expect(afterCustomDelay.messages).toHaveLength(1);
       expect(afterCustomDelay.messages![0].body).toBe('Custom delay message');
-
-      // Wait for default delay to expire (2 seconds total)
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      expect(Date.now() - startTime).toBeGreaterThanOrEqual(1000);
 
       const afterDefaultDelay = await queueService.receiveMessage({
         queue_name: queueName,
-        max_number_of_messages: 10,
+        max_number_of_messages: 1,
+        wait_time_seconds: 3,
       });
 
       // Should receive default delay message

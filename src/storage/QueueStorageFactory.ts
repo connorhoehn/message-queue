@@ -71,19 +71,28 @@ let cachedDlq: DlqStore | null = null;
 let cachedQueueMetadata: QueueMetadataStore | null = null;
 let cachedConsumerOffsets: ConsumerOffsetStore | null = null;
 
+async function initializeStore(store: { init(): Promise<void>; shutdown(): Promise<void> }): Promise<void> {
+  try { await store.init(); }
+  catch (error) {
+    try { await store.shutdown(); } catch { /* Preserve the initialization error. */ }
+    throw error;
+  }
+}
+
 export async function createMessageStore(
   opts: CreateMessageStoreOptions = {},
 ): Promise<MessageStore> {
-  if (cached && !opts.forceNew) return cached;
 
   const kind = resolveMessageStoreKind(opts.kind);
+  if (kind === 'ddb-v2') throw new Error('ddb-v2 requires the transactional delivery store; legacy adapters cannot be mixed');
+  if (cached && !opts.forceNew) return cached;
   let store: MessageStore;
   if (kind === 'ddb') {
     store = new DdbMessageStore(opts.ddb);
   } else {
     store = new InMemoryMessageStore();
   }
-  await store.init();
+  await initializeStore(store);
   logger.info({ kind }, 'MessageStore initialized');
   if (!opts.forceNew) cached = store;
   return store;
@@ -97,15 +106,16 @@ export async function createMessageStore(
 export async function createLeaseStore(
   opts: CreateLeaseStoreOptions = {},
 ): Promise<LeaseStore> {
-  if (cachedLease && !opts.forceNew) return cachedLease;
   const kind = resolveMessageStoreKind(opts.kind);
+  if (kind === 'ddb-v2') throw new Error('ddb-v2 requires the transactional delivery store; legacy adapters cannot be mixed');
+  if (cachedLease && !opts.forceNew) return cachedLease;
   let store: LeaseStore;
   if (kind === 'ddb') {
     store = new DdbLeaseStore(opts.ddb);
   } else {
     store = new InMemoryLeaseStore();
   }
-  await store.init();
+  await initializeStore(store);
   logger.info({ kind }, 'LeaseStore initialized');
   if (!opts.forceNew) cachedLease = store;
   return store;
@@ -119,15 +129,16 @@ export async function createLeaseStore(
 export async function createDlqStore(
   opts: CreateDlqStoreOptions = {},
 ): Promise<DlqStore> {
-  if (cachedDlq && !opts.forceNew) return cachedDlq;
   const kind = resolveMessageStoreKind(opts.kind);
+  if (kind === 'ddb-v2') throw new Error('ddb-v2 requires the transactional delivery store; legacy adapters cannot be mixed');
+  if (cachedDlq && !opts.forceNew) return cachedDlq;
   let store: DlqStore;
   if (kind === 'ddb') {
     store = new DdbDlqStore(opts.ddb);
   } else {
     store = new InMemoryDlqStore();
   }
-  await store.init();
+  await initializeStore(store);
   logger.info({ kind }, 'DlqStore initialized');
   if (!opts.forceNew) cachedDlq = store;
   return store;
@@ -141,15 +152,16 @@ export async function createDlqStore(
 export async function createQueueMetadataStore(
   opts: CreateQueueMetadataStoreOptions = {},
 ): Promise<QueueMetadataStore> {
-  if (cachedQueueMetadata && !opts.forceNew) return cachedQueueMetadata;
   const kind = resolveMessageStoreKind(opts.kind);
+  if (kind === 'ddb-v2') throw new Error('ddb-v2 requires the transactional delivery store; legacy adapters cannot be mixed');
+  if (cachedQueueMetadata && !opts.forceNew) return cachedQueueMetadata;
   let store: QueueMetadataStore;
   if (kind === 'ddb') {
     store = new DdbQueueMetadataStore(opts.ddb);
   } else {
     store = new InMemoryQueueMetadataStore();
   }
-  await store.init();
+  await initializeStore(store);
   logger.info({ kind }, 'QueueMetadataStore initialized');
   if (!opts.forceNew) cachedQueueMetadata = store;
   return store;
@@ -163,15 +175,16 @@ export async function createQueueMetadataStore(
 export async function createConsumerOffsetStore(
   opts: CreateConsumerOffsetStoreOptions = {},
 ): Promise<ConsumerOffsetStore> {
-  if (cachedConsumerOffsets && !opts.forceNew) return cachedConsumerOffsets;
   const kind = resolveMessageStoreKind(opts.kind);
+  if (kind === 'ddb-v2') throw new Error('ddb-v2 requires the transactional delivery store; legacy adapters cannot be mixed');
+  if (cachedConsumerOffsets && !opts.forceNew) return cachedConsumerOffsets;
   let store: ConsumerOffsetStore;
   if (kind === 'ddb') {
     store = new DdbConsumerOffsetStore(opts.ddb);
   } else {
     store = new InMemoryConsumerOffsetStore();
   }
-  await store.init();
+  await initializeStore(store);
   logger.info({ kind }, 'ConsumerOffsetStore initialized');
   if (!opts.forceNew) cachedConsumerOffsets = store;
   return store;

@@ -167,6 +167,7 @@ export class QueueInstance {
   private dlqCallback?: (envelope: Envelope<InternalMessage>) => Promise<void>;
   private readonly leaseSweep: PeriodicSweep;
   private isShuttingDown = false;
+  private isDraining = false;
   private readonly leaseStore: LeaseStore;
   private readonly schemaValidator?: SchemaValidator;
   private readonly explicitMetrics?: MetricsPort;
@@ -303,7 +304,7 @@ export class QueueInstance {
   }
 
   private async sendMessageImpl(request: SendMessageRequest): Promise<SendMessageResponse> {
-    if (this.isShuttingDown) {
+    if (this.isShuttingDown || this.isDraining) {
       throw new Error('Queue is shutting down');
     }
 
@@ -524,7 +525,7 @@ export class QueueInstance {
   }
 
   private async sendMessageBatchImpl(request: SendMessageBatchRequest): Promise<SendMessageBatchResponse> {
-    if (this.isShuttingDown) {
+    if (this.isShuttingDown || this.isDraining) {
       throw new Error('Queue is shutting down');
     }
 
@@ -748,7 +749,7 @@ export class QueueInstance {
   }
 
   private async receiveMessageImpl(request: ReceiveMessageRequest): Promise<ReceiveMessageResponse> {
-    if (this.isShuttingDown) {
+    if (this.isShuttingDown || this.isDraining) {
       throw new Error('Queue is shutting down');
     }
 
@@ -796,7 +797,7 @@ export class QueueInstance {
       return { messages: [] };
     }
 
-    if (this.isShuttingDown) {
+    if (this.isShuttingDown || this.isDraining) {
       // Don't lease against a shutting-down queue — the test/teardown
       // path expects shutdown to drain cleanly.
       return { messages: [] };
@@ -1597,8 +1598,14 @@ export class QueueInstance {
     return before - bq.pending.length;
   }
 
+  beginDrain(): void {
+    this.isDraining = true;
+    this.waitEmitter.emit('message-available');
+  }
+
   async shutdown(): Promise<void> {
     this.isShuttingDown = true;
+    this.beginDrain();
 
     // Stop the delayed sweeper
     await this.delayedSweeper.stop();

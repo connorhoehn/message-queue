@@ -51,6 +51,8 @@ import { BackpressureError } from './BackpressureError.js';
 import { QueueDepthExceededError, computeRetryAfter } from './QueueDepthExceededError.js';
 import { type MetricsPort, getDefaultMetricsPort } from './MetricsPort.js';
 import { queueAuditLog } from './QueueAuditLog.js';
+import { DeliveryQueueOperations } from './DeliveryQueueOperations.js';
+import { DeliveryStoreError, type DeliveryStore } from '../storage/delivery/DeliveryStore.js';
 
 /**
  * Phase 4.4: replay-window for redrive idempotency keys, in seconds.
@@ -82,6 +84,8 @@ function safeStringify(value: unknown): string {
 }
 
 export interface QueueServiceOptions {
+  /** Transactional delivery authority. Mutually exclusive with legacy stores. */
+  deliveryStore?: DeliveryStore;
   /**
    * Pluggable durable persistence floor (MQ-Phase 1). Defaults to a
    * no-op InMemoryMessageStore so existing tests + single-node dev
@@ -119,6 +123,7 @@ export interface QueueServiceOptions {
 }
 
 export class QueueService {
+  private readonly delivery?: DeliveryQueueOperations;
   private queues: Map<string, QueueInstance> = new Map();
   private cluster: Cluster | null = null;
   private readonly messageStore: MessageStore;
@@ -140,6 +145,10 @@ export class QueueService {
   }
 
   constructor(opts: QueueServiceOptions = {}) {
+    if (opts.deliveryStore && (opts.messageStore || opts.leaseStore || opts.dlqStore || opts.queueMetadataStore)) {
+      throw new Error('Transactional delivery cannot be mixed with legacy stores');
+    }
+    this.delivery = opts.deliveryStore ? new DeliveryQueueOperations(opts.deliveryStore) : undefined;
     this.messageStore = opts.messageStore ?? new InMemoryMessageStore();
     this.leaseStore = opts.leaseStore ?? new InMemoryLeaseStore();
     this.dlqStore = opts.dlqStore ?? new InMemoryDlqStore();
@@ -161,12 +170,23 @@ export class QueueService {
     this.schemaValidator = new SchemaValidator();
   }
 
+  private requireLegacyOperation(operation: string): void {
+    if (this.delivery) throw new DeliveryStoreError('UnsupportedOperation', `${operation} is not yet available for transactional delivery`);
+  }
+
+  /** Storage-backed listing for transports; the synchronous legacy API is retained. */
+  async listQueuesAsync(prefix?: string): Promise<string[]> {
+    return this.delivery ? this.delivery.listQueues(prefix) : this.listQueues(prefix);
+  }
+
   /** Phase 3: expose the DLQ store for direct list/admin endpoints. */
   getDlqStore(): DlqStore {
+    this.requireLegacyOperation('getDlqStore');
     return this.dlqStore;
   }
 
   setCluster(cluster: Cluster) {
+    this.requireLegacyOperation('setCluster');
     this.cluster = cluster;
     this.registerPeerHandlers();
     logger.info('QueueService cluster integration enabled');
@@ -274,6 +294,7 @@ export class QueueService {
           throw new Error(`Queue ${queue_name} does not exist`);
         }
         this.queues.delete(queue_name);
+        await queueInstance.shutdown();
         if (this.useDurableStore) {
           try {
             await this.messageStore.deleteQueue(queue_name);
@@ -354,6 +375,7 @@ export class QueueService {
   }
 
   async createQueue(request: CreateQueueRequest): Promise<CreateQueueResponse> {
+    if (this.delivery) return this.delivery.createQueue(request);
     const { queue_name, configuration } = request;
 
     if (this.queues.has(queue_name)) {
@@ -441,6 +463,7 @@ export class QueueService {
    * store is InMemoryMessageStore.
    */
   async hydrateFromStore(): Promise<{ queues: number; messages: number }> {
+    if (this.delivery) return { queues: 0, messages: 0 };
     if (!this.useDurableStore) return { queues: 0, messages: 0 };
     const names = await this.messageStore.listQueueNames();
     let messageTotal = 0;
@@ -495,6 +518,7 @@ export class QueueService {
    * generating ConditionalCheck errors or surprise side effects.
    */
   async ensureQueue(request: CreateQueueRequest): Promise<EnsureQueueResponse> {
+    if (this.delivery) return this.delivery.ensureQueue(request);
     const { queue_name, configuration } = request;
     const existing = this.queues.get(queue_name);
     if (!existing) {
@@ -560,6 +584,7 @@ export class QueueService {
   }
 
   async deleteQueue(request: DeleteQueueRequest): Promise<DeleteQueueResponse> {
+    if (this.delivery) return this.delivery.deleteQueue(request.queue_name);
     return this.forwardOrHandle(
       request.queue_name,
       'queue:deleteQueue',
@@ -573,6 +598,7 @@ export class QueueService {
         }
 
         this.queues.delete(queue_name);
+        await queueInstance.shutdown();
 
         // Best-effort durable cleanup: remove config + all messages.
         if (this.useDurableStore) {
@@ -614,6 +640,7 @@ export class QueueService {
   }
 
   async sendMessage(request: SendMessageRequest): Promise<SendMessageResponse> {
+    if (this.delivery) return this.delivery.sendMessage(request);
     return this.forwardOrHandle(
       request.queue_name,
       'queue:sendMessage',
@@ -658,18 +685,22 @@ export class QueueService {
     events: WebhookEventType[],
     options?: { dlqThreshold?: number; queueDepthThreshold?: number }
   ): string {
+    this.requireLegacyOperation('createWebhook');
     return webhookManager.createWebhook(queueName, url, events, options);
   }
 
   getWebhooks(queueName: string): WebhookSubscription[] {
+    this.requireLegacyOperation('getWebhooks');
     return webhookManager.getWebhooks(queueName);
   }
 
   deleteWebhook(queueName: string, webhookId: string): boolean {
+    this.requireLegacyOperation('deleteWebhook');
     return webhookManager.deleteWebhook(queueName, webhookId);
   }
 
   async sendMessageBatch(request: SendMessageBatchRequest): Promise<SendMessageBatchResponse> {
+    if (this.delivery) return this.delivery.sendMessageBatch(request);
     return this.forwardOrHandle(
       request.queue_name,
       'queue:sendMessageBatch',
@@ -689,6 +720,7 @@ export class QueueService {
   }
 
   async receiveMessage(request: ReceiveMessageRequest): Promise<ReceiveMessageResponse> {
+    if (this.delivery) return this.delivery.receiveMessage(request);
     return this.forwardOrHandle(
       request.queue_name,
       'queue:receiveMessage',
@@ -715,6 +747,7 @@ export class QueueService {
   }
 
   async deleteMessage(request: DeleteMessageRequest): Promise<DeleteMessageResponse> {
+    if (this.delivery) return this.delivery.deleteMessage(request);
     return this.forwardOrHandle(
       request.queue_name,
       'queue:deleteMessage',
@@ -742,6 +775,7 @@ export class QueueService {
   async changeMessageVisibility(
     request: ChangeMessageVisibilityRequest
   ): Promise<ChangeMessageVisibilityResponse> {
+    if (this.delivery) return this.delivery.changeMessageVisibility(request);
     return this.forwardOrHandle(
       request.queue_name,
       'queue:changeMessageVisibility',
@@ -759,6 +793,7 @@ export class QueueService {
   async getQueueAttributes(
     request: GetQueueAttributesRequest
   ): Promise<GetQueueAttributesResponse> {
+    if (this.delivery) return this.delivery.getQueueAttributes(request);
     return this.forwardOrHandle(
       request.queue_name,
       'queue:getQueueAttributes',
@@ -774,6 +809,7 @@ export class QueueService {
   }
 
   async purgeQueue(request: PurgeQueueRequest): Promise<PurgeQueueResponse> {
+    this.requireLegacyOperation('purgeQueue');
     return this.forwardOrHandle(
       request.queue_name,
       'queue:purgeQueue',
@@ -789,6 +825,7 @@ export class QueueService {
   }
 
   listQueues(prefix?: string): string[] {
+    this.requireLegacyOperation('listQueues');
     const queueNames = Array.from(this.queues.keys());
     if (prefix) {
       return queueNames.filter((name) => name.startsWith(prefix));
@@ -800,6 +837,7 @@ export class QueueService {
     queueName: string,
     attributes: Partial<QueueConfiguration>
   ): Promise<void> {
+    this.requireLegacyOperation('setQueueAttributes');
     const queueInstance = this.queues.get(queueName);
     if (!queueInstance) {
       throw new Error(`Queue ${queueName} does not exist`);
@@ -830,6 +868,7 @@ export class QueueService {
   }
 
   getQueue(queueName: string): QueueInstance | undefined {
+    this.requireLegacyOperation('getQueue');
     return this.queues.get(queueName);
   }
 
@@ -839,6 +878,7 @@ export class QueueService {
     from_timestamp?: string;
     target_queue_name?: string;
   }): Promise<{ messages_replayed: number }> {
+    this.requireLegacyOperation('replayMessages');
     const { queue_name, from_offset, from_timestamp, target_queue_name } = request;
 
     if (from_offset === undefined && !from_timestamp) {
@@ -868,6 +908,7 @@ export class QueueService {
   }
 
   async redriveMessages(request: RedriveMessageRequest): Promise<RedriveMessageResponse> {
+    this.requireLegacyOperation('redriveMessages');
     const sourceQueue = this.queues.get(request.source_queue_name);
     if (!sourceQueue) {
       throw new Error(`Queue ${request.source_queue_name} does not exist`);
@@ -1153,6 +1194,7 @@ export class QueueService {
     queueName: string,
     opts: { min_age_seconds?: number; limit?: number } = {},
   ): Promise<DlqRecord[]> {
+    this.requireLegacyOperation('listDlqRecords');
     return this.dlqStore.listDlqRecords(queueName, {
       minAgeSeconds: opts.min_age_seconds,
       limit: opts.limit,
@@ -1166,6 +1208,7 @@ export class QueueService {
     sourceQueue: string,
     limit: number = 50,
   ): Promise<RedriveAuditRecord[]> {
+    this.requireLegacyOperation('listRedriveAudit');
     return this.dlqStore.listAuditRecords(sourceQueue, limit);
   }
 
@@ -1178,6 +1221,7 @@ export class QueueService {
     queueName: string,
     opts: { limit?: number; before?: string } = {},
   ): Promise<import('./QueueAuditLog.js').QueueAuditRecord[]> {
+    this.requireLegacyOperation('listQueueAudit');
     return queueAuditLog.list(queueName, opts);
   }
 
@@ -1211,6 +1255,7 @@ export class QueueService {
     strategy: AssignmentStrategy = 'range',
     queueName?: string,
   ): Promise<boolean> {
+    this.requireLegacyOperation('createConsumerGroup');
     const created = consumerGroupManager.ensureGroup(groupId, strategy);
     if (created && queueName) {
       const instance = this.queues.get(queueName);
@@ -1236,6 +1281,7 @@ export class QueueService {
     groupId: string,
     queueName?: string,
   ): Promise<boolean> {
+    this.requireLegacyOperation('deleteConsumerGroup');
     const removed = await consumerGroupManager.removeGroup(groupId);
     if (removed && queueName) {
       const instance = this.queues.get(queueName);
@@ -1253,6 +1299,7 @@ export class QueueService {
     strategy: AssignmentStrategy = 'range',
     queueName?: string,
   ): Promise<PartitionAssignment[]> {
+    this.requireLegacyOperation('joinConsumerGroup');
     const assignments = await consumerGroupManager.joinGroup(groupId, consumerId, strategy);
     // wave21-a: wire the membership signal to QueueInstance fan-out.
     // When a queue name is provided, register the group's shadow queue on
@@ -1275,6 +1322,7 @@ export class QueueService {
     consumerId: string,
     queueName?: string,
   ): Promise<void> {
+    this.requireLegacyOperation('leaveConsumerGroup');
     await consumerGroupManager.leaveGroup(groupId, consumerId);
     // wave21-a: tear down the group's shadow queue when the group becomes
     // empty (i.e. after the last member leaves). This stops fan-out delivery
@@ -1292,22 +1340,27 @@ export class QueueService {
   }
 
   async heartbeatConsumerGroup(groupId: string, consumerId: string): Promise<boolean> {
+    this.requireLegacyOperation('heartbeatConsumerGroup');
     return await consumerGroupManager.heartbeat(groupId, consumerId);
   }
 
   getConsumerGroupAssignment(groupId: string, consumerId: string): number[] {
+    this.requireLegacyOperation('getConsumerGroupAssignment');
     return consumerGroupManager.getAssignment(groupId, consumerId);
   }
 
   async commitConsumerGroupOffset(groupId: string, partition: number, offset: number): Promise<void> {
+    this.requireLegacyOperation('commitConsumerGroupOffset');
     await consumerGroupManager.commitOffset(groupId, partition, offset);
   }
 
   async fetchConsumerGroupOffset(groupId: string, partition: number): Promise<number> {
+    this.requireLegacyOperation('fetchConsumerGroupOffset');
     return await consumerGroupManager.fetchOffset(groupId, partition);
   }
 
   async fetchConsumerGroupOffsets(groupId: string): Promise<Map<number, number>> {
+    this.requireLegacyOperation('fetchConsumerGroupOffsets');
     return await consumerGroupManager.fetchOffsets(groupId);
   }
 
@@ -1315,10 +1368,12 @@ export class QueueService {
     consumers: string[];
     assignments: PartitionAssignment[];
   } {
+    this.requireLegacyOperation('getConsumerGroupInfo');
     return consumerGroupManager.getGroupInfo(groupId);
   }
 
   listConsumerGroups(): { groupId: string; consumerCount: number; assignments: PartitionAssignment[] }[] {
+    this.requireLegacyOperation('listConsumerGroups');
     return consumerGroupManager.listGroups();
   }
 
@@ -1331,23 +1386,28 @@ export class QueueService {
     schema: object,
     opts?: { enforce?: boolean },
   ): void {
+    this.requireLegacyOperation('setQueueSchema');
     this.schemaValidator.setSchema(queueName, schema, opts);
   }
 
   getQueueSchema(queueName: string): object | null {
+    this.requireLegacyOperation('getQueueSchema');
     return this.schemaValidator.getSchema(queueName);
   }
 
   /** P4.2 — true iff schema is set AND enforcement is opt-in enabled. */
   isQueueSchemaEnforced(queueName: string): boolean {
+    this.requireLegacyOperation('isQueueSchemaEnforced');
     return this.schemaValidator.isEnforcing(queueName);
   }
 
   clearQueueSchema(queueName: string): void {
+    this.requireLegacyOperation('clearQueueSchema');
     this.schemaValidator.clearSchema(queueName);
   }
 
   async shutdownAll(timeoutMs?: number): Promise<void> {
+    if (this.delivery) { this.delivery.shutdown(); return; }
     // Shutdown all queue instances
     const shutdownPromises = Array.from(this.queues.values()).map((queue) => queue.shutdown());
 
@@ -1366,5 +1426,11 @@ export class QueueService {
     }
 
     logger.info({ queueCount: this.queues.size }, 'All queues shut down');
+  }
+
+  /** Stop parked receives before HTTP drain; already accepted writes can finish. */
+  beginDrain(): void {
+    this.delivery?.beginDrain();
+    for (const queue of this.queues.values()) queue.beginDrain();
   }
 }

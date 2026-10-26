@@ -3,6 +3,17 @@
 import { QueueService } from '../QueueService.js';
 
 describe('QueueService - createQueue and deleteQueue', () => {
+  it('deleting a queue stops its runtime and wakes parked consumers', async () => {
+    const service = new QueueService();
+    await service.createQueue({ queue_name: 'deleted-runtime', configuration: {} });
+    const instance = service.getQueue('deleted-runtime')!;
+    const waiting = service.receiveMessage({ queue_name: 'deleted-runtime', wait_time_seconds: 20 });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    await service.deleteQueue({ queue_name: 'deleted-runtime' });
+    expect(await waiting).toEqual({ messages: [] });
+    await expect(instance.sendMessage({ queue_name: 'deleted-runtime', message_body: 'after deletion' })).rejects.toThrow('shutting down');
+    expect(instance.waitEmitter.listenerCount('message-available')).toBe(0);
+  });
   let queueService: QueueService;
 
   beforeEach(() => {

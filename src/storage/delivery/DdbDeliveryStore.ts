@@ -192,6 +192,75 @@ export class DdbDeliveryStore implements DeliveryStore {
     return publicQueue(row);
   }
 
+  async listQueues(
+    prefix?: string,
+    options: DeliveryWriteOptions = {},
+  ): Promise<DeliveryQueue[]> {
+    const queues: DeliveryQueue[] = [];
+    let cursor: Key | undefined;
+    do {
+      options.signal?.throwIfAborted();
+      const result = await this.client.send(
+        new QueryCommand({
+          TableName: this.table,
+          ConsistentRead: true,
+          KeyConditionExpression: prefix
+            ? "pk = :pk AND begins_with(sk, :prefix)"
+            : "pk = :pk",
+          ExpressionAttributeValues: {
+            ":pk": directory,
+            ...(prefix ? { ":prefix": prefix } : {}),
+          },
+          ExclusiveStartKey: cursor,
+          Limit: 100,
+        }),
+        { abortSignal: options.signal },
+      );
+      queues.push(
+        ...(result.Items ?? []).map((row) => publicQueue(row as QueueRow)),
+      );
+      cursor = result.LastEvaluatedKey as Key | undefined;
+    } while (cursor);
+    return queues;
+  }
+
+  async inspect(
+    queue: DeliveryQueue,
+    options: DeliveryWriteOptions = {},
+  ): Promise<{ ready: number; inFlight: number; delayed: number }> {
+    await this.current(queue, options);
+    const counts = { ready: 0, inFlight: 0, delayed: 0 };
+    let cursor: Key | undefined;
+    const now = this.now();
+    do {
+      options.signal?.throwIfAborted();
+      const result = await this.client.send(
+        new QueryCommand({
+          TableName: this.table,
+          ConsistentRead: true,
+          KeyConditionExpression: "pk = :pk AND begins_with(sk, :prefix)",
+          ExpressionAttributeValues: {
+            ":pk": partition(queue),
+            ":prefix": "d#default#",
+          },
+          ProjectionExpression: "expiresAt, eligibleAt, leaseUntil",
+          ExclusiveStartKey: cursor,
+          Limit: 100,
+        }),
+        { abortSignal: options.signal },
+      );
+      for (const item of result.Items ?? []) {
+        if (item.expiresAt <= now) continue;
+        if (item.leaseUntil > now) counts.inFlight++;
+        else if (item.eligibleAt > now) counts.delayed++;
+        else counts.ready++;
+      }
+      cursor = result.LastEvaluatedKey as Key | undefined;
+    } while (cursor);
+    await this.current(queue, options);
+    return counts;
+  }
+
   async ensureQueue(
     name: string,
     configuration: Parameters<DeliveryStore["ensureQueue"]>[1] = {},
@@ -495,10 +564,15 @@ export class DdbDeliveryStore implements DeliveryStore {
             body: append.body,
             md5_of_body: append.md5,
             attributes: append.attributes,
-            system_attributes: append.systemAttributes,
+            system_attributes: {
+              ...append.systemAttributes,
+              SentTimestamp: String(append.sentAt),
+              ApproximateReceiveCount: String(delivery.receiveCount + 1),
+              ApproximateFirstReceiveTimestamp: String(firstReceivedAt),
+            },
             receipt_handle: receipt,
-            sent_timestamp: String(append.sentAt),
-            first_receive_timestamp: String(firstReceivedAt),
+            sent_timestamp: new Date(append.sentAt).toISOString(),
+            first_receive_timestamp: new Date(firstReceivedAt).toISOString(),
             approximate_receive_count: delivery.receiveCount + 1,
             sequence_number: String(delivery.sequence),
           });

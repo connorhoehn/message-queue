@@ -1,0 +1,330 @@
+import { setTimeout as sleep } from "node:timers/promises";
+import {
+  DeliveryStoreError,
+  type DeliveryQueue,
+  type DeliveryStore,
+} from "../storage/delivery/DeliveryStore.js";
+import { boundedInteger } from "../storage/delivery/configuration.js";
+import type {
+  CreateQueueRequest,
+  EnsureQueueResponse,
+  SendMessageRequest,
+  SendMessageResponse,
+  SendMessageBatchRequest,
+  SendMessageBatchResponse,
+  ReceiveMessageRequest,
+  ReceiveMessageResponse,
+  DeleteMessageRequest,
+  ChangeMessageVisibilityRequest,
+  ChangeMessageVisibilityResponse,
+  GetQueueAttributesRequest,
+  GetQueueAttributesResponse,
+} from "../types/index.js";
+
+/** REST/domain adaptation only. Store transactions remain the sole authority. */
+export class DeliveryQueueOperations {
+  private readonly shutdownController = new AbortController();
+  private readonly receiveController = new AbortController();
+  /** Bounded hints prevent a large leased prefix from starving later messages. */
+  private readonly discovery = new Map<string, string>();
+  constructor(private readonly store: DeliveryStore) {}
+
+  private signal(
+    timeoutMs = 5000,
+    external?: AbortSignal,
+    receiving = false,
+  ): { signal: AbortSignal; close: () => void } {
+    const controller = new AbortController();
+    const sources = [
+      this.shutdownController.signal,
+      ...(external ? [external] : []),
+      ...(receiving ? [this.receiveController.signal] : []),
+    ];
+    const abort = () => controller.abort();
+    for (const source of sources) {
+      if (source.aborted) abort();
+      else source.addEventListener("abort", abort, { once: true });
+    }
+    const timer = setTimeout(abort, timeoutMs);
+    timer.unref();
+    return {
+      signal: controller.signal,
+      close: () => {
+        clearTimeout(timer);
+        for (const source of sources)
+          source.removeEventListener("abort", abort);
+      },
+    };
+  }
+
+  private async run<T>(
+    operation: (signal: AbortSignal) => Promise<T>,
+    timeoutMs?: number,
+    external?: AbortSignal,
+    receiving = false,
+  ): Promise<T> {
+    const scope = this.signal(timeoutMs, external, receiving);
+    try {
+      scope.signal.throwIfAborted();
+      return await operation(scope.signal);
+    } finally {
+      scope.close();
+    }
+  }
+
+  private async queue(
+    name: string,
+    signal: AbortSignal,
+  ): Promise<DeliveryQueue> {
+    const queue = await this.store.getQueue(name, { signal });
+    if (!queue) throw new Error(`Queue ${name} does not exist`);
+    return queue;
+  }
+
+  async ensureQueue(request: CreateQueueRequest): Promise<EnsureQueueResponse> {
+    return this.run(async (signal) => {
+      const result = await this.store.ensureQueue(
+        request.queue_name,
+        request.configuration,
+        { signal },
+      );
+      return {
+        status: result.created
+          ? "created"
+          : result.conflicts.length
+            ? "conflict"
+            : "noop",
+        queue_url: `/queues/${request.queue_name}`,
+        queue_arn: `arn:message-queue:queue:${request.queue_name}`,
+        ...(result.conflicts.length ? { conflicts: result.conflicts } : {}),
+      };
+    });
+  }
+
+  async createQueue(request: CreateQueueRequest) {
+    const result = await this.ensureQueue(request);
+    if (result.status !== "created")
+      throw new Error(`Queue ${request.queue_name} already exists`);
+    return { queue_url: result.queue_url!, queue_arn: result.queue_arn! };
+  }
+
+  async listQueues(prefix?: string): Promise<string[]> {
+    return this.run(async (signal) =>
+      (await this.store.listQueues(prefix, { signal })).map(
+        (queue) => queue.name,
+      ),
+    );
+  }
+
+  async deleteQueue(name: string): Promise<{ success: boolean }> {
+    return this.run(async (signal) => {
+      const queue = await this.queue(name, signal);
+      if (!(await this.store.deleteQueue(queue, { signal })))
+        throw new DeliveryStoreError(
+          "StaleQueue",
+          "Queue changed during deletion",
+        );
+      this.discovery.delete(queue.generation);
+      return { success: true };
+    });
+  }
+
+  async sendMessage(request: SendMessageRequest): Promise<SendMessageResponse> {
+    if (
+      request.message_group_id !== undefined ||
+      request.message_deduplication_id !== undefined ||
+      request.producer_id !== undefined ||
+      request.sequence_number !== undefined
+    ) {
+      throw new DeliveryStoreError(
+        "UnsupportedOperation",
+        "Delivery v2 FIFO/deduplication and producer sequencing are not yet available",
+      );
+    }
+    return this.run(async (signal) => {
+      const queue = await this.queue(request.queue_name, signal);
+      const sent = await this.store.enqueue(queue, {
+        signal,
+        body: request.message_body,
+        delaySeconds: request.delay_seconds,
+        attributes: Object.fromEntries(
+          Object.entries(request.message_attributes ?? {}).map(
+            ([key, value]) => [
+              key,
+              value.string_value ??
+                value.binary_value?.toString("base64") ??
+                "",
+            ],
+          ),
+        ),
+        systemAttributes: {
+          SenderId: "system",
+          ...(request.event_name ? { EventName: request.event_name } : {}),
+          ...(request.schema_version !== undefined
+            ? { SchemaVersion: String(request.schema_version) }
+            : {}),
+        },
+      });
+      return { message_id: sent.messageId, md5_of_message_body: sent.md5 };
+    });
+  }
+
+  async sendMessageBatch(
+    request: SendMessageBatchRequest,
+  ): Promise<SendMessageBatchResponse> {
+    const result: SendMessageBatchResponse = { successful: [], failed: [] };
+    for (const entry of request.entries) {
+      try {
+        result.successful.push({
+          id: entry.id,
+          ...(await this.sendMessage({
+            queue_name: request.queue_name,
+            ...entry,
+          })),
+        });
+      } catch (error) {
+        const known = error instanceof DeliveryStoreError;
+        result.failed.push({
+          id: entry.id,
+          sender_fault:
+            known &&
+            error.code !== "Contention" &&
+            error.code !== "CorruptState",
+          code: known ? error.code : "InternalError",
+          message: known ? error.message : "Message could not be committed",
+        });
+      }
+    }
+    return result;
+  }
+
+  async receiveMessage(
+    request: ReceiveMessageRequest,
+  ): Promise<ReceiveMessageResponse> {
+    if (
+      request.consumer_group_id !== undefined ||
+      request.receive_request_attempt_id !== undefined
+    ) {
+      throw new DeliveryStoreError(
+        "UnsupportedOperation",
+        "Delivery v2 subscriptions and receive request deduplication are not yet available",
+      );
+    }
+    if (request.abort_signal?.aborted) return { messages: [] };
+    // Includes bounded storage time outside the caller's long-poll interval.
+    const wait = boundedInteger(
+      request.wait_time_seconds ?? 0,
+      0,
+      20,
+      "wait_time_seconds",
+    );
+    return this.run(
+      async (signal) => {
+        const queue = await this.queue(request.queue_name, signal);
+        const waitSeconds =
+          request.wait_time_seconds ??
+          queue.configuration.receive_wait_time_seconds;
+        const deadline = Date.now() + waitSeconds * 1000;
+        do {
+          signal.throwIfAborted();
+          const page = await this.store.receive(queue, {
+            signal,
+            maxMessages: request.max_number_of_messages,
+            visibilitySeconds: request.visibility_timeout,
+            cursor: this.discovery.get(queue.generation),
+          });
+          if (page.cursor) {
+            if (this.discovery.size >= 1024)
+              this.discovery.delete(this.discovery.keys().next().value!);
+            this.discovery.set(queue.generation, page.cursor);
+          } else this.discovery.delete(queue.generation);
+          if (page.messages.length) return { messages: page.messages };
+          if (Date.now() >= deadline) return { messages: [] };
+          await sleep(
+            Math.min(100, Math.max(1, deadline - Date.now())),
+            undefined,
+            { signal },
+          );
+        } while (!signal.aborted);
+        return { messages: [] };
+      },
+      (request.wait_time_seconds === undefined ? 20 : wait) * 1000 + 5000,
+      request.abort_signal,
+      true,
+    ).catch((error) => {
+      if (
+        request.abort_signal?.aborted ||
+        this.receiveController.signal.aborted
+      )
+        return { messages: [] };
+      throw error;
+    });
+  }
+
+  async deleteMessage(
+    request: DeleteMessageRequest,
+  ): Promise<{ success: boolean }> {
+    return this.run(async (signal) => {
+      const queue = await this.queue(request.queue_name, signal);
+      if (
+        !(await this.store.acknowledge(queue, request.receipt_handle, {
+          signal,
+        }))
+      )
+        throw new Error("Invalid receipt handle");
+      return { success: true };
+    });
+  }
+
+  async changeMessageVisibility(
+    request: ChangeMessageVisibilityRequest,
+  ): Promise<ChangeMessageVisibilityResponse> {
+    return this.run(async (signal) => {
+      const queue = await this.queue(request.queue_name, signal);
+      const receipt = await this.store.renew(
+        queue,
+        request.receipt_handle,
+        request.visibility_timeout,
+        { signal },
+      );
+      if (!receipt) throw new Error("Invalid receipt handle");
+      return { success: true, new_receipt_handle: receipt };
+    });
+  }
+
+  async getQueueAttributes(
+    request: GetQueueAttributesRequest,
+  ): Promise<GetQueueAttributesResponse> {
+    return this.run(async (signal) => {
+      const queue = await this.queue(request.queue_name, signal);
+      const counts = await this.store.inspect(queue, { signal });
+      return {
+        attributes: {
+          QueueArn: `arn:message-queue:queue:${queue.name}`,
+          ApproximateNumberOfMessages: String(counts.ready),
+          ApproximateNumberOfMessagesNotVisible: String(counts.inFlight),
+          ApproximateNumberOfMessagesDelayed: String(counts.delayed),
+          FifoQueue: String(queue.configuration.fifo_queue),
+          VisibilityTimeout: String(
+            queue.configuration.visibility_timeout_seconds,
+          ),
+          MessageRetentionPeriod: String(
+            queue.configuration.message_retention_period_seconds,
+          ),
+          MaximumMessageSize: String(
+            queue.configuration.max_message_size_bytes,
+          ),
+        },
+      };
+    });
+  }
+
+  beginDrain(): void {
+    this.receiveController.abort();
+  }
+  shutdown(): void {
+    this.beginDrain();
+    this.shutdownController.abort();
+    this.discovery.clear();
+  }
+}

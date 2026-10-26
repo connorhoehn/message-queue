@@ -16,7 +16,7 @@ const durableRequirements = ['persistent-delivery', 'atomic-claim', 'fenced-rece
 
 /** These describe the current adapters, not the guarantees their database could offer. */
 export function queueStorageCapabilities(store: MessageStoreKind): readonly string[] {
-  return store === 'ddb' ? ['single-process', 'persistent-bodies'] : ['single-process'];
+  return store === 'memory' ? ['single-process'] : ['single-process', 'persistent-bodies'];
 }
 
 export function assertQueueRuntime(
@@ -36,6 +36,9 @@ export function assertQueueRuntime(
   let store: MessageStoreKind = 'memory';
   try { store = resolveMessageStoreKind(undefined, env); }
   catch { issues.push({ code: 'invalid-declaration', path: 'MESSAGE_QUEUE_STORE' }); }
+  if (store === 'ddb-v2' && !env.MESSAGE_QUEUE_DELIVERY_TABLE?.trim()) {
+    issues.push({ code: 'invalid-declaration', path: 'MESSAGE_QUEUE_DELIVERY_TABLE' });
+  }
   const capabilities = queueStorageCapabilities(store);
   const requirements: CapabilityRequirement[] = [{ feature: 'queue-process', provider: 'queue-store', capabilities: ['single-process'] }];
   if (production || profile === 'durable-single' || profile === 'durable-replicated') {
