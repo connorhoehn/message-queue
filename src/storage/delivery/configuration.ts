@@ -2,6 +2,9 @@ import type { QueueConfiguration } from "../../client/types.cjs";
 import { DeliveryStoreError } from "./DeliveryStore.js";
 import { isValidQueueName } from "../../queue-name.js";
 
+/** 365 days: the longest retention any declared catalog event requests. */
+export const MAX_RETENTION_SECONDS = 365 * 24 * 60 * 60;
+
 export function boundedInteger(
   value: number,
   min: number,
@@ -45,10 +48,14 @@ export function deliveryConfiguration(
     43200,
     "visibility_timeout_seconds",
   );
+  // Retention only sets each body's expiry. The legacy store accepted the
+  // event-catalog declarations' 30/90/365-day retention when it created
+  // queues, so the transactional store must accept the same policies or a
+  // migration would refuse every existing queue (C9).
   boundedInteger(
     config.message_retention_period_seconds,
     60,
-    1209600,
+    MAX_RETENTION_SECONDS,
     "message_retention_period_seconds",
   );
   boundedInteger(

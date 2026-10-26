@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1 — 2026-10-26
+
+- `ddb-v2` accepts message retention up to 365 days. The legacy store created queues with the 30/90/365-day retention event-catalog declarations request, so the 14-day cap refused those policies (found by the C9 durable-result harness when platform-api's work-graph queue was rejected with `InvalidParameterValue`). Retention only sets body expiry.
+- The image builds again: the builder stage copies `scripts/build.mjs`, which `npm run build` has invoked since 0.4.2, and the runtime image ships the read-only subscription history inventory CLI.
+- Full default suite (132 suites / 1,563 tests) and the 76 DynamoDB Local store, subscription and HTTP cases pass. Durable profiles remain gated on C9 acceptance.
+
 ## 0.5.0 — 2026-10-26
 
 - Add explicit queue-scoped durable subscriptions to experimental `ddb-v2`: independent delivery/FIFO/DLQ generations, atomic bounded materialization, earliest/latest boundaries, and backlog independent of worker lifetime. Default delivery keys and legacy ephemeral APIs remain compatible.
