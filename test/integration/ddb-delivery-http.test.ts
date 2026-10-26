@@ -442,14 +442,110 @@ live("transactional delivery through separate signed queue processes", () => {
     expect(received.approximate_receive_count).toBe(1);
   });
 
+  test("FIFO order and dedup survive process death while another group can progress", async () => {
+    const name = "ordered-http.fifo";
+    await a.client.ensureQueue({
+      name,
+      fifo: true,
+      visibilityTimeoutSeconds: 5,
+    });
+    const options = { groupId: "a", deduplicationId: "head" };
+    const sent = await a.client.send(name, "head", options);
+    await b.client.send(name, "tail", {
+      groupId: "a",
+      deduplicationId: "tail",
+    });
+    await b.client.send(name, "other group", {
+      groupId: "b",
+      deduplicationId: "other",
+    });
+    const [head] = await a.client.receive(name);
+    expect(head.message_id).toBe(sent.message_id);
+    const claimedAt = Date.now();
+    await stop(a, "SIGKILL");
+    a = await boot();
+    expect(Date.now() - claimedAt).toBeLessThan(4500);
+    const others = await a.client.receive(name, { max: 10 });
+    expect(others.map((m) => m.body)).toEqual(["other group"]);
+    expect(await b.client.ack(name, others[0].receipt_handle)).toBe(true);
+    const recovered = await eventualReceive(b, name);
+    expect(recovered).toMatchObject({
+      body: "head",
+      approximate_receive_count: 2,
+      message_group_id: "a",
+    });
+    expect(await a.client.ack(name, head.receipt_handle)).toBe(false);
+    expect(await b.client.ack(name, recovered.receipt_handle)).toBe(true);
+    expect(await a.client.send(name, "head", options)).toEqual(sent);
+    const tail = await eventualReceive(a, name);
+    expect(tail.body).toBe("tail");
+    expect(await b.client.ack(name, tail.receipt_handle)).toBe(true);
+    expect(await a.client.receive(name)).toEqual([]);
+  }, 15000);
+
+  test("a poison message survives process and storage failure and moves once to its durable DLQ", async () => {
+    const name = "poison-http";
+    const target = "poison-http-dlq";
+    await b.client.ensureQueue({
+      name: target,
+      fifo: false,
+      visibilityTimeoutSeconds: 30,
+    });
+    await a.client.ensureQueue({
+      name,
+      fifo: false,
+      visibilityTimeoutSeconds: 1,
+      redrive: { deadLetterQueue: target, maxReceiveCount: 1 },
+    });
+    const sent = await a.client.send(name, "poison after restart", {
+      eventName: "job.failed",
+      schemaVersion: 2,
+    });
+    const [head] = await a.client.receive(name);
+    const deadline = Date.now() + 1020;
+    await stop(a, "SIGKILL");
+    a = await boot();
+    await sleep(Math.max(0, deadline - Date.now()));
+    unavailable = true;
+    try {
+      await expect(a.client.receive(name)).rejects.toMatchObject({
+        status: 500,
+      });
+    } finally {
+      unavailable = false;
+    }
+    expect((await b.client.inspect(name))?.ready).toBe(1);
+    expect((await b.client.inspect(target))?.ready).toBe(0);
+    const results = await Promise.all([
+      a.client.receive(name),
+      b.client.receive(name),
+    ]);
+    expect(results.flat()).toEqual([]);
+    const moved = await b.client.receive(target, { max: 10 });
+    expect(moved).toHaveLength(1);
+    expect(moved[0]).toMatchObject({
+      body: "poison after restart",
+      approximate_receive_count: 1,
+      system_attributes: {
+        EventName: "job.failed",
+        SchemaVersion: "2",
+        DeadLetterSourceMessageId: sent.message_id,
+        DeadLetterReceiveCount: "1",
+      },
+    });
+    expect(await a.client.ack(name, head.receipt_handle)).toBe(false);
+    expect(await a.client.ack(target, moved[0].receipt_handle)).toBe(true);
+    expect(await b.client.receive(target)).toEqual([]);
+  }, 15000);
+
   test("unsupported features fail explicitly and shutdown drains a live long poll within its bound", async () => {
-    await expect(
-      a.client.ensureQueue({
-        name: "unsupported",
-        fifo: true,
-        visibilityTimeoutSeconds: 30,
-      }),
-    ).rejects.toMatchObject({ status: 501, code: "UnsupportedOperation" });
+    expect(
+      (
+        await wire(a, "PUT", "/api/v1/queues/unsupported", {
+          configuration: { max_depth: 10 },
+        })
+      ).status,
+    ).toBe(501);
     expect((await wire(a, "POST", "/api/v1/queues/wire/purge")).status).toBe(
       501,
     );

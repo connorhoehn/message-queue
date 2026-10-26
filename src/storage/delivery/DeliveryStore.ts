@@ -16,6 +16,8 @@ export interface EnqueueDelivery extends DeliveryWriteOptions {
   attributes?: Record<string, string>;
   systemAttributes?: Record<string, string>;
   delaySeconds?: number;
+  groupId?: string;
+  dedupId?: string;
 }
 
 export interface ReceiveDelivery extends DeliveryWriteOptions {
@@ -90,6 +92,7 @@ export class DeliveryStoreError extends Error {
       | "UnsupportedOperation"
       | "InvalidParameterValue"
       | "StaleQueue"
+      | "DeadLetterUnavailable"
       | "Contention"
       | "CorruptState",
     message: string,

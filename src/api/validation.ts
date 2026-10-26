@@ -1,6 +1,6 @@
 // Request validation middleware and helpers
 
-const QUEUE_NAME_REGEX = /^[a-zA-Z0-9_-]{1,80}$/;
+import { isValidQueueName } from '../queue-name.js';
 const IDEMPOTENCY_KEY_REGEX = /^[A-Za-z0-9._:=-]{1,128}$/;
 const MAX_MESSAGE_SIZE = 262144; // 256 KB
 const MIN_BATCH_SIZE = 1;
@@ -31,11 +31,11 @@ export function validateQueueName(queueName: string): void {
     throw new ValidationException([{ field: 'queue_name', message: 'queue_name is required' }]);
   }
 
-  if (!QUEUE_NAME_REGEX.test(queueName)) {
+  if (!isValidQueueName(queueName)) {
     throw new ValidationException([
       {
         field: 'queue_name',
-        message: 'queue_name must be 1-80 alphanumeric characters, hyphens, or underscores',
+        message: 'queue_name must be 1-80 alphanumeric characters, hyphens, or underscores, with an optional .fifo suffix included in that limit',
       },
     ]);
   }

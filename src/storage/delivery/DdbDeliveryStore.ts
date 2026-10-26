@@ -5,7 +5,6 @@ import {
   QueryCommand,
   TransactWriteCommand,
   type DynamoDBDocumentClient,
-  type TransactWriteCommandInput,
 } from "@aws-sdk/lib-dynamodb";
 import type { Message } from "../../client/types.cjs";
 import {
@@ -21,61 +20,34 @@ import {
   boundedInteger,
   configurationConflicts,
   deliveryConfiguration,
+  deadLetterTarget,
 } from "./configuration.js";
 
-type Key = { pk: string; sk: string };
-type Write = NonNullable<TransactWriteCommandInput["TransactItems"]>[number];
-interface QueueRow extends DeliveryQueue, Key {
-  schemaVersion: 2;
-  nextSequence: number;
-}
-interface DeliveryRow extends Key {
-  sequence: number;
-  messageId: string;
-  eligibleAt: number;
-  expiresAt: number;
-  receiveCount: number;
-  receipt?: string;
-  leaseUntil?: number;
-  firstReceivedAt?: number;
-}
-interface AppendRow extends Key {
-  messageId: string;
-  sequence: number;
-  body: string;
-  md5: string;
-  attributes: Record<string, string>;
-  systemAttributes: Record<string, string>;
-  sentAt: number;
-  expiresAt: number;
-}
-interface ReceiptRow extends Key {
-  deliverySk: string;
-  receipt: string;
-}
-
-const directory = "v2#queues";
-const sequenceKey = (sequence: number) => String(sequence).padStart(16, "0");
-const partition = (queue: DeliveryQueue) =>
-  `v2#queue#${queue.name}#${queue.generation}`;
-const pointerKey = (name: string): Key => ({ pk: directory, sk: name });
-const deliveryKey = (queue: DeliveryQueue, sequence: number): Key => ({
-  pk: partition(queue),
-  sk: `d#default#${sequenceKey(sequence)}`,
-});
-const appendKey = (queue: DeliveryQueue, sequence: number): Key => ({
-  pk: partition(queue),
-  sk: `a#${sequenceKey(sequence)}`,
-});
-const receiptKey = (queue: DeliveryQueue, receipt: string): Key => ({
-  pk: partition(queue),
-  sk: `r#${receipt}`,
-});
-const publicQueue = (row: QueueRow): DeliveryQueue => ({
-  name: row.name,
-  generation: row.generation,
-  configuration: row.configuration,
-});
+import {
+  type Key,
+  type Write,
+  type QueueRow,
+  type DeliveryRow,
+  type AppendRow,
+  type ReceiptRow,
+  type GroupRow,
+  type DedupRow,
+  type AcceptedDelivery,
+  directory,
+  partition,
+  pointerKey,
+  deliveryKey,
+  appendKey,
+  receiptKey,
+  publicQueue,
+} from "./records.js";
+import {
+  groupKey,
+  dedupKey,
+  appendGroupWrites,
+  headGuard,
+  removeHeadWrite,
+} from "./fifo.js";
 
 export interface DdbDeliveryStoreOptions {
   /** Connection/table lifecycle belongs to the host; this store never creates tables. */
@@ -267,6 +239,41 @@ export class DdbDeliveryStore implements DeliveryStore {
     options: DeliveryWriteOptions = {},
   ): ReturnType<DeliveryStore["ensureQueue"]> {
     const config = deliveryConfiguration(name, configuration);
+    const existing = await this.getQueue(name, options);
+    if (existing)
+      return {
+        queue: existing,
+        created: false,
+        conflicts: configurationConflicts(
+          existing.configuration,
+          configuration,
+        ),
+      };
+    const policyGuards: Write[] = [];
+    const visited = new Set([name]);
+    let policy = config.redrive_policy;
+    while (policy) {
+      const targetName = deadLetterTarget(policy.dead_letter_target_arn);
+      if (visited.has(targetName) || visited.size > 32)
+        throw new DeliveryStoreError(
+          "InvalidParameterValue",
+          "Dead-letter policies must be acyclic and contain at most 32 destinations",
+        );
+      visited.add(targetName);
+      const target = await this.getQueue(targetName, options);
+      if (!target)
+        throw new DeliveryStoreError(
+          "InvalidParameterValue",
+          "Dead-letter target queue does not exist",
+        );
+      if (target.configuration.fifo_queue !== config.fifo_queue)
+        throw new DeliveryStoreError(
+          "InvalidParameterValue",
+          "Dead-letter target must use the same FIFO mode as its source",
+        );
+      policyGuards.push(this.guard(target));
+      policy = target.configuration.redrive_policy;
+    }
     const row: QueueRow = {
       ...pointerKey(name),
       name,
@@ -278,6 +285,7 @@ export class DdbDeliveryStore implements DeliveryStore {
     if (
       await this.transact(
         [
+          ...policyGuards,
           {
             Put: {
               TableName: this.table,
@@ -343,96 +351,332 @@ export class DdbDeliveryStore implements DeliveryStore {
     return row;
   }
 
+  /** Build one acceptance transaction; FIFO dedup never reserves ahead of a body. */
+  private async prepareEnqueue(
+    queue: DeliveryQueue,
+    current: QueueRow,
+    message: EnqueueDelivery,
+    messageId: string,
+    deduplicate = true,
+  ): Promise<{
+    writes: Write[];
+    accepted: AcceptedDelivery;
+    duplicate: boolean;
+  }> {
+    const config = current.configuration;
+    const delay = boundedInteger(
+      message.delaySeconds ?? config.delay_seconds,
+      0,
+      900,
+      "delaySeconds",
+    );
+    const size =
+      Buffer.byteLength(message.body) +
+      Buffer.byteLength(JSON.stringify(message.attributes ?? {}));
+    // Broker metadata does not consume the producer's size allowance. In
+    // particular, adding DLQ provenance must not make an accepted body too large
+    // for an identically configured destination.
+    if (size > config.max_message_size_bytes)
+      throw new DeliveryStoreError(
+        "InvalidParameterValue",
+        "Message exceeds max size",
+      );
+    let dedupId = message.dedupId;
+    if (config.fifo_queue) {
+      if (
+        !message.groupId ||
+        message.groupId.length > 128 ||
+        (dedupId !== undefined && (!dedupId || dedupId.length > 128))
+      )
+        throw new DeliveryStoreError(
+          "InvalidParameterValue",
+          "FIFO group and deduplication IDs must contain 1 to 128 characters",
+        );
+      dedupId ??= config.content_based_deduplication
+        ? createHash("sha256").update(message.body).digest("hex")
+        : undefined;
+      if (!dedupId)
+        throw new DeliveryStoreError(
+          "InvalidParameterValue",
+          "message_deduplication_id is required for this FIFO queue",
+        );
+    } else if (message.groupId !== undefined || dedupId !== undefined) {
+      throw new DeliveryStoreError(
+        "InvalidParameterValue",
+        "Message group and deduplication IDs require a FIFO queue",
+      );
+    }
+    const now = this.now();
+    const reservation =
+      dedupId && deduplicate
+        ? dedupKey(queue, message.groupId!, dedupId)
+        : undefined;
+    if (reservation) {
+      const existing = await this.get<DedupRow>(reservation, message);
+      if (existing && existing.expiresAt > this.now())
+        return { writes: [], accepted: existing.accepted, duplicate: true };
+    }
+    const sequence = current.nextSequence + 1;
+    if (!Number.isSafeInteger(sequence))
+      throw new DeliveryStoreError("CorruptState", "Queue sequence exhausted");
+    const md5 = createHash("md5").update(message.body).digest("hex");
+    const accepted = { messageId, md5, sequence: String(sequence) };
+    const expiresAt = now + config.message_retention_period_seconds * 1000;
+    const append: AppendRow & { ttl: number } = {
+      ...appendKey(queue, sequence),
+      messageId,
+      sequence,
+      body: message.body,
+      md5,
+      attributes: message.attributes ?? {},
+      systemAttributes: message.systemAttributes ?? {},
+      groupId: message.groupId,
+      dedupId,
+      sentAt: now,
+      expiresAt,
+      ttl: Math.ceil(expiresAt / 1000) + 86400,
+    };
+    const delivery: DeliveryRow = {
+      ...deliveryKey(queue, sequence),
+      sequence,
+      messageId,
+      eligibleAt: now + delay * 1000,
+      expiresAt,
+      receiveCount: 0,
+      groupId: message.groupId,
+    };
+    const writes: Write[] = [
+      {
+        Update: {
+          TableName: this.table,
+          Key: pointerKey(queue.name),
+          UpdateExpression: "SET nextSequence = :next",
+          ConditionExpression:
+            "generation = :generation AND nextSequence = :previous",
+          ExpressionAttributeValues: {
+            ":generation": queue.generation,
+            ":previous": current.nextSequence,
+            ":next": sequence,
+          },
+        },
+      },
+      {
+        Put: {
+          TableName: this.table,
+          Item: append,
+          ConditionExpression: "attribute_not_exists(pk)",
+        },
+      },
+      {
+        Put: {
+          TableName: this.table,
+          Item: delivery,
+          ConditionExpression: "attribute_not_exists(pk)",
+        },
+      },
+    ];
+    if (reservation)
+      writes.push({
+        Put: {
+          TableName: this.table,
+          Item: {
+            ...reservation,
+            accepted,
+            expiresAt: now + 300000,
+            ttl: Math.ceil(now / 1000) + 300 + 86400,
+          },
+          ConditionExpression: "attribute_not_exists(pk) OR expiresAt <= :now",
+          ExpressionAttributeValues: { ":now": now },
+        },
+      });
+    if (message.groupId) {
+      const group = await this.get<GroupRow>(
+        groupKey(queue, message.groupId),
+        message,
+      );
+      writes.push(
+        ...appendGroupWrites(
+          this.table,
+          queue,
+          message.groupId,
+          sequence,
+          group,
+        ),
+      );
+    }
+    return { writes, accepted, duplicate: false };
+  }
+
   async enqueue(
     queue: DeliveryQueue,
     message: EnqueueDelivery,
   ): ReturnType<DeliveryStore["enqueue"]> {
     const messageId = randomUUID();
-    const md5 = createHash("md5").update(message.body).digest("hex");
     for (let retry = 0; retry < 16; retry++) {
       const current = await this.current(queue, message);
-      const config = current.configuration;
-      const delay = boundedInteger(
-        message.delaySeconds ?? config.delay_seconds,
-        0,
-        900,
-        "delaySeconds",
-      );
-      const size =
-        Buffer.byteLength(message.body) +
-        Buffer.byteLength(JSON.stringify(message.attributes ?? {})) +
-        Buffer.byteLength(JSON.stringify(message.systemAttributes ?? {}));
-      if (size > config.max_message_size_bytes)
-        throw new DeliveryStoreError(
-          "InvalidParameterValue",
-          "Message exceeds max size",
-        );
-      const sequence = current.nextSequence + 1;
-      if (!Number.isSafeInteger(sequence))
-        throw new DeliveryStoreError(
-          "CorruptState",
-          "Queue sequence exhausted",
-        );
-      const now = this.now();
-      const expiresAt = now + config.message_retention_period_seconds * 1000;
-      const append: AppendRow & { ttl: number } = {
-        ...appendKey(queue, sequence),
-        messageId,
-        sequence,
-        body: message.body,
-        md5,
-        attributes: message.attributes ?? {},
-        systemAttributes: message.systemAttributes ?? {},
-        sentAt: now,
-        expiresAt,
-        ttl: Math.ceil(expiresAt / 1000) + 86400,
-      };
-      const delivery: DeliveryRow = {
-        ...deliveryKey(queue, sequence),
-        sequence,
-        messageId,
-        eligibleAt: now + delay * 1000,
-        expiresAt,
-        receiveCount: 0,
-      };
-      const committed = await this.transact(
-        [
-          {
-            Update: {
-              TableName: this.table,
-              Key: pointerKey(queue.name),
-              UpdateExpression: "SET nextSequence = :next",
-              ConditionExpression:
-                "generation = :generation AND nextSequence = :previous",
-              ExpressionAttributeValues: {
-                ":generation": queue.generation,
-                ":previous": current.nextSequence,
-                ":next": sequence,
-              },
-            },
-          },
-          {
-            Put: {
-              TableName: this.table,
-              Item: append,
-              ConditionExpression: "attribute_not_exists(pk)",
-            },
-          },
-          {
-            Put: {
-              TableName: this.table,
-              Item: delivery,
-              ConditionExpression: "attribute_not_exists(pk)",
-            },
-          },
-        ],
+      const prepared = await this.prepareEnqueue(
+        queue,
+        current,
         message,
+        messageId,
       );
-      if (committed) return { messageId, md5, sequence: String(sequence) };
+      if (prepared.duplicate || (await this.transact(prepared.writes, message)))
+        return prepared.accepted;
     }
     throw new DeliveryStoreError(
       "Contention",
       "Queue enqueue contention; retry the operation",
+    );
+  }
+
+  /** Removal and FIFO progression are inseparable, including retention cleanup. */
+  private unlinkWrites(
+    queue: DeliveryQueue,
+    delivery: DeliveryRow,
+    condition: string,
+    values: Record<string, unknown>,
+  ): Write[] {
+    const writes: Write[] = [
+      {
+        Delete: {
+          TableName: this.table,
+          Key: { pk: delivery.pk, sk: delivery.sk },
+          ConditionExpression: condition,
+          ExpressionAttributeValues: values,
+        },
+      },
+    ];
+    if (delivery.groupId)
+      writes.push(removeHeadWrite(this.table, queue, delivery));
+    if (delivery.receipt)
+      writes.push({
+        Delete: {
+          TableName: this.table,
+          Key: receiptKey(queue, delivery.receipt),
+        },
+      });
+    return writes;
+  }
+
+  private async deadLetter(
+    queue: DeliveryQueue,
+    observed: DeliveryRow,
+    options: DeliveryWriteOptions,
+  ): Promise<void> {
+    const messageId = randomUUID();
+    for (let retry = 0; retry < 16; retry++) {
+      const source = await this.current(queue, options);
+      const policy = source.configuration.redrive_policy;
+      if (!policy) return;
+      const delivery = await this.get<DeliveryRow>(
+        { pk: observed.pk, sk: observed.sk },
+        options,
+      );
+      const now = this.now();
+      if (
+        !delivery ||
+        delivery.expiresAt <= now ||
+        delivery.eligibleAt > now ||
+        (delivery.leaseUntil ?? 0) > now ||
+        delivery.receiveCount < policy.max_receive_count
+      )
+        return;
+      if (delivery.groupId) {
+        const group = await this.get<GroupRow>(
+          groupKey(queue, delivery.groupId),
+          options,
+        );
+        if (group?.head !== delivery.sequence) return;
+      }
+      const append = await this.get<AppendRow>(
+        appendKey(queue, delivery.sequence),
+        options,
+      );
+      if (!append || append.messageId !== delivery.messageId)
+        throw new DeliveryStoreError(
+          "CorruptState",
+          "Dead-letter source body is missing or inconsistent",
+        );
+      const targetName = deadLetterTarget(policy.dead_letter_target_arn);
+      const target = await this.getQueue(targetName, options);
+      if (
+        !target ||
+        target.configuration.fifo_queue !== queue.configuration.fifo_queue
+      )
+        throw new DeliveryStoreError(
+          "DeadLetterUnavailable",
+          "Dead-letter target is unavailable or incompatible; source retained",
+        );
+      const targetRow = await this.current(target, options);
+      const transferId = createHash("sha256")
+        .update(
+          JSON.stringify([queue.generation, "default", delivery.sequence]),
+        )
+        .digest("hex");
+      const prepared = await this.prepareEnqueue(
+        target,
+        targetRow,
+        {
+          ...options,
+          body: append.body,
+          attributes: append.attributes,
+          delaySeconds: 0,
+          groupId: append.groupId,
+          dedupId: append.groupId ? transferId : undefined,
+          systemAttributes: {
+            ...append.systemAttributes,
+            DeadLetterSourceQueue: queue.name,
+            DeadLetterSourceMessageId: append.messageId,
+            DeadLetterReceiveCount: String(delivery.receiveCount),
+            OriginalSentTimestamp: String(append.sentAt),
+            ...(append.dedupId
+              ? { OriginalMessageDeduplicationId: append.dedupId }
+              : {}),
+          },
+        },
+        messageId,
+        false,
+      );
+      // Internal transfer identity is independent of producer deduplication: a
+      // producer's reservation must never suppress retention of a poison body.
+      const transferNow = this.now();
+      if (delivery.expiresAt <= transferNow) return;
+      const writes = [
+        this.guard(queue),
+        ...prepared.writes,
+        ...this.unlinkWrites(
+          queue,
+          delivery,
+          "messageId = :id AND receiveCount = :count AND eligibleAt <= :now AND expiresAt > :now AND (attribute_not_exists(leaseUntil) OR leaseUntil <= :now)",
+          {
+            ":id": delivery.messageId,
+            ":count": delivery.receiveCount,
+            ":now": transferNow,
+          },
+        ),
+        {
+          Put: {
+            TableName: this.table,
+            Item: {
+              pk: partition(target),
+              sk: `t#${transferId}`,
+              sourceGeneration: queue.generation,
+              sourceSequence: delivery.sequence,
+              accepted: prepared.accepted,
+              ttl:
+                Math.ceil(now / 1000) +
+                target.configuration.message_retention_period_seconds +
+                86400,
+            },
+            ConditionExpression: "attribute_not_exists(pk)",
+          },
+        },
+      ];
+      if (await this.transact(writes, options)) return;
+    }
+    throw new DeliveryStoreError(
+      "Contention",
+      "Dead-letter transfer contention; source retained, retry the operation",
     );
   }
 
@@ -485,14 +729,9 @@ export class DdbDeliveryStore implements DeliveryStore {
           await this.transact(
             [
               this.guard(queue),
-              {
-                Delete: {
-                  TableName: this.table,
-                  Key: { pk: delivery.pk, sk: delivery.sk },
-                  ConditionExpression: "expiresAt <= :now",
-                  ExpressionAttributeValues: { ":now": now },
-                },
-              },
+              ...this.unlinkWrites(queue, delivery, "expiresAt <= :now", {
+                ":now": now,
+              }),
             ],
             options,
           );
@@ -500,6 +739,21 @@ export class DdbDeliveryStore implements DeliveryStore {
         }
         if (delivery.eligibleAt > now || (delivery.leaseUntil ?? 0) > now)
           continue;
+        if (delivery.groupId) {
+          const group = await this.get<GroupRow>(
+            groupKey(queue, delivery.groupId),
+            options,
+          );
+          if (group?.head !== delivery.sequence) continue;
+        }
+        if (
+          current.configuration.redrive_policy &&
+          delivery.receiveCount >=
+            current.configuration.redrive_policy.max_receive_count
+        ) {
+          await this.deadLetter(queue, delivery, options);
+          continue;
+        }
         const append = await this.get<AppendRow>(
           appendKey(queue, delivery.sequence),
           options,
@@ -551,6 +805,8 @@ export class DdbDeliveryStore implements DeliveryStore {
             },
           },
         ];
+        if (delivery.groupId)
+          writes.push(headGuard(this.table, queue, delivery));
         if (delivery.receipt)
           writes.push({
             Delete: {
@@ -570,6 +826,12 @@ export class DdbDeliveryStore implements DeliveryStore {
               ApproximateReceiveCount: String(delivery.receiveCount + 1),
               ApproximateFirstReceiveTimestamp: String(firstReceivedAt),
             },
+            ...(append.groupId
+              ? {
+                  message_group_id: append.groupId,
+                  message_deduplication_id: append.dedupId,
+                }
+              : {}),
             receipt_handle: receipt,
             sent_timestamp: new Date(append.sentAt).toISOString(),
             first_receive_timestamp: new Date(firstReceivedAt).toISOString(),
@@ -595,22 +857,42 @@ export class DdbDeliveryStore implements DeliveryStore {
       options,
     );
     if (!index) return false;
-    const now = this.now();
-    return this.transact(
-      [
-        this.guard(queue),
-        {
-          Delete: {
-            TableName: this.table,
-            Key: { pk: partition(queue), sk: index.deliverySk },
-            ConditionExpression:
+    for (let retry = 0; retry < 16; retry++) {
+      const delivery = await this.get<DeliveryRow>(
+        { pk: partition(queue), sk: index.deliverySk },
+        options,
+      );
+      const now = this.now();
+      if (
+        !delivery ||
+        delivery.receipt !== receipt ||
+        (delivery.leaseUntil ?? 0) <= now ||
+        delivery.expiresAt <= now
+      )
+        return false;
+      if (
+        await this.transact(
+          [
+            this.guard(queue),
+            ...this.unlinkWrites(
+              queue,
+              delivery,
               "receipt = :receipt AND leaseUntil > :now AND expiresAt > :now",
-            ExpressionAttributeValues: { ":receipt": receipt, ":now": now },
-          },
-        },
-        { Delete: { TableName: this.table, Key: receiptKey(queue, receipt) } },
-      ],
-      options,
+              { ":receipt": receipt, ":now": now },
+            ),
+          ],
+          options,
+        )
+      )
+        return true;
+      // A concurrent enqueue may have linked the last head. Read its new link;
+      // a stale receipt/generation still cannot authorize the removal.
+      const active = await this.getQueue(queue.name, options);
+      if (active?.generation !== queue.generation) return false;
+    }
+    throw new DeliveryStoreError(
+      "Contention",
+      "Queue acknowledgement contention; retry the operation",
     );
   }
 

@@ -1,8 +1,8 @@
 # Transactional delivery state (C3–C5)
 
-Status: standard delivery API integration, 2026-10-26. The released 0.3.0 client does
+Status: C3/C4 local policy acceptance, 2026-10-26. The released 0.3.0 client does
 not repair queue storage. `src/storage/delivery/DdbDeliveryStore.ts` now implements
-the standard competing-consumer lifecycle in a separate v2 namespace. It is
+the standard and FIFO competing-consumer lifecycle in a separate v2 namespace. It is
 available through QueueService and the server using explicit `ddb-v2` selection.
 The C0 characterization still describes the legacy `ddb` path; runtime preflight continues to reject
 durable profiles. The full implementation and acceptance below remain required.
@@ -24,10 +24,15 @@ lint are also required. This suite proves store semantics; the separate process
 suite below supplies the HTTP and lifecycle evidence. Neither establishes scale.
 
 `test/integration/ddb-delivery-http.test.ts` launches the compiled server in two
-independent child processes and uses the public signed HTTP client. Eight cases
+independent child processes and uses the public signed HTTP client. Ten cases
 cover cross-process discovery and renewal/ACK, SIGKILL/replacement visibility and
 receive counts, competing claims, persisted delay, generation fencing, a real
 storage-proxy outage, cancelled polls and bounded shutdown without hook errors.
+FIFO order/dedup and automatic DLQ movement are also exercised after SIGKILL and
+replacement. The store suite now has 31 cases, including competing FIFO sends,
+both directions of the last-head enqueue/ACK race, dedup response recovery after
+ACK/restart, retention progression, failed/uncertain DLQ transactions, target
+replacement, policy cycles and generation checks, and maximum-size provenance.
 The fixture creates/deletes its own UUID table, owns every child it stops, and
 never resets or restarts the shared application. Run it alongside the store test
 with the same explicit local opt-in, after `npm run build`.
@@ -40,9 +45,9 @@ hook failure as exit code 1, and leaves no shutdown-budget timer behind when a
 custom completion callback returns. Its owner suite passes 360 tests and its
 lifecycle suite passes nine tests on Node 20.0.0.
 
-The current store rejects FIFO, redrive, enforced schemas and quotas explicitly.
-Subscriptions, physical cleanup of retired generation partitions, migration
-tooling and the remaining C4–C5 guarantees are not implemented. Durable WebSocket
+The current store rejects operator redrive/replay, enforced schemas, quotas and
+per-message-group throughput settings explicitly. Subscriptions, physical cleanup
+of retired generation partitions, migration tooling and C5 are not implemented. Durable WebSocket
 subscriptions and legacy-only administration fail explicitly rather than using
 in-memory state. `openDeliveryStore` owns the SDK connection, validates the table
 key schema, probes readiness and closes on failure/shutdown. The table must be
@@ -113,8 +118,7 @@ explicit tests; successful transfer cannot depend on an in-memory diagnostic.
 
 ## Subscriptions
 
-The following FIFO/redrive/subscription operations are planned work, not claims
-about the current standard-queue implementation.
+The following subscription operations are planned work, not implemented guarantees.
 
 Keep subscription lifetime separate from live workers. A subscription stores its
 generation, earliest/latest starting position and materialization cursor. A
@@ -128,12 +132,13 @@ heartbeats must fail against the new generation. The legacy ephemeral consumer
 group API remains a deliberate compatibility mode, not an implicit durable
 subscription.
 
-## Next implementation: FIFO and dead-letter transactions
+## Implemented FIFO and dead-letter transactions
 
-Reuse the v2 delivery authority rather than reintroducing QueueInstance locks.
-Keep queue generations, the immutable append log, receipt predicates and the
-existing server adapter. Extract record/key helpers as the transaction builders
-grow; do not create another independently authoritative scheduling service.
+The v2 delivery authority keeps queue generations, immutable append history,
+receipt predicates and the existing server adapter. `records.ts` owns internal
+record/key definitions; `fifo.ts` builds group transitions used in the same
+transactions as body acceptance and removal. No QueueInstance lock or local
+scheduling map authorizes durable FIFO delivery.
 
 For each delivery scope and FIFO message group, store head/tail sequence numbers
 and a next-sequence link on each delivery. Enqueue must atomically advance the
@@ -163,6 +168,25 @@ concurrent delete/recreate cannot invalidate validation. Avoid touching the same
 DDB item twice in a transaction when composing the builders. Test uncertain
 responses, competing transfers and destination FIFO contention against real DDB,
 then extend the existing separate-process fixture instead of building a new stack.
+
+These transaction boundaries now pass the store and process cases above. The
+five-minute dedup record stores the accepted response even after ACK. Automatic
+DLQ movement has its own source-generation/scope/sequence identity and bypasses
+producer dedup reservations; a producer cannot suppress poison retention. Source
+removal, destination enqueue, both FIFO heads and the transfer record commit
+together. Provenance retains source message/queue, attempts, event/schema metadata
+and original timestamp/dedup identity. Required target type is the source's FIFO
+mode; target chains are bounded to 32 destinations and validated transactionally.
+An absent/incompatible target returns `DeadLetterUnavailable` and retains the
+source until normal retention or successful retry. Logical retention is checked
+again after reading/preparing the destination. This is automatic policy movement,
+not implementation of the legacy operator replay/redrive endpoints.
+
+Body plus serialized user attributes consume the configured producer size
+allowance. Broker system attributes do not. A real boundary test reproduced an
+accepted body becoming too large only because DLQ provenance was added, then
+passed after this distinction. Standard delivery remains at-least-once; business
+idempotency is still a consumer responsibility.
 
 ## DynamoDB constraints and bounds
 

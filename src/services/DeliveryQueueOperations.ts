@@ -131,14 +131,12 @@ export class DeliveryQueueOperations {
 
   async sendMessage(request: SendMessageRequest): Promise<SendMessageResponse> {
     if (
-      request.message_group_id !== undefined ||
-      request.message_deduplication_id !== undefined ||
       request.producer_id !== undefined ||
       request.sequence_number !== undefined
     ) {
       throw new DeliveryStoreError(
         "UnsupportedOperation",
-        "Delivery v2 FIFO/deduplication and producer sequencing are not yet available",
+        "Delivery v2 producer sequencing is not yet available",
       );
     }
     return this.run(async (signal) => {
@@ -147,6 +145,8 @@ export class DeliveryQueueOperations {
         signal,
         body: request.message_body,
         delaySeconds: request.delay_seconds,
+        groupId: request.message_group_id,
+        dedupId: request.message_deduplication_id,
         attributes: Object.fromEntries(
           Object.entries(request.message_attributes ?? {}).map(
             ([key, value]) => [
@@ -165,7 +165,13 @@ export class DeliveryQueueOperations {
             : {}),
         },
       });
-      return { message_id: sent.messageId, md5_of_message_body: sent.md5 };
+      return {
+        message_id: sent.messageId,
+        md5_of_message_body: sent.md5,
+        ...(queue.configuration.fifo_queue
+          ? { sequence_number: sent.sequence }
+          : {}),
+      };
     });
   }
 

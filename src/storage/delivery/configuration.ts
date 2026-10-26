@@ -1,5 +1,6 @@
 import type { QueueConfiguration } from "../../client/types.cjs";
 import { DeliveryStoreError } from "./DeliveryStore.js";
+import { isValidQueueName } from "../../queue-name.js";
 
 export function boundedInteger(
   value: number,
@@ -16,13 +17,13 @@ export function boundedInteger(
   return value;
 }
 
-/** C3 supports competing-consumer standard queues; reject unimplemented policy. */
+/** Reject unimplemented policies rather than silently falling back to memory. */
 export function deliveryConfiguration(
   name: string,
   input: Partial<QueueConfiguration> = {},
 ): QueueConfiguration {
   if (
-    !/^[A-Za-z0-9_-]{1,80}$/.test(name) ||
+    !isValidQueueName(name) ||
     (input.queue_name !== undefined && input.queue_name !== name)
   ) {
     throw new DeliveryStoreError("InvalidParameterValue", "Invalid queue name");
@@ -63,10 +64,33 @@ export function deliveryConfiguration(
     "receive_wait_time_seconds",
   );
   boundedInteger(config.delay_seconds, 0, 900, "delay_seconds");
+  if (config.redrive_policy) {
+    boundedInteger(
+      config.redrive_policy.max_receive_count,
+      1,
+      1000,
+      "max_receive_count",
+    );
+    deadLetterTarget(config.redrive_policy.dead_letter_target_arn);
+  }
   if (
-    config.fifo_queue ||
-    config.content_based_deduplication ||
-    config.redrive_policy ||
+    typeof config.fifo_queue !== "boolean" ||
+    typeof config.content_based_deduplication !== "boolean" ||
+    (name.endsWith(".fifo") && !config.fifo_queue) ||
+    (!config.fifo_queue &&
+      (config.content_based_deduplication ||
+        config.deduplication_scope !== undefined)) ||
+    (config.deduplication_scope !== undefined &&
+      !["queue", "messageGroup"].includes(config.deduplication_scope))
+  ) {
+    throw new DeliveryStoreError(
+      "InvalidParameterValue",
+      "Invalid FIFO or deduplication configuration",
+    );
+  }
+  if (
+    (config.fifo_throughput_limit !== undefined &&
+      config.fifo_throughput_limit !== "perQueue") ||
     config.message_schema_enforce ||
     config.max_inflight_messages ||
     config.max_depth ||
@@ -74,10 +98,25 @@ export function deliveryConfiguration(
   ) {
     throw new DeliveryStoreError(
       "UnsupportedOperation",
-      "Delivery v2 does not yet support FIFO, redrive, enforced schemas or quotas",
+      "Delivery v2 does not yet support per-group throughput limits, enforced schemas or quotas",
     );
   }
   return config;
+}
+
+export function deadLetterTarget(arn: string): string {
+  // Match the broker's public ARN, with no implicit cross-service destination.
+  const prefix = "arn:message-queue:queue:";
+  const name =
+    typeof arn === "string" && arn.startsWith(prefix)
+      ? arn.slice(prefix.length)
+      : undefined;
+  if (!isValidQueueName(name))
+    throw new DeliveryStoreError(
+      "InvalidParameterValue",
+      "Invalid dead-letter queue ARN",
+    );
+  return name;
 }
 
 function canonical(value: unknown): string {

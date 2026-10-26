@@ -517,7 +517,13 @@ transactional storage. Set `MESSAGE_QUEUE_STORE=ddb-v2` and explicitly supply
 `MESSAGE_QUEUE_DELIVERY_TABLE` for a pre-provisioned table with string `pk`/`sk`
 keys. Local verification also supplies `DYNAMODB_ENDPOINT`. This path does not
 create a table, hydrate legacy data or accept production/durable profiles yet.
-It rejects FIFO, redrive, durable subscriptions and unsupported administration
-explicitly. Its table readiness, separate-process claim/restart behavior and
+It supports FIFO groups, five-minute producer deduplication and atomic automatic
+dead-letter transfer. Create the DLQ first with the same FIFO mode; configure its
+broker ARN in `redrive_policy`. Queue- or message-group-scoped deduplication uses
+an explicit ID or the body hash when content-based deduplication is enabled.
+Dead-letter provenance is broker metadata and does not consume the producer's
+message-size allowance. Durable subscriptions, operator redrive/replay, quotas,
+enforced schemas and per-group throughput settings remain explicitly unsupported.
+Its table readiness, separate-process claim/restart behavior and
 shutdown are covered in `test/integration/ddb-delivery-http.test.ts`; the broader
-C4–C5 and scale acceptance remain open. Existing consumer pins are unchanged.
+C5, migration and scale acceptance remain open. Existing consumer pins are unchanged.

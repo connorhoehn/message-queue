@@ -18,6 +18,8 @@ describe('validation', () => {
       expect(() => validateQueueName('MyQueue')).not.toThrow();
       expect(() => validateQueueName('a')).not.toThrow();
       expect(() => validateQueueName('test-queue-fifo')).not.toThrow();
+      expect(() => validateQueueName('test-queue.fifo')).not.toThrow();
+      expect(() => validateQueueName('a'.repeat(75) + '.fifo')).not.toThrow();
     });
 
     it('should reject empty queue name', () => {
@@ -33,6 +35,9 @@ describe('validation', () => {
       expect(() => validateQueueName('test queue')).toThrow(ValidationException);
       expect(() => validateQueueName('test@queue')).toThrow(ValidationException);
       expect(() => validateQueueName('test/queue')).toThrow(ValidationException);
+      expect(() => validateQueueName('test.other')).toThrow(ValidationException);
+      expect(() => validateQueueName('.fifo')).toThrow(ValidationException);
+      expect(() => validateQueueName('a'.repeat(76) + '.fifo')).toThrow(ValidationException);
     });
 
     it('should reject queue name longer than 80 characters', () => {
