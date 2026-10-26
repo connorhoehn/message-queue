@@ -417,7 +417,18 @@ live("transactional delivery v2 against DynamoDB Local", () => {
         deduplication_scope: scope,
       });
       const a = await left.enqueue(queue, { body: "identical", groupId: "a" });
-      const b = await right.enqueue(queue, { body: "identical", groupId: "b" });
+      const staleHint = {
+        ...queue,
+        configuration: {
+          ...queue.configuration,
+          deduplication_scope:
+            scope === "queue" ? ("messageGroup" as const) : ("queue" as const),
+        },
+      };
+      const b = await right.enqueue(staleHint, {
+        body: "identical",
+        groupId: "b",
+      });
       expect(a.messageId === b.messageId).toBe(scope === "queue");
       const received = (await store().receive(queue, { maxMessages: 10 }))
         .messages;

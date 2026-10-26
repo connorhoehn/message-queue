@@ -353,7 +353,6 @@ export class DdbDeliveryStore implements DeliveryStore {
 
   /** Build one acceptance transaction; FIFO dedup never reserves ahead of a body. */
   private async prepareEnqueue(
-    queue: DeliveryQueue,
     current: QueueRow,
     message: EnqueueDelivery,
     messageId: string,
@@ -363,6 +362,8 @@ export class DdbDeliveryStore implements DeliveryStore {
     accepted: AcceptedDelivery;
     duplicate: boolean;
   }> {
+    // Queue handles identify an incarnation; persisted policy remains authoritative.
+    const queue = publicQueue(current);
     const config = current.configuration;
     const delay = boundedInteger(
       message.delaySeconds ?? config.delay_seconds,
@@ -514,12 +515,7 @@ export class DdbDeliveryStore implements DeliveryStore {
     const messageId = randomUUID();
     for (let retry = 0; retry < 16; retry++) {
       const current = await this.current(queue, message);
-      const prepared = await this.prepareEnqueue(
-        queue,
-        current,
-        message,
-        messageId,
-      );
+      const prepared = await this.prepareEnqueue(current, message, messageId);
       if (prepared.duplicate || (await this.transact(prepared.writes, message)))
         return prepared.accepted;
     }
@@ -601,7 +597,7 @@ export class DdbDeliveryStore implements DeliveryStore {
       const target = await this.getQueue(targetName, options);
       if (
         !target ||
-        target.configuration.fifo_queue !== queue.configuration.fifo_queue
+        target.configuration.fifo_queue !== source.configuration.fifo_queue
       )
         throw new DeliveryStoreError(
           "DeadLetterUnavailable",
@@ -614,7 +610,6 @@ export class DdbDeliveryStore implements DeliveryStore {
         )
         .digest("hex");
       const prepared = await this.prepareEnqueue(
-        target,
         targetRow,
         {
           ...options,
