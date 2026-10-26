@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.4.2 — 2026-10-26
+
+- Clean generated output before compilation. A release comparison found retired forwarding/cluster/priority-queue modules still included when packing a long-lived checkout. The ESM build script removes only this package’s `dist` and invokes its local compiler; it is included in the package for git prepare/prepack. Fresh and long-lived checkout artifacts must match.
+
 ## 0.4.1 — 2026-10-26
 
 - Persist the accepted eligibility timestamp in immutable append history, so ACK does not erase the original delay needed by future subscription replay. Three real DynamoDB regressions fail before the fix; all 44 store/separate-process HTTP cases pass on Node 20 and 25 afterward. Existing append rows without this field require explicit replay/migration handling.

@@ -1,6 +1,6 @@
 {
   "name": "@connorhoehnslalom/message-queue",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "In-process and standalone message queue with SQS-compliant semantics",
   "type": "module",
   "main": "./dist/index.js",
@@ -9,7 +9,7 @@
     "message-queue": "./dist/cli/index.js"
   },
   "scripts": {
-    "build": "tsc",
+    "build": "node scripts/build.mjs",
     "dev": "tsx watch src/server/index.ts",
     "start": "node dist/server/index.js",
     "test": "NODE_OPTIONS='--experimental-vm-modules' jest",
@@ -123,6 +123,7 @@
   "files": [
     "dist",
     "README.md",
-    "docs"
+    "docs",
+    "scripts/build.mjs"
   ]
 }
