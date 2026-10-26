@@ -230,6 +230,41 @@ live("transactional delivery v2 against DynamoDB Local", () => {
     );
   });
 
+  test.each([undefined, 0, 120])(
+    "append history preserves accepted eligibility after ACK (override=%s)",
+    async (delaySeconds) => {
+      const { queue } = await left.ensureQueue(
+        `append-delay-${String(delaySeconds)}`,
+        {
+          delay_seconds: 5,
+        },
+      );
+      const acceptedAt = now;
+      const eligibleAt = acceptedAt + (delaySeconds ?? 5) * 1000;
+      const sent = await left.enqueue(queue, {
+        body: "replayable delay",
+        delaySeconds,
+      });
+      now = eligibleAt + 1;
+      const message = (await store().receive(queue)).messages[0];
+      expect(message.message_id).toBe(sent.messageId);
+      expect(await right.acknowledge(queue, message.receipt_handle)).toBe(true);
+      const history = await document.send(
+        new GetCommand({
+          TableName: tableName,
+          Key: {
+            pk: `v2#queue#${queue.name}#${queue.generation}`,
+            sk: `a#${sent.sequence.padStart(16, "0")}`,
+          },
+          ConsistentRead: true,
+        }),
+      );
+      // Default delivery is gone. A new subscription must not infer this
+      // timestamp from today's queue configuration or the time of replay.
+      expect(history.Item).toMatchObject({ sentAt: acceptedAt, eligibleAt });
+    },
+  );
+
   test("discovery advances past ineligible pages and a bounded cursor resumes safely", async () => {
     const { queue } = await left.ensureQueue("pages");
     for (let item = 0; item < 5; item++)

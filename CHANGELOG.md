@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.4.1 — 2026-10-26
+
+- Persist the accepted eligibility timestamp in immutable append history, so ACK does not erase the original delay needed by future subscription replay. Three real DynamoDB regressions fail before the fix; all 44 store/separate-process HTTP cases pass on Node 20 and 25 afterward. Existing append rows without this field require explicit replay/migration handling.
+- Record the C5 implementation and failure-test plan in `docs/durable-subscription-plan.md`. Subscription APIs and production durable profiles remain unavailable; this release is their append-history prerequisite only.
+
 ## 0.4.0 — 2026-10-26
 
 - Add bounded `HttpMessageQueue.ready()` and raw `attributes()` queries for event-catalog adoption. Both share signing, cancellation, response-body deadlines and explicit errors with message operations. Readiness calls the dependency-aware root `/ready` endpoint. Experimental `ddb-v2` and all limitations below are included in this additive release; durable production profiles remain disabled.

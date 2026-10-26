@@ -29,6 +29,8 @@ export interface AppendRow extends Key {
   attributes: Record<string, string>;
   systemAttributes: Record<string, string>;
   sentAt: number;
+  /** Present on new writes. Older v2 append records cannot prove their delay. */
+  eligibleAt?: number;
   groupId?: string;
   dedupId?: string;
   expiresAt: number;

@@ -119,6 +119,10 @@ explicit tests; successful transfer cannot depend on an in-memory diagnostic.
 ## Subscriptions
 
 The following subscription operations are planned work, not implemented guarantees.
+The concrete owner/transaction/API/test sequence is in
+[durable-subscription-plan.md](durable-subscription-plan.md). Release 0.4.1
+preserves accepted eligibility in new append rows; old rows without that field
+need explicit replay migration handling before earliest subscriptions can use them.
 
 Keep subscription lifetime separate from live workers. A subscription stores its
 generation, earliest/latest starting position and materialization cursor. A

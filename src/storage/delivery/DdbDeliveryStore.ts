@@ -423,6 +423,7 @@ export class DdbDeliveryStore implements DeliveryStore {
     const md5 = createHash("md5").update(message.body).digest("hex");
     const accepted = { messageId, md5, sequence: String(sequence) };
     const expiresAt = now + config.message_retention_period_seconds * 1000;
+    const eligibleAt = now + delay * 1000;
     const append: AppendRow & { ttl: number } = {
       ...appendKey(queue, sequence),
       messageId,
@@ -434,6 +435,7 @@ export class DdbDeliveryStore implements DeliveryStore {
       groupId: message.groupId,
       dedupId,
       sentAt: now,
+      eligibleAt,
       expiresAt,
       ttl: Math.ceil(expiresAt / 1000) + 86400,
     };
@@ -441,7 +443,7 @@ export class DdbDeliveryStore implements DeliveryStore {
       ...deliveryKey(queue, sequence),
       sequence,
       messageId,
-      eligibleAt: now + delay * 1000,
+      eligibleAt,
       expiresAt,
       receiveCount: 0,
       groupId: message.groupId,
