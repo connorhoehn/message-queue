@@ -513,8 +513,10 @@ DDB preserves bodies but has not passed restart-safe delivery acceptance. Since
 0.5.2, `ddb-v2` with `MESSAGE_QUEUE_PROFILE=durable-single` (one process) is
 accepted, including under `NODE_ENV=production`: it passed its owner acceptance
 and the C9 host matrix (realtime-examples `acceptance.py --durable-result`).
-`durable-replicated` stays refused until a replicated host matrix passes. Enabling
-the profile covers fresh `ddb-v2` tables only; moving data from the legacy store
+Since 0.5.3, `durable-replicated` (two or more processes on one table, declared
+with `MESSAGE_QUEUE_REPLICAS`) is accepted for `ddb-v2` too, after the same
+matrix passed with two brokers each SIGKILLed while the other served. Enabling
+a profile covers fresh `ddb-v2` tables only; moving data from the legacy store
 still needs the paused-writer migration described below. The
 [delivery-state design](docs/delivery-state-v2.md) defines the repair and migration
 boundary. Never relabel an adapter just because its database is persistent.

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.3 — 2026-10-27
+
+- Enable `MESSAGE_QUEUE_PROFILE=durable-replicated` for the `ddb-v2` store: it now declares `shared-delivery`. Every claim, receipt, delay, redrive and subscription decision is already a conditional DynamoDB write and the only per-process state is a scan hint, so this is a declaration backed by evidence, not a code change. The evidence is the replicated C9 host matrix: realtime-examples `acceptance.py --durable-result` with `MQ_REPLICAS=2` ran two brokers behind one service name; each was SIGKILLed in turn while the survivor finished the accepted outbox events, the consumer's projections and a WebSocket reader's revisions, with both replicas serving receives, alongside the full single-broker matrix (16 events, 16 results, contiguous revisions).
+- `MESSAGE_QUEUE_REPLICAS` must still agree with the profile (`durable-replicated` needs 2 or more; the other profiles exactly 1). Memory and legacy `ddb` stay local-ephemeral; fresh `ddb-v2` tables only.
+
 ## 0.5.2 — 2026-10-26
 
 - Enable `MESSAGE_QUEUE_PROFILE=durable-single` for the `ddb-v2` store, including under `NODE_ENV=production`. It declares persistent delivery, atomic claim, fenced receipts, durable scheduling, redrive and subscriptions after passing its owner acceptance and the C9 host matrix: realtime-examples `acceptance.py --durable-result` ran platform-api's outbox -> broker -> consumer -> idempotent projection path against this broker as `durable-single` in production mode, across broker, consumer and store SIGKILL, redelivery of committed results and a stale completion, with one business result per event.
