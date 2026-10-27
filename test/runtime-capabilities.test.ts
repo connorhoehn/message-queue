@@ -15,10 +15,16 @@ describe('queue runtime capability preflight', () => {
       .toMatchObject({ profile: 'durable-single' });
   });
 
-  it('keeps replicated ddb-v2 refused until a replicated host matrix passes', () => {
-    expect(() => assertQueueRuntime({ MESSAGE_QUEUE_STORE: 'ddb-v2', MESSAGE_QUEUE_DELIVERY_TABLE: 'test-delivery', MESSAGE_QUEUE_PROFILE: 'durable-replicated' }))
-      .toThrow(/shared-delivery/);
-    expect(() => assertQueueRuntime({ MESSAGE_QUEUE_STORE: 'ddb-v2', MESSAGE_QUEUE_DELIVERY_TABLE: 'test-delivery', MESSAGE_QUEUE_PROFILE: 'durable-single', MESSAGE_QUEUE_REPLICAS: '2' }))
+  it('accepts replicated ddb-v2 only with a replica count that agrees with the profile', () => {
+    const v2 = { MESSAGE_QUEUE_STORE: 'ddb-v2', MESSAGE_QUEUE_DELIVERY_TABLE: 'test-delivery' };
+    expect(assertQueueRuntime({ ...v2, MESSAGE_QUEUE_PROFILE: 'durable-replicated' }))
+      .toMatchObject({ store: 'ddb-v2', profile: 'durable-replicated', replicas: 2 });
+    expect(assertQueueRuntime({ ...v2, NODE_ENV: 'production', MESSAGE_QUEUE_PROFILE: 'durable-replicated', MESSAGE_QUEUE_REPLICAS: '3' }))
+      .toMatchObject({ profile: 'durable-replicated', replicas: 3 });
+    expect(queueStorageCapabilities('ddb-v2')).toContain('shared-delivery');
+    expect(() => assertQueueRuntime({ ...v2, MESSAGE_QUEUE_PROFILE: 'durable-replicated', MESSAGE_QUEUE_REPLICAS: '1' }))
+      .toThrow(/replica-count|MESSAGE_QUEUE_PROFILE/);
+    expect(() => assertQueueRuntime({ ...v2, MESSAGE_QUEUE_PROFILE: 'durable-single', MESSAGE_QUEUE_REPLICAS: '2' }))
       .toThrow(RuntimeCapabilityError);
   });
   it('preserves explicit local ephemeral operation and canonical storage aliases', () => {

@@ -20,12 +20,14 @@ const durableRequirements = ['persistent-delivery', 'atomic-claim', 'fenced-rece
  * both its owner acceptance (C3-C5: SIGKILL recovery, fenced receipts, delays,
  * redrive and subscriptions on DynamoDB Local) and the C9 host matrix (outbox ->
  * broker -> consumer -> idempotent result across broker, consumer and store
- * loss). It does not declare `shared-delivery`: replicated operation has not
- * passed a host matrix, so durable-replicated stays refused.
+ * loss). It declares `shared-delivery` too: every claim, receipt, delay,
+ * redrive and subscription decision is a conditional DynamoDB write, the only
+ * process-local state is a scan hint, and the replicated host matrix (two
+ * brokers behind one name, each SIGKILLed while the other serves) passed.
  */
 export function queueStorageCapabilities(store: MessageStoreKind): readonly string[] {
   if (store === 'memory') return ['single-process'];
-  if (store === 'ddb-v2') return ['single-process', 'persistent-bodies', ...durableRequirements];
+  if (store === 'ddb-v2') return ['single-process', 'persistent-bodies', ...durableRequirements, 'shared-delivery'];
   return ['single-process', 'persistent-bodies'];
 }
 
