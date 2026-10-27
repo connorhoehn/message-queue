@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.6.0 — 2026-10-27
+
+- Legacy `ddb` → `ddb-v2` data migration: `scripts/migrate-legacy-delivery.mjs import|reverse [--apply]`. Import carries every unexpired message under its original id, body (decompressed), attributes, FIFO group/dedup id, send time, delay and retention, dead-letter targets first; a ledger row per message commits with its enqueue (`DdbDeliveryStore.importMessage`), so reruns resume without duplicates. Refuses live legacy leases, v2 queues with other writes and unsupported configuration; detects a legacy writer by rereading its rows; verifies ledger, sequence and v2 counts. `reverse` is the rollback: legacy ends up holding exactly v2's undelivered messages (all or nothing; refuses subscriptions and, unless accepted, delay loss). Legacy rows are never deleted by an import.
+- Proven against DynamoDB Local with legacy rows written by the legacy `QueueService` and read back by the legacy broker after a reverse transfer. No shared or cloud table was migrated.
+
 ## 0.5.3 — 2026-10-27
 
 - Enable `MESSAGE_QUEUE_PROFILE=durable-replicated` for the `ddb-v2` store: it now declares `shared-delivery`. Every claim, receipt, delay, redrive and subscription decision is already a conditional DynamoDB write and the only per-process state is a scan hint, so this is a declaration backed by evidence, not a code change. The evidence is the replicated C9 host matrix: realtime-examples `acceptance.py --durable-result` with `MQ_REPLICAS=2` ran two brokers behind one service name; each was SIGKILLed in turn while the survivor finished the accepted outbox events, the consumer's projections and a WebSocket reader's revisions, with both replicas serving receives, alongside the full single-broker matrix (16 events, 16 results, contiguous revisions).

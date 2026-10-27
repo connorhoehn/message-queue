@@ -521,6 +521,45 @@ still needs the paused-writer migration described below. The
 [delivery-state design](docs/delivery-state-v2.md) defines the repair and migration
 boundary. Never relabel an adapter just because its database is persistent.
 
+### Moving legacy `ddb` data to `ddb-v2`
+
+`scripts/migrate-legacy-delivery.mjs` (0.6.0+) moves queue contents from the
+legacy table (`MESSAGE_QUEUE_TABLE`) to a provisioned v2 table
+(`MESSAGE_QUEUE_DELIVERY_TABLE`), and back. Stop every broker that writes
+either table first. Both directions are dry runs unless `--apply`, print a JSON
+report, and exit 2 on any refusal, verification failure or detected writer.
+
+```bash
+npm run build
+export MESSAGE_QUEUE_TABLE=mq-messages MESSAGE_QUEUE_DELIVERY_TABLE=mq-delivery
+node scripts/migrate-legacy-delivery.mjs import            # plan
+node scripts/migrate-legacy-delivery.mjs import --apply    # carry, then verify
+node scripts/migrate-legacy-delivery.mjs reverse --apply   # rollback after v2 served
+```
+
+The import creates each v2 queue from its legacy configuration (dead-letter
+targets first) and carries every unexpired message under its original id, body
+(gunzipped when the legacy broker compressed it), attributes, FIFO group and
+deduplication id, send time, delay and retention. A ledger row per message
+commits in the same transaction as its enqueue, so a rerun resumes and never
+carries a message twice. It refuses a queue whose legacy broker still holds
+unexpired leases (`--accept-live-attempts` redelivers those messages), a v2
+queue that something other than this import has written, and a configuration
+v2 cannot honour. It rereads the legacy table afterwards and fails if any
+queue's rows changed. Verification compares the ledger, the v2 sequence and
+v2's own counts with the legacy rows; run it before any v2 consumer starts.
+Legacy rows are never deleted by the import; they are the rollback source.
+DLQ failure records, redrive and admin audit rows and consumer offsets stay in
+the legacy table and are counted in the report. Legacy delayed messages that
+had not yet come due lived only in broker memory and cannot be carried.
+
+`reverse` makes each legacy queue hold exactly v2's undelivered messages:
+it writes back messages that arrived in v2, deletes imported rows that v2
+acknowledged or dead-lettered, and restores configuration rows for queues
+created in v2. It refuses queues with durable subscriptions, and delayed v2
+messages unless `--accept-delay-loss` (the legacy broker delivers every
+persisted row at boot). One refused queue stops the whole apply.
+
 The experimental `ddb-v2` path now serves the standard queue HTTP lifecycle from
 transactional storage. Set `MESSAGE_QUEUE_STORE=ddb-v2` and explicitly supply
 `MESSAGE_QUEUE_DELIVERY_TABLE` for a pre-provisioned table with string `pk`/`sk`

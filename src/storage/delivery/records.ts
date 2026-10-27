@@ -41,6 +41,12 @@ export interface AppendRow extends Key {
   dedupId?: string;
   expiresAt: number;
 }
+/** One per imported source message, committed with its enqueue. */
+export interface ImportRow extends Key {
+  sourceId: string;
+  sequence: number;
+  importedAt: number;
+}
 export interface ReceiptRow extends Key {
   deliverySk: string;
   receipt: string;
@@ -91,6 +97,11 @@ export const appendKey = (queue: DeliveryQueue, sequence: number): Key => ({
 export const receiptKey = (queue: DeliveryQueue, receipt: string): Key => ({
   pk: partition(queue),
   sk: `r#${receipt}`,
+});
+export const importPrefix = "i#";
+export const importKey = (queue: DeliveryQueue, sourceId: string): Key => ({
+  pk: partition(queue),
+  sk: `${importPrefix}${sourceId}`,
 });
 export const publicQueue = (row: QueueRow): DeliveryQueue => ({
   name: row.name,

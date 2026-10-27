@@ -22,6 +22,19 @@ export interface EnqueueDelivery extends DeliveryWriteOptions {
   dedupId?: string;
 }
 
+/** A message carried over from another store, keeping its id and times (epoch ms). */
+export interface ImportDelivery extends DeliveryWriteOptions {
+  sourceId: string;
+  body: string;
+  attributes?: Record<string, string>;
+  systemAttributes?: Record<string, string>;
+  groupId?: string;
+  dedupId?: string;
+  sentAt: number;
+  eligibleAt: number;
+  expiresAt: number;
+}
+
 export interface ReceiveDelivery extends DeliveryWriteOptions {
   subscription?: SubscriptionHandle;
   maxMessages?: number;

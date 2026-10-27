@@ -237,5 +237,15 @@ admission during drain or ownership loss.
 Migration needs a dry-run inventory, intake pause, live-attempt drain or explicit
 transfer, generation-scoped import, count verification and retained legacy data.
 Rollback after v2 writes requires a tested reverse transfer; changing the package
-pin alone is not rollback. No shared stack migration or cloud deployment is
+pin alone is not rollback.
+
+Implemented in 0.6.0 as `src/storage/delivery/migration/legacyTransfer.ts` and
+`scripts/migrate-legacy-delivery.mjs` (README, "Moving legacy `ddb` data"). The
+dry run is the inventory; the intake pause is the operator stopping brokers, which
+the tool checks by rereading the source after each run; unexpired legacy leases
+refuse the queue unless the operator accepts their redelivery; `importMessage`
+commits an `i#<legacyId>` ledger row with each enqueue under the queue's current
+generation; verification compares ledger, sequence and live counts; legacy rows are
+retained. The reverse transfer is tested against the legacy broker hydrating from
+its rows. Proven only against DynamoDB Local (`ddb-legacy-transfer.test.ts`). No shared stack migration or cloud deployment is
 authorized by the local characterization harness.

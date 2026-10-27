@@ -18,6 +18,7 @@ import {
   type EnqueueDelivery,
   type ReceiveDelivery,
   type DeliveryPage,
+  type ImportDelivery,
 } from "./DeliveryStore.js";
 import {
   boundedInteger,
@@ -37,6 +38,7 @@ import {
   type GroupRow,
   type DedupRow,
   type AcceptedDelivery,
+  type ImportRow,
   directory,
   scopeName,
   deliveryPrefix,
@@ -46,6 +48,7 @@ import {
   deliveryKey,
   appendKey,
   receiptKey,
+  importKey,
   publicQueue,
 } from "./records.js";
 import {
@@ -405,6 +408,8 @@ export class DdbDeliveryStore implements DeliveryStore {
     message: EnqueueDelivery,
     messageId: string,
     deduplicate = true,
+    /** Imported records keep their own times; nothing is derived from today's clock. */
+    timing?: { sentAt: number; eligibleAt: number; expiresAt: number },
   ): Promise<{
     writes: Write[];
     accepted: AcceptedDelivery;
@@ -470,8 +475,9 @@ export class DdbDeliveryStore implements DeliveryStore {
       throw new DeliveryStoreError("CorruptState", "Queue sequence exhausted");
     const md5 = createHash("md5").update(message.body).digest("hex");
     const accepted = { messageId, md5, sequence: String(sequence) };
-    const expiresAt = now + config.message_retention_period_seconds * 1000;
-    const eligibleAt = now + delay * 1000;
+    const expiresAt =
+      timing?.expiresAt ?? now + config.message_retention_period_seconds * 1000;
+    const eligibleAt = timing?.eligibleAt ?? now + delay * 1000;
     const append: AppendRow & { ttl: number } = {
       ...appendKey(queue, sequence),
       messageId,
@@ -482,7 +488,7 @@ export class DdbDeliveryStore implements DeliveryStore {
       systemAttributes: message.systemAttributes ?? {},
       groupId: message.groupId,
       dedupId,
-      sentAt: now,
+      sentAt: timing?.sentAt ?? now,
       eligibleAt,
       expiresAt,
       ttl: Math.ceil(expiresAt / 1000) + 86400,
@@ -572,6 +578,54 @@ export class DdbDeliveryStore implements DeliveryStore {
     throw new DeliveryStoreError(
       "Contention",
       "Queue enqueue contention; retry the operation",
+    );
+  }
+
+  /**
+   * Accept one message carried over from another store under its original id
+   * and times. The ledger row commits with the enqueue, so a rerun skips what
+   * an earlier run accepted and never enqueues a message twice. FIFO
+   * deduplication is not consulted: the source already deduplicated it.
+   */
+  async importMessage(
+    queue: DeliveryQueue,
+    message: ImportDelivery,
+  ): Promise<"imported" | "already-imported"> {
+    const ledger = importKey(queue, message.sourceId);
+    for (let retry = 0; retry < 16; retry++) {
+      const current = await this.current(queue, message);
+      if (await this.get<ImportRow>(ledger, message)) return "already-imported";
+      const prepared = await this.prepareEnqueue(
+        current,
+        { ...message, delaySeconds: 0 },
+        message.sourceId,
+        false,
+        message,
+      );
+      const row: ImportRow = {
+        ...ledger,
+        sourceId: message.sourceId,
+        sequence: Number(prepared.accepted.sequence),
+        importedAt: this.now(),
+      };
+      const accepted = await this.transact(
+        [
+          ...prepared.writes,
+          {
+            Put: {
+              TableName: this.table,
+              Item: row,
+              ConditionExpression: "attribute_not_exists(pk)",
+            },
+          },
+        ],
+        message,
+      );
+      if (accepted) return "imported";
+    }
+    throw new DeliveryStoreError(
+      "Contention",
+      "Queue import contention; retry the operation",
     );
   }
 
