@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.1 — 2026-11-04
+
+- Move `distributed-core` from v0.48.0 to v0.50.1 (`eea5c874`) and `@connorhoehn/service-runtime` from v0.5.1 to v0.6.1 (`c5f36e4`, same DC sha), so installs carry a single distributed-core copy instead of nesting 0.48.0. The root, `/messaging-queue`, `/replication` and `/transport` symbols this package imports are unchanged; no code change. Default suite: 132 suites / 1,564 tests pass.
+
 ## 0.6.0 — 2026-10-27
 
 - Legacy `ddb` → `ddb-v2` data migration: `scripts/migrate-legacy-delivery.mjs import|reverse [--apply]`. Import carries every unexpired message under its original id, body (decompressed), attributes, FIFO group/dedup id, send time, delay and retention, dead-letter targets first; a ledger row per message commits with its enqueue (`DdbDeliveryStore.importMessage`), so reruns resume without duplicates. Refuses live legacy leases, v2 queues with other writes and unsupported configuration; detects a legacy writer by rereading its rows; verifies ledger, sequence and v2 counts. `reverse` is the rollback: legacy ends up holding exactly v2's undelivered messages (all or nothing; refuses subscriptions and, unless accepted, delay loss). Legacy rows are never deleted by an import.

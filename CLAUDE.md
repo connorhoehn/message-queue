@@ -52,14 +52,12 @@ along with the rest of the Raft-era cluster scaffolding.
 
 ## Dependencies
 
-- **`distributed-core`** — pinned to v0.48.0 via the full SHA
-  `github:connorhoehn/distributed-core#077d7594cc412e3153ace47ce0f0b4be60df84d5`
-  (bumped from the v0.39.0 SHA `93e891f9d21a5ae3` in hub#1297 to unblock
-  hub#1243 — adds `scheduleRetry` / `computeBackoffDelay` from DC commit
-  `4d8315ca`, needed for the WebhookManager retry-math alignment per DC
-  handoff #344). Upstream HEAD is past the v0.40.0 package.json marker
-  but has no v0.41.0 tag yet; reconcile back to a semver tag once the
-  upstream publishes one. Subpath exports actively used
+- **`distributed-core`** — pinned to v0.50.1 via the full SHA
+  `github:connorhoehn/distributed-core#eea5c874766dea15b8b1f58b969af991b289a42c`
+  (moved from v0.48.0 `077d7594` in 0.6.1; 0.49/0.50 are additive plus
+  deprecated aliases for renamed frontdoor/transport symbols — none of the
+  imports below changed). `@connorhoehn/service-runtime` is pinned to a
+  release on the same DC sha so `npm ls distributed-core` shows one copy. Subpath exports actively used
   by `src/`: root, `/messaging-queue`, `/replication`, `/transport`. Imports today
   (grep'd from `src/`):
     - Root `distributed-core`: types `Cluster`, `TracingBootstrap`,
@@ -84,8 +82,8 @@ along with the rest of the Raft-era cluster scaffolding.
   managed-nosql-store adoption path opens for message-queue durability
   (ROADMAP Phase 3).
 
-- **`@connorhoehn/service-runtime`** — pinned to v0.3.1 via SHA
-  `github:connorhoehn/service-runtime#ca365e8` (added in commit
+- **`@connorhoehn/service-runtime`** — pinned to v0.6.1 via SHA
+  `github:connorhoehn/service-runtime#c5f36e4` (originally added in commit
   `d7b86bb`, 2026-05-30, hub#1010 partial adoption). Currently provides
   the `createLogger` baseline used by `src/logger.ts`; the logger then
   wraps via Proxy to keep OTEL `trace_id` / `span_id` / `trace_flags`
