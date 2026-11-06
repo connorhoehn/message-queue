@@ -5,7 +5,7 @@ This directory contains performance benchmark results for the message queue serv
 ## Running Benchmarks
 
 ```bash
-npm test -- test/benchmarks/throughput.test.ts
+npm run benchmark
 ```
 
 ## Benchmark Suites
@@ -44,39 +44,30 @@ npm test -- test/benchmarks/throughput.test.ts
 - **Baseline**: > 10 msg/s
 - **Note**: Tests performance with maximum allowed message size
 
-## Benchmark Results
+## Batched-queue primitive benchmark
 
-### Latest Run (In-Memory Implementation)
+`scripts/benchmark-batched-queue.ts` measures the underlying `InMemoryBatchedQueue`
+(send via `enqueueBatch`, receive via `leaseBatch` and `completeBatch`) at batch
+sizes from 1 to 1000. Run it with:
 
-*Run benchmarks and update this section with actual results*
-
-**Environment:**
-- Node.js: v20.x
-- CPU: [Your CPU]
-- Memory: [Available RAM]
-- OS: [Your OS]
-
-**Results:**
+```bash
+npx tsx scripts/benchmark-batched-queue.ts
 ```
-Single Message Send: XXX msg/s
-Batch Send: XXX msg/s
-Receive: XXX msg/s
-Delete: XXX deletes/s
-Concurrent (2 consumers): XXX msg/s
-Large Payload: XXX msg/s (XX MB/s)
-```
+
+It writes its results table to `docs/benchmarks/batched-queue-baseline.md`.
+Throughput depends on the hardware, so compare runs from the same machine.
 
 ## Performance Characteristics
 
-### In-Memory Queue (Current Implementation)
+### In-memory queue
 - **Strengths**: Very high throughput for all operations, low latency
 - **Limitations**: No persistence, messages lost on restart
 - **Use Case**: Testing, development, ephemeral workloads
 
-### Future: Raft-Backed Queue (Planned)
-- **Expected Impact**: Lower throughput due to consensus overhead
-- **Benefits**: Durability, multi-node availability
-- **Target**: > 1000 msg/s for batched operations
+### Durable stores
+- Durable stores add a storage round trip per operation, so expect lower
+  throughput than the in-memory queue. See `managed-nosql-smoke.md` for running
+  against a DynamoDB-compatible endpoint.
 
 ## Capacity Planning
 
@@ -100,7 +91,7 @@ Based on benchmark results, calculate capacity for your workload:
 1. **Sequential operations**: Single-threaded operations limit throughput
 2. **Synchronous I/O**: HTTP round-trips add latency
 3. **Memory allocation**: Large payloads increase GC pressure
-4. **Consensus (future)**: Raft coordination will add latency
+4. **Storage round trips**: durable stores add latency to every operation
 
 ## Monitoring in Production
 

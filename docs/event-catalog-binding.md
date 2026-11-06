@@ -4,16 +4,12 @@
 **Audience:** event-catalog operators wiring `DurableTransport` to
 message-queue; any other consumer that probes message-queue's health
 and posts events through `/api/v1/queues/{name}`.
-**Owner:** message-queue (Phase 4: Event-Catalog Binding).
 
-> **Note (post-Raft retirement):** Earlier revisions of this doc
-> described a cluster-mode response shape for `/health` and `/ready`
-> with `cluster.{node_id,peer_count,leader_id,is_leader,members,has_quorum}`
-> fields, a `CLUSTER_ENABLED` mode switch, and 503 not-ready paths.
-> That shape was never shipped in production — the cluster facade
-> was retired in commit `96de34b` (`.planning/STATE.md` Phase 2) and
-> the probe branches were dead code that the service never executed.
-> This doc now reflects the actual single-node-only contract.
+> **Note:** Earlier revisions of this doc described a cluster-mode
+> response shape for `/health` and `/ready` (a `cluster` object with
+> node, leader and quorum fields, plus 503 not-ready paths). That shape
+> was never shipped and the cluster facade has been removed. This doc
+> describes the contract the service implements today.
 
 ## Purpose
 
@@ -58,8 +54,7 @@ message-queue is reachable and serving traffic.
 
 - **Status code:** `200 OK`.
 - **Body:** exactly `{"status":"healthy"}`. No `cluster` field is
-  present. message-queue is single-node-only post-Raft-retirement;
-  consumers MUST NOT require any other field.
+  present; consumers MUST NOT require any other field.
 
 ## Probe contract — `GET /ready`
 
@@ -83,7 +78,7 @@ work happens against:
 
 - `POST   ${MESSAGE_QUEUE_URL}/api/v1/queues` — create a queue.
 - `PUT    ${MESSAGE_QUEUE_URL}/api/v1/queues/{name}` — idempotent
-  create/update (Phase 4.1; safe to re-call with the same body).
+  create/update (safe to re-call with the same body).
 - `POST   ${MESSAGE_QUEUE_URL}/api/v1/queues/{name}/messages` — enqueue
   one envelope.
 - `GET    ${MESSAGE_QUEUE_URL}/api/v1/queues/{name}/messages` — receive
@@ -91,8 +86,8 @@ work happens against:
 - `DELETE ${MESSAGE_QUEUE_URL}/api/v1/queues/{name}/messages/{receipt}`
   — ack a leased message.
 
-See `README.md` for the full operation list and SQS-style request /
-response shapes. Schema validation behavior (when
+See `docs/spec/api-spec.md` for the full operation list and SQS-style
+request / response shapes. Schema validation behavior (when
 `SCHEMA_VALIDATION_ENABLED=true`) is documented separately in
 `docs/spec/`.
 

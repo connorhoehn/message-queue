@@ -140,9 +140,3 @@ MQ is required the moment any of these constraints applies:
 3. **Processing is slow or bursty** — the shadow queue absorbs spikes
    without dropping messages. Redis pub/sub has no backpressure; MQ has
    configurable `backpressure_threshold` and retry semantics via the DLQ.
-
-`activity.recorded` is the first queue in the platform that has a
-realistic second consumer (`orgiq-analytics-group`). Registering
-`ACTIVITY_RECORDED` as a constant in `event-catalog/src/queue-names.ts`
-makes that multi-consumer topology first-class and prevents silent string
-drift between producer and consumer configuration.

@@ -1,9 +1,8 @@
-# managed-nosql-store smoke test (Phase 3 / D2)
+# managed-nosql-store smoke test
 
-This runbook validates ROADMAP Phase 3 **Decision D2**: that
-message-queue's existing `Ddb*Store.ts` adapters work **unchanged**
-against `managed-nosql-store@v0.12.0` as the canonical durable
-backend, simply by repointing `DYNAMODB_ENDPOINT`.
+This runbook validates that message-queue's existing `Ddb*Store.ts`
+adapters work **unchanged** against `managed-nosql-store`, a
+DynamoDB-compatible service, simply by repointing `DYNAMODB_ENDPOINT`.
 
 The smoke test is **env-gated** and **does not run in CI** by default.
 
@@ -58,8 +57,9 @@ docker compose -f docker-compose.smoke.yml down -v
 5. `deleteQueue` clears the queue's config row plus any residual
    payload rows.
 
-If all of those pass against `managed-nosql-store@v0.12.0`, Decision
-D2 holds: no `src/` changes are required to swap the durable backend.
+If all of those pass, the adapters work unchanged against the
+DynamoDB-compatible endpoint: no `src/` changes are needed to swap the
+durable backend.
 
 ## Default-off proof
 

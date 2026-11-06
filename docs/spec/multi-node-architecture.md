@@ -1,16 +1,9 @@
 # Multi-Node Coordination Architecture
 
-**Version**: 0.1.0  
-**Status**: Historical reference (post-Raft retirement)  
-**Last Updated**: 2026-05-04
-
-> **Status (2026-05-28): Historical reference.** The Raft-based multi-node surface this spec
-> analyzes was retired in commit `96de34b` (`.planning/STATE.md` Phase 2). The service is
-> currently single-node-only; `distributed-core` supplies in-memory queue primitives only.
-> This spec is preserved as the design analysis to revisit if/when multi-node coordination
-> is restarted (see `.planning/ROADMAP.md` Phase 3 for hypothetical durability paths via
-> `managed-nosql-store`). Recommendations in this doc are NOT a live roadmap — for current
-> architecture, read `STATE.md` and `ROADMAP.md` first.
+> **Note:** This is a design analysis of options for coordinating several
+> nodes, not a description of how the service works today. The Raft-based
+> cluster mode it was written against has been removed. See the README
+> for what the service implements.
 
 ## Overview
 
@@ -343,13 +336,3 @@ end
 2. **Message storage tiering**: Recent messages in Redis, older messages in S3 (reduce memory pressure)
 3. **Regional replication**: Multi-region Redis with async replication for DR
 4. **Observability**: Distributed tracing across nodes (OpenTelemetry spans for send → receive path)
-
----
-
-## Decision Log
-
-| Date | Decision | Rationale |
-|------|----------|-----------|
-| 2026-05-04 | Recommend Redis (Option B) for MVP | Lowest risk, mature tooling, team familiarity |
-| TBD | Revisit if throughput > 50k ops/sec | Consider etcd (FIFO) or gossip (standard) |
-| TBD | Evaluate distributed-core if documented | If library proves mature, reconsider Option A |

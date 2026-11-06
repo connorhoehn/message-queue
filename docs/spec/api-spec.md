@@ -1,9 +1,5 @@
 # Message Queue API Specification
 
-**Version**: 0.1.0  
-**Status**: Draft  
-**Last Updated**: 2026-05-04
-
 ## Overview
 
 This document specifies a language-agnostic API for a message queue system with SQS-compliant semantics. The API supports:
@@ -407,13 +403,3 @@ ErrorResponse {
 5. **Long polling** reduces empty receives and API costs; prefer it over short polling.
 6. **DLQ routing** should preserve original message timestamps and attributes for debugging.
 7. **Content-based deduplication** is cheaper than requiring explicit IDs, but less flexible.
-
----
-
-## Future Considerations
-
-- **Batch operations**: SendMessageBatch, DeleteMessageBatch for efficiency
-- **Server-side encryption**: At-rest encryption with KMS integration
-- **Message filtering**: Receive only messages matching attribute filters
-- **Priority queues**: Weighted delivery instead of strict FIFO
-- **Scheduled messages**: Delivery at specific timestamp (beyond delay_seconds)
