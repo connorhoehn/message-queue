@@ -57,7 +57,8 @@ auth:
   adminToken: ""
   serviceAuthSecretKey: MQ_SERVICE_AUTH_SECRET
   adminTokenKey: MQ_ADMIN_TOKEN
-  # REQUIRED. Comma-separated service ids allowed to call the queue (each
+  # REQUIRED. Service ids allowed to call the queue, as a comma-separated
+  # string or a list (each
   # request is signed with the service auth secret), e.g.
   # "platform-api,event-catalog". Rendering fails while this is empty;
   # in production mode the server would otherwise refuse every request

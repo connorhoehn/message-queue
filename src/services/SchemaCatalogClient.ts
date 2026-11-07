@@ -42,6 +42,11 @@ export interface SchemaCatalogClientOptions {
   timeoutMs?: number;
   /** Override `fetch` for tests. Defaults to global `fetch`. */
   fetchImpl?: typeof fetch;
+  /**
+   * Bearer token for event-catalog, which challenges reads whenever its
+   * own token is set. Defaults to `EVENT_CATALOG_AUTH_TOKEN`.
+   */
+  authToken?: string;
 }
 
 export class SchemaCatalogClient {
@@ -49,6 +54,7 @@ export class SchemaCatalogClient {
   private readonly ttlMs: number;
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
+  private readonly headers: Record<string, string>;
   private readonly cache: Map<string, CacheEntry> = new Map();
 
   constructor(opts: SchemaCatalogClientOptions = {}) {
@@ -56,6 +62,8 @@ export class SchemaCatalogClient {
     this.ttlMs = opts.ttlMs ?? 60_000;
     this.timeoutMs = opts.timeoutMs ?? 2_000;
     this.fetchImpl = opts.fetchImpl ?? (globalThis.fetch as typeof fetch);
+    const token = (opts.authToken ?? process.env.EVENT_CATALOG_AUTH_TOKEN)?.trim();
+    this.headers = token ? { Authorization: `Bearer ${token}` } : {};
   }
 
   /**
@@ -129,7 +137,7 @@ export class SchemaCatalogClient {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      const res = await this.fetchImpl(url, { signal: controller.signal });
+      const res = await this.fetchImpl(url, { signal: controller.signal, headers: this.headers });
       if (res.status === 404) {
         // Event undeclared — treat as "off".
         return null;

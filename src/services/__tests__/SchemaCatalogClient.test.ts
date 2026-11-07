@@ -188,4 +188,47 @@ describe('SchemaCatalogClient', () => {
     await client.getSchema('x');
     expect(calls).toBe(2);
   });
+
+  describe('bearer token (event-catalog gates reads)', () => {
+    const descriptor = { name: 'e', version: 1, schema: { type: 'object' }, validationMode: 'strict' };
+    const capture = () => {
+      const seen: Array<string | null> = [];
+      const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+        seen.push(new Headers(init?.headers).get('authorization'));
+        return jsonResponse(descriptor);
+      }) as typeof fetch;
+      return { seen, fetchImpl };
+    };
+
+    it('sends Authorization: Bearer from the authToken option', async () => {
+      const { seen, fetchImpl } = capture();
+      await new SchemaCatalogClient({ fetchImpl, authToken: 'catalog-token-123' }).getSchema('e');
+      expect(seen).toEqual(['Bearer catalog-token-123']);
+    });
+
+    it('falls back to EVENT_CATALOG_AUTH_TOKEN', async () => {
+      const prev = process.env.EVENT_CATALOG_AUTH_TOKEN;
+      process.env.EVENT_CATALOG_AUTH_TOKEN = 'env-token-456';
+      try {
+        const { seen, fetchImpl } = capture();
+        await new SchemaCatalogClient({ fetchImpl }).getSchema('e');
+        expect(seen).toEqual(['Bearer env-token-456']);
+      } finally {
+        if (prev === undefined) delete process.env.EVENT_CATALOG_AUTH_TOKEN;
+        else process.env.EVENT_CATALOG_AUTH_TOKEN = prev;
+      }
+    });
+
+    it('sends no Authorization header when no token is configured', async () => {
+      const prev = process.env.EVENT_CATALOG_AUTH_TOKEN;
+      delete process.env.EVENT_CATALOG_AUTH_TOKEN;
+      try {
+        const { seen, fetchImpl } = capture();
+        await new SchemaCatalogClient({ fetchImpl }).getSchema('e');
+        expect(seen).toEqual([null]);
+      } finally {
+        if (prev !== undefined) process.env.EVENT_CATALOG_AUTH_TOKEN = prev;
+      }
+    });
+  });
 });

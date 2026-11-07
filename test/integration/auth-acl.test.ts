@@ -26,9 +26,10 @@ describe('Auth ACL Integration', () => {
   });
 
   beforeEach(async () => {
-    // Create test queue
+    // Create test queue (operator-only once auth is on)
     await request(app)
       .post('/api/v1/queues')
+      .set('Authorization', ADMIN)
       .send({ queue_name: queueName })
       .expect(201);
   });
@@ -354,6 +355,105 @@ describe('Auth ACL Integration', () => {
       // A target the caller cannot send to (no ACL) is refused too.
       await request(app).post('/api/v1/queues/some-dlq/redrive')
         .set('Authorization', 'Bearer client-a').send({ target_queue_name: 'other-queue' }).expect(403);
+    });
+  });
+
+  describe('Queue lifecycle and listing', () => {
+    it('POST /queues is 401 without a token and 403 for a queue token', async () => {
+      await request(app).post('/api/v1/queues').send({ queue_name: 'new-q' }).expect(401);
+      await request(app).post('/api/v1/queues').set('Authorization', 'Bearer client-a')
+        .send({ queue_name: 'new-q' }).expect(403);
+    });
+
+    it('PUT /queues/:q is 401 without a token and 403 for a queue token', async () => {
+      await request(app).put('/api/v1/queues/new-q').send({}).expect(401);
+      await request(app).put('/api/v1/queues/new-q').set('Authorization', 'Bearer client-a').send({}).expect(403);
+    });
+
+    it('GET /queues is 401 without a token and lists only queues the token can use', async () => {
+      await request(app).put(`/api/v1/admin/acls/${queueName}`).set('Authorization', ADMIN)
+        .send({ allowSend: [], allowReceive: ['client-a'], allowAdmin: [] }).expect(200);
+      await request(app).post('/api/v1/queues').set('Authorization', ADMIN)
+        .send({ queue_name: 'hidden-q' }).expect(201);
+      try {
+        await request(app).get('/api/v1/queues').expect(401);
+        const mine = await request(app).get('/api/v1/queues').set('Authorization', 'Bearer client-a').expect(200);
+        expect(mine.body.queues).toEqual([queueName]);
+        const none = await request(app).get('/api/v1/queues').set('Authorization', 'Bearer client-b').expect(200);
+        expect(none.body.queues).toEqual([]);
+        const all = await request(app).get('/api/v1/queues').set('Authorization', ADMIN).expect(200);
+        expect(all.body.queues).toEqual(expect.arrayContaining([queueName, 'hidden-q']));
+      } finally {
+        await request(app).delete('/api/v1/queues/hidden-q').set('Authorization', ADMIN);
+      }
+    });
+  });
+
+  describe('Consumer groups', () => {
+    beforeEach(async () => {
+      await request(app).put(`/api/v1/admin/acls/${queueName}`).set('Authorization', ADMIN)
+        .send({ allowSend: [], allowReceive: ['reader', 'owner'], allowAdmin: ['owner'] }).expect(200);
+      // Bind group g1 to the queue (created by a reader).
+      await request(app).post('/api/v1/consumer-groups').set('Authorization', 'Bearer reader')
+        .send({ group_id: 'g1', queue_name: queueName }).expect(201);
+    });
+
+    afterEach(async () => {
+      await request(app).delete('/api/v1/consumer-groups/g1').set('Authorization', ADMIN)
+        .send({ queue_name: queueName });
+    });
+
+    const receiveRoutes: Array<[string, 'get' | 'post', string, Record<string, unknown>]> = [
+      ['POST /consumer-groups', 'post', '/api/v1/consumer-groups', { group_id: 'g2' }],
+      ['POST /consumer-groups/:g/join', 'post', '/api/v1/consumer-groups/g1/join', { consumer_id: 'c1' }],
+      ['POST /consumer-groups/:g/leave', 'post', '/api/v1/consumer-groups/g1/leave', { consumer_id: 'c1' }],
+      ['POST /consumer-groups/:g/heartbeat', 'post', '/api/v1/consumer-groups/g1/heartbeat', { consumer_id: 'c1' }],
+      ['GET /consumer-groups/:g/offsets', 'get', '/api/v1/consumer-groups/g1/offsets', {}],
+      ['GET /consumer-groups/:g', 'get', '/api/v1/consumer-groups/g1', {}],
+    ];
+
+    it.each(receiveRoutes)('%s is 401 without a token and 403 without receive on the queue', async (_n, method, url, body) => {
+      const payload = { ...body, queue_name: queueName };
+      await request(app)[method](url).send(payload).expect(401);
+      await request(app)[method](url).set('Authorization', 'Bearer stranger').send(payload).expect(403);
+    });
+
+    it('a bound group cannot be reached by naming a different queue', async () => {
+      await request(app).post('/api/v1/queues').set('Authorization', ADMIN).send({ queue_name: 'other-q' }).expect(201);
+      await request(app).put('/api/v1/admin/acls/other-q').set('Authorization', ADMIN)
+        .send({ allowSend: [], allowReceive: ['stranger'], allowAdmin: [] }).expect(200);
+      try {
+        await request(app).get('/api/v1/consumer-groups/g1').set('Authorization', 'Bearer stranger')
+          .query({ queue_name: 'other-q' }).expect(403);
+      } finally {
+        await request(app).delete('/api/v1/queues/other-q').set('Authorization', ADMIN);
+      }
+    });
+
+    it('a bound group cannot be re-pointed at another queue (409)', async () => {
+      // The reader holds receive on the bound queue, but may not fan the
+      // group out of a queue it was never authorised for.
+      await request(app).post('/api/v1/consumer-groups/g1/join').set('Authorization', 'Bearer reader')
+        .send({ consumer_id: 'c1', queue_name: 'other-q' }).expect(409);
+    });
+
+    it('a reader can use the group it is allowed on', async () => {
+      await request(app).get('/api/v1/consumer-groups/g1').set('Authorization', 'Bearer reader').expect(200);
+    });
+
+    it.each([
+      ['DELETE /consumer-groups/:g', 'delete', '/api/v1/consumer-groups/g1', {}],
+      ['POST /consumer-groups/:g/offsets', 'post', '/api/v1/consumer-groups/g1/offsets', { partition: 0, offset: 1 }],
+    ] as const)('%s needs queue admin: 401 without a token, 403 for a reader', async (_n, method, url, body) => {
+      await request(app)[method](url).send(body).expect(401);
+      await request(app)[method](url).set('Authorization', 'Bearer reader').send(body).expect(403);
+      await request(app)[method](url).set('Authorization', 'Bearer owner').send(body).expect(200);
+    });
+
+    it('GET /consumer-groups (all groups) needs the admin token', async () => {
+      await request(app).get('/api/v1/consumer-groups').expect(401);
+      await request(app).get('/api/v1/consumer-groups').set('Authorization', 'Bearer reader').expect(403);
+      await request(app).get('/api/v1/consumer-groups').set('Authorization', ADMIN).expect(200);
     });
   });
 });

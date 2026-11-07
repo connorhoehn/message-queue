@@ -64,7 +64,8 @@ export function createQueueRoutes(
     options.replicationServices ?? new Map<string, CrossDCReplicationService>();
 
   // Create queue
-  router.post('/queues', async (req, res, next) => {
+  // Queue creation and configuration are operator-only.
+  router.post('/queues', requireGlobalAdmin, async (req, res, next) => {
     try {
       validateQueueName(req.body.queue_name);
       const response = await queueService.createQueue(req.body);
@@ -85,7 +86,7 @@ export function createQueueRoutes(
   //   200 — queue existed with matching config (no change made).
   //   409 — queue existed with differing config; body lists per-field
   //         deltas under `conflicts`.
-  router.put('/queues/:queueName', async (req, res, next) => {
+  router.put('/queues/:queueName', requireGlobalAdmin, async (req, res, next) => {
     try {
       const queueName = req.params.queueName;
       validateQueueName(queueName);
@@ -125,8 +126,14 @@ export function createQueueRoutes(
   // List queues
   router.get('/queues', async (req, res, next) => {
     try {
+      // Callers see only the queues their token holds a permission on.
+      const visible = authManager.queueVisibility(req);
+      if (!visible) {
+        res.status(401).json({ error: 'Unauthorized', message: 'Authentication required.' });
+        return;
+      }
       const prefix = req.query.prefix as string | undefined;
-      const queues = await queueService.listQueuesAsync(prefix);
+      const queues = (await queueService.listQueuesAsync(prefix)).filter(visible);
       res.json({ queues });
     } catch (error) { next(error); }
   });
@@ -674,7 +681,7 @@ export function createQueueRoutes(
   // Consumer-group routes (8 endpoints) — extracted to a focused module
   // (hub#1248). Route order preserved so OpenAPI / swagger output stays
   // byte-identical.
-  mountConsumerGroupRoutes(router, queueService);
+  mountConsumerGroupRoutes(router, queueService, authManager, requireGlobalAdmin);
 
   // Admin: Set client quota
   router.put('/admin/quotas/:clientId', requireGlobalAdmin, async (req, res, next) => {

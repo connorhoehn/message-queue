@@ -43,6 +43,7 @@ const mockAuthManager = {
   requireSendPermission: jest.fn(() => noop),
   requireReceivePermission: jest.fn(() => noop),
   requireGlobalAdmin: jest.fn(() => noop),
+  queueVisibility: jest.fn(() => () => true),
   checkQueuePermission: jest.fn(() => noop),
   setACL: jest.fn(),
   clearACL: jest.fn(),
@@ -87,6 +88,7 @@ describe('Queue Routes', () => {
     (mockAuthManager.requireSendPermission as jest.MockedFunction<any>).mockReturnValue(noop);
     (mockAuthManager.requireReceivePermission as jest.MockedFunction<any>).mockReturnValue(noop);
     (mockAuthManager.requireGlobalAdmin as jest.MockedFunction<any>).mockReturnValue(noop);
+    (mockAuthManager.queueVisibility as jest.MockedFunction<any>).mockReturnValue(() => true);
     (mockQuotaEnforcer.sendQuotaCheck as jest.MockedFunction<any>).mockReturnValue(noop);
     (mockQuotaEnforcer.receiveQuotaCheck as jest.MockedFunction<any>).mockReturnValue(noop);
   });
@@ -105,7 +107,7 @@ describe('Queue Routes', () => {
 
       const handler = (router.stack.find((layer: any) =>
         layer.route?.path === '/queues' && layer.route?.methods?.post
-      ) as any)?.route?.stack[0]?.handle;
+      ) as any)?.route?.stack.at(-1)?.handle;
 
       await handler(mockReq, mockRes, mockNext);
 
@@ -124,7 +126,7 @@ describe('Queue Routes', () => {
 
       const handler = (router.stack.find((layer: any) =>
         layer.route?.path === '/queues' && layer.route?.methods?.post
-      ) as any)?.route?.stack[0]?.handle;
+      ) as any)?.route?.stack.at(-1)?.handle;
 
       await handler(mockReq, mockRes, mockNext);
 
@@ -139,7 +141,7 @@ describe('Queue Routes', () => {
 
       const handler = (router.stack.find((layer: any) =>
         layer.route?.path === '/queues' && layer.route?.methods?.get
-      ) as any)?.route?.stack[0]?.handle;
+      ) as any)?.route?.stack.at(-1)?.handle;
 
       await handler(mockReq, mockRes, mockNext);
 
@@ -153,7 +155,7 @@ describe('Queue Routes', () => {
 
       const handler = (router.stack.find((layer: any) =>
         layer.route?.path === '/queues' && layer.route?.methods?.get
-      ) as any)?.route?.stack[0]?.handle;
+      ) as any)?.route?.stack.at(-1)?.handle;
 
       await handler(mockReq, mockRes, mockNext);
 

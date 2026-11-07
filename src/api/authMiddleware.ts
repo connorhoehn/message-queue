@@ -122,6 +122,24 @@ export class AuthManager {
   }
 
   /**
+   * For list routes: which queues may this caller see? `null` when the
+   * caller is unauthenticated while auth is on (respond 401). Otherwise a
+   * predicate — everything when auth is off or for the admin token, else
+   * only queues whose ACL grants the token any permission.
+   */
+  queueVisibility(req: Request): ((queueName: string) => boolean) | null {
+    if (!this.config.enabled) return () => true;
+    const token = this.extractToken(req);
+    if (!token) return null;
+    if (this.isAdminToken(token)) return () => true;
+    return (queueName) => {
+      const acl = this.queueACLs.get(queueName);
+      return Boolean(acl && (acl.allowSend.includes(token)
+        || acl.allowReceive.includes(token) || acl.allowAdmin.includes(token)));
+    };
+  }
+
+  /**
    * Middleware for operator-only routes (ACL administration). Requires the
    * configured admin token whenever auth is on.
    */

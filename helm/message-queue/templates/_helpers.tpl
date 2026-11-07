@@ -46,3 +46,16 @@ templates only when auth.serviceAuthSecret or auth.adminToken is given.
 {{- printf "%s-auth" (include "message-queue.fullname" .) -}}
 {{- end -}}
 {{- end }}
+
+{{/*
+auth.allowedServices as the comma-separated string the server reads.
+Accepts a string ("a,b") or a list (["a","b"]).
+*/}}
+{{- define "message-queue.allowedServices" -}}
+{{- $v := .Values.auth.allowedServices -}}
+{{- if kindIs "slice" $v -}}
+{{- join "," $v -}}
+{{- else if $v -}}
+{{- $v -}}
+{{- end -}}
+{{- end }}

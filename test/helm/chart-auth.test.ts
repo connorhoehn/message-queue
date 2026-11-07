@@ -65,6 +65,24 @@ describeHelm('helm chart: authentication on by default', () => {
     expect(message).toMatch(/auth\.allowedServices is required/);
   });
 
+  it('joins a list-form allowedServices with commas', () => {
+    const args = ['template', 'mq', chart, '--set', 'auth.allowedServices[0]=platform-api',
+      '--set', 'auth.allowedServices[1]=event-catalog'];
+    const docs = (yaml.loadAll(execFileSync('helm', args, { encoding: 'utf8' })) as Doc[]).filter(Boolean);
+    const cm = docs.find((d) => d.kind === 'ConfigMap');
+    expect(cm?.data?.MQ_SERVICE_AUTH_ALLOWED_SERVICES).toBe('platform-api,event-catalog');
+  });
+
+  it('refuses an empty list-form allowedServices', () => {
+    let message = '';
+    try {
+      helmTemplate(['auth.allowedServices=null']);
+    } catch (err) {
+      message = String((err as { stderr?: string }).stderr ?? err);
+    }
+    expect(message).toMatch(/auth\.allowedServices is required/);
+  });
+
   it('passes the allowed services to the server', () => {
     const cm = render().find((d) => d.kind === 'ConfigMap');
     expect(cm?.data?.MQ_SERVICE_AUTH_ALLOWED_SERVICES).toBe('platform-api');

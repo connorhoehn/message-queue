@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.3 — 2026-11-07
+
+- Queue create/put need `MQ_ADMIN_TOKEN`; `GET /queues` lists only queues the caller's token holds a permission on (all of them for the admin token); consumer-group routes need receive permission on the group's queue (bound at first create/join; delete and offset commits need queue admin; listing all groups needs the admin token); Helm accepts `auth.allowedServices` as a list; the schema lookup sends `EVENT_CATALOG_AUTH_TOKEN` as a bearer. If the catalog lookup still fails (401, timeout, any non-404 error) the publish path fails open: the message is accepted without validation and a warning is logged, cached for 60 s.
+
 ## 0.6.2 — 2026-11-07
 
 - Authentication on by default: Helm sets production mode, reads both auth secrets from a Kubernetes Secret, enables the network policy and refuses to render without `auth.allowedServices`; queues with no access list are denied once auth is on; ACL, quota, audit and schema-read routes need `MQ_ADMIN_TOKEN`; search, DLQ, attributes and inspect need receive permission; redrive needs send permission on the target; ACL responses, logs and audit rows never carry token values.
