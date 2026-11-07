@@ -31,6 +31,11 @@ export interface AuthConfig {
 
 type Permission = 'send' | 'receive' | 'admin';
 
+/** Picks the queue a request acts on. Defaults to the `:queueName` route param. */
+export type QueueResolver = (req: Request) => string | undefined;
+
+const fromParams: QueueResolver = (req) => req.params.queueName;
+
 const DENIED: Record<Permission, string> = {
   send: 'You do not have permission to send messages to this queue.',
   receive: 'You do not have permission to receive messages from this queue.',
@@ -137,32 +142,33 @@ export class AuthManager {
   /**
    * Middleware to enforce send permission on a queue.
    */
-  requireSendPermission() {
-    return this.requirePermission('send');
+  requireSendPermission(resolveQueue: QueueResolver = fromParams) {
+    return this.requirePermission('send', resolveQueue);
   }
 
   /**
    * Middleware to enforce receive permission on a queue.
    */
-  requireReceivePermission() {
-    return this.requirePermission('receive');
+  requireReceivePermission(resolveQueue: QueueResolver = fromParams) {
+    return this.requirePermission('receive', resolveQueue);
   }
 
   /**
    * Middleware to enforce admin permission on a queue. The operator admin
    * token also passes, so queues with no ACL can still be administered.
    */
-  requireAdminPermission() {
-    return this.requirePermission('admin');
+  requireAdminPermission(resolveQueue: QueueResolver = fromParams) {
+    return this.requirePermission('admin', resolveQueue);
   }
 
-  private requirePermission(permission: Permission) {
+  private requirePermission(permission: Permission, resolveQueue: QueueResolver) {
     return (req: Request, res: Response, next: NextFunction) => {
       if (!this.config.enabled) {
         return next();
       }
 
-      const queueName = req.params.queueName;
+      const resolved = resolveQueue(req);
+      const queueName = typeof resolved === 'string' && resolved.length > 0 ? resolved : undefined;
       const token = this.extractToken(req);
       if (!token) return this.unauthorized(res);
 

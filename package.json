@@ -1,6 +1,6 @@
 {
   "name": "@connorhoehnslalom/message-queue",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "In-process and standalone message queue with SQS-compliant semantics",
   "type": "module",
   "main": "./dist/index.js",
@@ -25,7 +25,7 @@
     "admin:install": "cd src/admin && npm install",
     "test:e2e:ui": "cd src/admin && npx playwright test",
     "test:e2e:ui:headed": "cd src/admin && npx playwright test --headed",
-    "test:helm": "helm lint ./helm/message-queue && helm template mq ./helm/message-queue --values helm/message-queue/values.yaml > /dev/null",
+    "test:helm": "helm lint ./helm/message-queue && helm template mq ./helm/message-queue --values helm/message-queue/values.yaml --set auth.allowedServices=example > /dev/null",
     "audit:standalone": "bash scripts/audit-standalone.sh",
     "prepare": "test -f dist/client/index.cjs || npm run build",
     "prepack": "npm run build",

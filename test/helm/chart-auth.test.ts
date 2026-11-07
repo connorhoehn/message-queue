@@ -23,8 +23,16 @@ function helmAvailable(): boolean {
 
 type Doc = { kind?: string; metadata?: { name?: string }; data?: Record<string, string>; spec?: any };
 
-function render(...set: string[]): Doc[] {
+const ALLOWED = 'auth.allowedServices=platform-api';
+
+function helmTemplate(set: string[]): string {
   const args = ['template', 'mq', chart];
+  for (const s of set) args.push('--set', s);
+  return execFileSync('helm', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+function render(...set: string[]): Doc[] {
+  const args = ['template', 'mq', chart, '--set', ALLOWED];
   for (const s of set) args.push('--set', s);
   const out = execFileSync('helm', args, { encoding: 'utf8' });
   return (yaml.loadAll(out) as Doc[]).filter(Boolean);
@@ -47,7 +55,22 @@ function secretRef(c: any, envName: string): { name: string; key: string; option
 const describeHelm = helmAvailable() ? describe : describe.skip;
 
 describeHelm('helm chart: authentication on by default', () => {
-  it('renders no container lacking the auth secret references', () => {
+  it('refuses to render with default values, naming auth.allowedServices', () => {
+    let message = '';
+    try {
+      helmTemplate([]);
+    } catch (err) {
+      message = String((err as { stderr?: string }).stderr ?? err);
+    }
+    expect(message).toMatch(/auth\.allowedServices is required/);
+  });
+
+  it('passes the allowed services to the server', () => {
+    const cm = render().find((d) => d.kind === 'ConfigMap');
+    expect(cm?.data?.MQ_SERVICE_AUTH_ALLOWED_SERVICES).toBe('platform-api');
+  });
+
+  it('renders no container lacking the auth secret references (defaults plus the required allowedServices)', () => {
     const docs = render();
     const all = containers(docs);
     expect(all.length).toBeGreaterThan(0);

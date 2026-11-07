@@ -308,4 +308,52 @@ describe('Auth ACL Integration', () => {
         .set('Authorization', 'Bearer client-a').expect(200);
     });
   });
+
+  describe('Remaining queue and operator routes', () => {
+    const q = () => `/api/v1/queues/${queueName}`;
+    const adminOnly: Array<[string, 'get' | 'put' | 'delete', () => string]> = [
+      ['PUT /admin/quotas/:clientId', 'put', () => '/api/v1/admin/quotas/client-x'],
+      ['DELETE /admin/quotas/:clientId', 'delete', () => '/api/v1/admin/quotas/client-x'],
+      ['GET /admin/quotas', 'get', () => '/api/v1/admin/quotas'],
+      ['GET /admin/quotas/:clientId', 'get', () => '/api/v1/admin/quotas/client-x'],
+      ['GET /admin/audit', 'get', () => '/api/v1/admin/audit'],
+      ['GET /queues/:q/audit', 'get', () => `${q()}/audit`],
+      ['GET /queues/:q/redrive/audit', 'get', () => `${q()}/redrive/audit`],
+      ['GET /queues/:q/schema', 'get', () => `${q()}/schema`],
+    ];
+
+    beforeEach(async () => {
+      await request(app).put(`/api/v1/admin/acls/${queueName}`).set('Authorization', ADMIN)
+        .send({ allowSend: ['client-a'], allowReceive: ['client-a'], allowAdmin: ['client-a'] }).expect(200);
+    });
+
+    it.each(adminOnly)('%s is 401 without a token', async (_name, method, url) => {
+      await request(app)[method](url()).send({ produceMsgsPerSec: 1 }).expect(401);
+    });
+
+    it.each(adminOnly)('%s is 403 for a queue token', async (_name, method, url) => {
+      await request(app)[method](url()).set('Authorization', 'Bearer client-a')
+        .send({ produceMsgsPerSec: 1 }).expect(403);
+    });
+
+    it('GET /admin/quotas is served to the admin token', async () => {
+      await request(app).get('/api/v1/admin/quotas').set('Authorization', ADMIN).expect(200);
+    });
+
+    it.each(['attributes', 'inspect'])('GET /queues/:q/%s is 401 without a token, 403 without receive', async (suffix) => {
+      await request(app).get(`${q()}/${suffix}`).expect(401);
+      await request(app).get(`${q()}/${suffix}`).set('Authorization', 'Bearer client-b').expect(403);
+      await request(app).get(`${q()}/${suffix}`).set('Authorization', 'Bearer client-a').expect(200);
+    });
+
+    it('POST /queues/:q/redrive needs send permission on the target queue', async () => {
+      const body = { target_queue_name: queueName, max_messages: 1 };
+      await request(app).post('/api/v1/queues/some-dlq/redrive').send(body).expect(401);
+      await request(app).post('/api/v1/queues/some-dlq/redrive')
+        .set('Authorization', 'Bearer client-b').send(body).expect(403);
+      // A target the caller cannot send to (no ACL) is refused too.
+      await request(app).post('/api/v1/queues/some-dlq/redrive')
+        .set('Authorization', 'Bearer client-a').send({ target_queue_name: 'other-queue' }).expect(403);
+    });
+  });
 });

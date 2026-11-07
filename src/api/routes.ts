@@ -55,6 +55,9 @@ export function createQueueRoutes(
   options: QueueRoutesOptions = {},
 ) {
   const router = Router();
+  // Operator-only surfaces (ACLs, quotas, audit trails, schema reads) need
+  // the MQ_ADMIN_TOKEN whenever auth is on.
+  const requireGlobalAdmin = authManager.requireGlobalAdmin();
   mountSubscriptionRoutes(router, queueService, authManager);
   const schemaDeps = options.schemaValidation;
   const replicationServices =
@@ -142,7 +145,7 @@ export function createQueueRoutes(
   });
 
   // Get queue attributes
-  router.get('/queues/:queueName/attributes', async (req, res, next) => {
+  router.get('/queues/:queueName/attributes', authManager.requireReceivePermission(), async (req, res, next) => {
     try {
       const response = await queueService.getQueueAttributes({
         queue_name: req.params.queueName,
@@ -163,7 +166,7 @@ export function createQueueRoutes(
   });
 
   // Inspect queue (deep stats for admin UI)
-  router.get('/queues/:queueName/inspect', async (req, res, next) => {
+  router.get('/queues/:queueName/inspect', authManager.requireReceivePermission(), async (req, res, next) => {
     try {
       const attrs = await queueService.getQueueAttributes({
         queue_name: req.params.queueName,
@@ -218,7 +221,7 @@ export function createQueueRoutes(
     }
   });
 
-  router.get('/queues/:queueName/schema', async (req, res, next) => {
+  router.get('/queues/:queueName/schema', requireGlobalAdmin, async (req, res, next) => {
     try {
       const schema = queueService.getQueueSchema(req.params.queueName);
       if (!schema) {
@@ -562,7 +565,10 @@ export function createQueueRoutes(
   // Redrive messages from DLQ. Phase 3: accepts optional
   // `min_age_seconds` filter so callers can avoid replaying still-failing
   // messages, and writes an audit row with the caller identity.
-  router.post('/queues/:sourceName/redrive', async (req, res, next) => {
+  // Redrive publishes into the target queue, so it needs send permission there.
+  const targetQueue = (req: { body?: { target_queue_name?: unknown } }) =>
+    typeof req.body?.target_queue_name === 'string' ? req.body.target_queue_name : undefined;
+  router.post('/queues/:sourceName/redrive', authManager.requireSendPermission(targetQueue), async (req, res, next) => {
     try {
       // Best-effort actor extraction. AuthMiddleware (if active) sets
       // `req.auth?.clientId`; default to remote IP otherwise.
@@ -630,7 +636,7 @@ export function createQueueRoutes(
   // P5 Phase 2: per-queue operation audit trail (enqueue/dequeue/delete/depth_exceeded).
   // GET /queues/:id/audit?limit=50&before=<ISO-timestamp>
   // Returns newest-first, bounded by `limit` (default 50, max 1000).
-  router.get('/queues/:queueName/audit', async (req, res, next) => {
+  router.get('/queues/:queueName/audit', requireGlobalAdmin, async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
       const limit =
@@ -650,7 +656,7 @@ export function createQueueRoutes(
   });
 
   // Phase 3: list redrive audit entries for a source queue.
-  router.get('/queues/:sourceName/redrive/audit', async (req, res, next) => {
+  router.get('/queues/:sourceName/redrive/audit', requireGlobalAdmin, async (req, res, next) => {
     try {
       validateQueueName(req.params.sourceName);
       const limit =
@@ -671,7 +677,7 @@ export function createQueueRoutes(
   mountConsumerGroupRoutes(router, queueService);
 
   // Admin: Set client quota
-  router.put('/admin/quotas/:clientId', async (req, res, next) => {
+  router.put('/admin/quotas/:clientId', requireGlobalAdmin, async (req, res, next) => {
     try {
       const prior = await quotaEnforcer.getClientQuota(req.params.clientId);
       await quotaEnforcer.setClientQuota(req.params.clientId, req.body);
@@ -694,7 +700,7 @@ export function createQueueRoutes(
   });
 
   // Admin: Clear client quota
-  router.delete('/admin/quotas/:clientId', async (req, res, next) => {
+  router.delete('/admin/quotas/:clientId', requireGlobalAdmin, async (req, res, next) => {
     try {
       const prior = await quotaEnforcer.getClientQuota(req.params.clientId);
       await quotaEnforcer.clearClientQuota(req.params.clientId);
@@ -714,7 +720,7 @@ export function createQueueRoutes(
   });
 
   // Admin: List all quotas
-  router.get('/admin/quotas', async (_req, res, next) => {
+  router.get('/admin/quotas', requireGlobalAdmin, async (_req, res, next) => {
     try {
       const quotas = await quotaEnforcer.listQuotas();
       res.json({ quotas });
@@ -726,7 +732,7 @@ export function createQueueRoutes(
   // P5.4 — admin audit log read. Newest-first, paginated. Returns
   // entries from whichever AuditStore backs the singleton AuditLog
   // (defaults to in-memory; DdbAuditStore opt-in via wiring).
-  router.get('/admin/audit', async (req, res, next) => {
+  router.get('/admin/audit', requireGlobalAdmin, async (req, res, next) => {
     try {
       const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
       const offset = req.query.offset === undefined ? 0 : Number(req.query.offset);
@@ -741,7 +747,7 @@ export function createQueueRoutes(
   });
 
   // P5.1 — single-client quota read.
-  router.get('/admin/quotas/:clientId', async (req, res, next) => {
+  router.get('/admin/quotas/:clientId', requireGlobalAdmin, async (req, res, next) => {
     try {
       const row = await quotaEnforcer.getClientQuota(req.params.clientId);
       if (!row) {
@@ -758,8 +764,6 @@ export function createQueueRoutes(
 
   // Admin: ACL administration is operator-only. Responses report how many
   // tokens hold each permission and never echo the tokens themselves.
-  const requireGlobalAdmin = authManager.requireGlobalAdmin();
-
   // Admin: Set queue ACL
   router.put('/admin/acls/:queueName', requireGlobalAdmin, async (req, res, next) => {
     try {

@@ -9,7 +9,7 @@ data:
   NODE_ENV: {{ .Values.config.nodeEnv | default "production" | quote }}
   # Queue access lists are enforced; queues with no access list are denied.
   AUTH_ENABLED: {{ .Values.config.authEnabled | default "true" | quote }}
-  MQ_SERVICE_AUTH_ALLOWED_SERVICES: {{ .Values.auth.allowedServices | quote }}
+  MQ_SERVICE_AUTH_ALLOWED_SERVICES: {{ required "auth.allowedServices is required: set the comma-separated service ids allowed to call the queue (e.g. --set auth.allowedServices=platform-api,event-catalog). Without it every pod stays unready." .Values.auth.allowedServices | quote }}
   PORT: {{ .Values.service.httpPort | quote }}
   HOST: "0.0.0.0"
   LOG_LEVEL: {{ .Values.config.logLevel | quote }}

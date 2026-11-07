@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.2 — 2026-11-07
+
+- Authentication on by default: Helm sets production mode, reads both auth secrets from a Kubernetes Secret, enables the network policy and refuses to render without `auth.allowedServices`; queues with no access list are denied once auth is on; ACL, quota, audit and schema-read routes need `MQ_ADMIN_TOKEN`; search, DLQ, attributes and inspect need receive permission; redrive needs send permission on the target; ACL responses, logs and audit rows never carry token values.
+
 ## 0.6.1 — 2026-11-04
 
 - Move `distributed-core` from v0.48.0 to v0.50.1 (`eea5c874`) and `@connorhoehn/service-runtime` from v0.5.1 to v0.6.1 (`c5f36e4`, same DC sha), so installs carry a single distributed-core copy instead of nesting 0.48.0. The root, `/messaging-queue`, `/replication` and `/transport` symbols this package imports are unchanged; no code change. Default suite: 132 suites / 1,564 tests pass.

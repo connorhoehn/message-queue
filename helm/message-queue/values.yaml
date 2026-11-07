@@ -57,8 +57,11 @@ auth:
   adminToken: ""
   serviceAuthSecretKey: MQ_SERVICE_AUTH_SECRET
   adminTokenKey: MQ_ADMIN_TOKEN
-  # Comma-separated service ids allowed to call the queue (signed with the
-  # service auth secret). Empty keeps the pods unready until it is set.
+  # REQUIRED. Comma-separated service ids allowed to call the queue (each
+  # request is signed with the service auth secret), e.g.
+  # "platform-api,event-catalog". Rendering fails while this is empty;
+  # in production mode the server would otherwise refuse every request
+  # and the pods would never become ready.
   allowedServices: ""
 
 persistence:
