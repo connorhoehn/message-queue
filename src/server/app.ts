@@ -57,6 +57,7 @@ export function createApp(queueService: QueueService, lifecycle: AppLifecycle = 
   // Initialize auth manager
   const authManager = new AuthManager({
     enabled: config.authEnabled,
+    adminToken: config.adminToken,
   });
 
   // Expose quota enforcer and auth manager for admin routes

@@ -63,6 +63,7 @@ Settings that matter most (`PORT`, default 3000, sets the listen port):
 - `MESSAGE_QUEUE_PROFILE` and `MESSAGE_QUEUE_REPLICAS` declare how many processes share durable storage. Production startup refuses a profile the selected store cannot support.
 - `MQ_SERVICE_AUTH_SECRET` and `MQ_SERVICE_AUTH_ALLOWED_SERVICES`: required when `NODE_ENV=production`. Every route except `/health` and `/ready` then needs a signed `X-Service-Auth` header.
 - `REDIS_URL` (optional) shares WebSocket fan-out between processes.
+- `AUTH_ENABLED=true` or `MQ_ADMIN_TOKEN` turns on per-queue access lists (token in `X-API-Key` or `Authorization: Bearer`). A queue with no access list is then closed, `/api/v1/admin/acls` needs `MQ_ADMIN_TOKEN`, and the ACL routes report counts, never tokens. The Helm chart turns this on and reads both secrets from a Kubernetes Secret (`auth.existingSecret`, default `<release>-message-queue-auth`).
 
 The admin UI is in `src/admin` (`npm run admin:install`, then `npm run admin:dev` on :5179); the container image serves a built copy at `/admin`.
 

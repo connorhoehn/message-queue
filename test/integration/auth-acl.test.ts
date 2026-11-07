@@ -5,6 +5,8 @@ import { createApp } from '../../src/server/app.js';
 import { QueueService } from '../../src/services/QueueService.js';
 import type { Application } from 'express';
 
+const ADMIN = 'Bearer test-admin-token';
+
 describe('Auth ACL Integration', () => {
   let app: Application;
   let queueService: QueueService;
@@ -13,12 +15,14 @@ describe('Auth ACL Integration', () => {
   beforeAll(() => {
     // Enable auth for this test
     process.env.AUTH_ENABLED = 'true';
+    process.env.MQ_ADMIN_TOKEN = 'test-admin-token';
     queueService = new QueueService();
     app = createApp(queueService);
   });
 
   afterAll(() => {
     process.env.AUTH_ENABLED = 'false';
+    delete process.env.MQ_ADMIN_TOKEN;
   });
 
   beforeEach(async () => {
@@ -31,10 +35,10 @@ describe('Auth ACL Integration', () => {
 
   afterEach(async () => {
     // Clean up ACL
-    await request(app).delete(`/api/v1/admin/acls/${queueName}`);
+    await request(app).delete(`/api/v1/admin/acls/${queueName}`).set('Authorization', ADMIN);
 
     // Clean up queue
-    await request(app).delete(`/api/v1/queues/${queueName}`);
+    await request(app).delete(`/api/v1/queues/${queueName}`).set('Authorization', ADMIN);
   });
 
   describe('Send ACL', () => {
@@ -42,6 +46,7 @@ describe('Auth ACL Integration', () => {
       // Set ACL allowing only client-A to send
       await request(app)
         .put(`/api/v1/admin/acls/${queueName}`)
+        .set('Authorization', ADMIN)
         .send({
           allowSend: ['client-a'],
           allowReceive: [],
@@ -63,6 +68,7 @@ describe('Auth ACL Integration', () => {
       // Set ACL allowing only client-A to send
       await request(app)
         .put(`/api/v1/admin/acls/${queueName}`)
+        .set('Authorization', ADMIN)
         .send({
           allowSend: ['client-a'],
           allowReceive: [],
@@ -84,6 +90,7 @@ describe('Auth ACL Integration', () => {
       // Set ACL: client-A can send and receive
       await request(app)
         .put(`/api/v1/admin/acls/${queueName}`)
+        .set('Authorization', ADMIN)
         .send({
           allowSend: ['client-a'],
           allowReceive: ['client-a'],
@@ -111,6 +118,7 @@ describe('Auth ACL Integration', () => {
       // Set ACL: only client-A can receive
       await request(app)
         .put(`/api/v1/admin/acls/${queueName}`)
+        .set('Authorization', ADMIN)
         .send({
           allowSend: [],
           allowReceive: ['client-a'],
@@ -131,6 +139,7 @@ describe('Auth ACL Integration', () => {
       // Set ACL: only client-A has admin access
       await request(app)
         .put(`/api/v1/admin/acls/${queueName}`)
+        .set('Authorization', ADMIN)
         .send({
           allowSend: [],
           allowReceive: [],
@@ -149,6 +158,7 @@ describe('Auth ACL Integration', () => {
       // Set ACL: only client-A has admin access
       await request(app)
         .put(`/api/v1/admin/acls/${queueName}`)
+        .set('Authorization', ADMIN)
         .send({
           allowSend: [],
           allowReceive: [],
@@ -165,10 +175,11 @@ describe('Auth ACL Integration', () => {
   });
 
   describe('ACL clearing', () => {
-    it('should re-allow all clients after ACL is cleared', async () => {
+    it('should deny every client once the ACL is cleared', async () => {
       // Set restrictive ACL
       await request(app)
         .put(`/api/v1/admin/acls/${queueName}`)
+        .set('Authorization', ADMIN)
         .send({
           allowSend: ['client-a'],
           allowReceive: ['client-a'],
@@ -186,22 +197,24 @@ describe('Auth ACL Integration', () => {
       // Clear ACL
       await request(app)
         .delete(`/api/v1/admin/acls/${queueName}`)
+        .set('Authorization', ADMIN)
         .expect(200);
 
-      // Now client-B can send
+      // A queue with no access list is closed once auth is on.
       await request(app)
         .post(`/api/v1/queues/${queueName}/messages`)
-        .set('Authorization', 'Bearer client-b')
+        .set('Authorization', 'Bearer client-a')
         .send({ message_body: 'test' })
-        .expect(201);
+        .expect(403);
     });
   });
 
   describe('Missing auth header', () => {
-    it('should return 403 when no auth header provided (defaults to anonymous)', async () => {
+    it('should return 401 when no auth header is provided', async () => {
       // Set ACL requiring auth
       await request(app)
         .put(`/api/v1/admin/acls/${queueName}`)
+        .set('Authorization', ADMIN)
         .send({
           allowSend: ['client-a'],
           allowReceive: [],
@@ -209,11 +222,90 @@ describe('Auth ACL Integration', () => {
         })
         .expect(200);
 
-      // No auth header defaults to 'anonymous' token, which is not in allowSend, so 403
+      // No auth header is unauthenticated, not an implicit "anonymous" token.
       await request(app)
         .post(`/api/v1/queues/${queueName}/messages`)
         .send({ message_body: 'test' })
+        .expect(401);
+    });
+  });
+
+  describe('Queues with no access list', () => {
+    it.each([
+      ['post', 'messages', { message_body: 'x' }],
+      ['get', 'messages', undefined],
+      ['get', 'messages/search?q=x', undefined],
+      ['get', 'dlq', undefined],
+    ] as const)('denies %s %s with a token and no ACL', async (method, suffix, body) => {
+      const call = request(app)[method](`/api/v1/queues/${queueName}/${suffix}`)
+        .set('Authorization', 'Bearer client-a');
+      await (body ? call.send(body) : call).expect(403);
+    });
+
+    it('denies an unauthenticated caller with 401', async () => {
+      await request(app).get(`/api/v1/queues/${queueName}/messages`).expect(401);
+    });
+
+    it('lets the admin token perform queue admin operations', async () => {
+      await request(app).post(`/api/v1/queues/${queueName}/purge`).set('Authorization', ADMIN).expect(200);
+    });
+  });
+
+  describe('ACL administration', () => {
+    it.each([
+      ['put', `/api/v1/admin/acls/${queueName}`],
+      ['get', `/api/v1/admin/acls/${queueName}`],
+      ['delete', `/api/v1/admin/acls/${queueName}`],
+      ['get', '/api/v1/admin/acls'],
+    ] as const)('%s %s returns 401 without the admin token', async (method, url) => {
+      await request(app)[method](url)
+        .send({ allowSend: ['x'], allowReceive: ['x'], allowAdmin: ['x'] })
+        .expect(401);
+    });
+
+    it.each([
+      ['put', `/api/v1/admin/acls/${queueName}`],
+      ['get', '/api/v1/admin/acls'],
+    ] as const)('%s %s returns 403 for a queue admin token', async (method, url) => {
+      await request(app).put(`/api/v1/admin/acls/${queueName}`).set('Authorization', ADMIN)
+        .send({ allowSend: [], allowReceive: [], allowAdmin: ['client-a'] }).expect(200);
+      await request(app)[method](url).set('Authorization', 'Bearer client-a')
+        .send({ allowSend: ['client-a'], allowReceive: ['client-a'], allowAdmin: ['client-a'] })
         .expect(403);
+    });
+
+    it('never returns token values', async () => {
+      await request(app).put(`/api/v1/admin/acls/${queueName}`).set('Authorization', ADMIN)
+        .send({ allowSend: ['secret-send'], allowReceive: ['secret-recv'], allowAdmin: ['secret-admin'] })
+        .expect(200);
+      const list = await request(app).get('/api/v1/admin/acls').set('Authorization', ADMIN).expect(200);
+      const one = await request(app).get(`/api/v1/admin/acls/${queueName}`).set('Authorization', ADMIN).expect(200);
+      for (const body of [list.body, one.body]) {
+        expect(JSON.stringify(body)).not.toMatch(/secret-(send|recv|admin)/);
+      }
+      expect(one.body.acl).toEqual({ allowSendCount: 1, allowReceiveCount: 1, allowAdminCount: 1 });
+    });
+
+    it('rejects a malformed ACL body', async () => {
+      await request(app).put(`/api/v1/admin/acls/${queueName}`).set('Authorization', ADMIN)
+        .send({ allowSend: 'client-a' }).expect(400);
+    });
+  });
+
+  describe('Read routes require receive permission', () => {
+    beforeEach(async () => {
+      await request(app).put(`/api/v1/admin/acls/${queueName}`).set('Authorization', ADMIN)
+        .send({ allowSend: ['client-a'], allowReceive: ['client-a'], allowAdmin: [] }).expect(200);
+    });
+
+    it.each(['messages/search?q=x', 'dlq'])('%s is 403 without receive permission', async (suffix) => {
+      await request(app).get(`/api/v1/queues/${queueName}/${suffix}`)
+        .set('Authorization', 'Bearer client-b').expect(403);
+    });
+
+    it.each(['messages/search?q=x', 'dlq'])('%s is allowed with receive permission', async (suffix) => {
+      await request(app).get(`/api/v1/queues/${queueName}/${suffix}`)
+        .set('Authorization', 'Bearer client-a').expect(200);
     });
   });
 });

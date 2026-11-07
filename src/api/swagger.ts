@@ -21,6 +21,15 @@ const options: swaggerJsdoc.Options = {
     ],
     components: {
       schemas: {
+        QueueAclSummary: {
+          type: 'object',
+          description: 'Number of tokens holding each permission. Token values are never returned.',
+          properties: {
+            allowSendCount: { type: 'integer' },
+            allowReceiveCount: { type: 'integer' },
+            allowAdminCount: { type: 'integer' },
+          },
+        },
         Queue: {
           type: 'object',
           properties: {
@@ -1064,7 +1073,7 @@ const options: swaggerJsdoc.Options = {
       '/admin/acls': {
         get: {
           summary: 'List all ACLs',
-          description: 'Returns all configured queue ACLs',
+          description: 'Returns how many tokens hold each permission on every queue with an ACL. Token values are never returned. Requires the operator admin token (MQ_ADMIN_TOKEN) when auth is on.',
           responses: {
             '200': {
               description: 'List of ACLs',
@@ -1081,29 +1090,7 @@ const options: swaggerJsdoc.Options = {
                             queueName: {
                               type: 'string',
                             },
-                            acl: {
-                              type: 'object',
-                              properties: {
-                                allowSend: {
-                                  type: 'array',
-                                  items: {
-                                    type: 'string',
-                                  },
-                                },
-                                allowReceive: {
-                                  type: 'array',
-                                  items: {
-                                    type: 'string',
-                                  },
-                                },
-                                allowAdmin: {
-                                  type: 'array',
-                                  items: {
-                                    type: 'string',
-                                  },
-                                },
-                              },
-                            },
+                            acl: { $ref: '#/components/schemas/QueueAclSummary' },
                           },
                         },
                       },
@@ -1118,7 +1105,7 @@ const options: swaggerJsdoc.Options = {
       '/admin/acls/{queueName}': {
         get: {
           summary: 'Get queue ACL',
-          description: 'Returns the ACL configured for a specific queue',
+          description: 'Returns how many tokens hold each permission on the queue. Token values are never returned. Requires the operator admin token when auth is on.',
           parameters: [
             {
               name: 'queueName',
@@ -1138,29 +1125,7 @@ const options: swaggerJsdoc.Options = {
                   schema: {
                     type: 'object',
                     properties: {
-                      acl: {
-                        type: 'object',
-                        properties: {
-                          allowSend: {
-                            type: 'array',
-                            items: {
-                              type: 'string',
-                            },
-                          },
-                          allowReceive: {
-                            type: 'array',
-                            items: {
-                              type: 'string',
-                            },
-                          },
-                          allowAdmin: {
-                            type: 'array',
-                            items: {
-                              type: 'string',
-                            },
-                          },
-                        },
-                      },
+                      acl: { $ref: '#/components/schemas/QueueAclSummary' },
                     },
                   },
                 },

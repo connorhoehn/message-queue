@@ -33,3 +33,16 @@ Pod 0 is always the initial seed; others connect to it.
 {{- end -}}
 {{- join "," $seeds -}}
 {{- end }}
+
+{{/*
+Name of the Secret holding MQ_SERVICE_AUTH_SECRET and MQ_ADMIN_TOKEN.
+auth.existingSecret wins; otherwise "<fullname>-auth", which the chart
+templates only when auth.serviceAuthSecret or auth.adminToken is given.
+*/}}
+{{- define "message-queue.authSecretName" -}}
+{{- if .Values.auth.existingSecret -}}
+{{- .Values.auth.existingSecret -}}
+{{- else -}}
+{{- printf "%s-auth" (include "message-queue.fullname" .) -}}
+{{- end -}}
+{{- end }}

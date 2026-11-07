@@ -21,7 +21,10 @@ export interface AppConfig {
   globalSendRateLimit?: number;
   globalReceiveRateLimit?: number;
   globalAdminRateLimit?: number;
+  /** Queue ACL enforcement. On when AUTH_ENABLED=true or MQ_ADMIN_TOKEN is set. */
   authEnabled: boolean;
+  /** Operator token for ACL administration (MQ_ADMIN_TOKEN, from a Secret). */
+  adminToken?: string;
   consumerGroupPartitions: number;
   /**
    * Phase 5 (wave3-mq-7): when true, the publish path will look up the
@@ -79,7 +82,8 @@ export function loadConfig(): AppConfig {
     globalAdminRateLimit: process.env.GLOBAL_ADMIN_RATE_LIMIT
       ? parseEnvNumber('GLOBAL_ADMIN_RATE_LIMIT', 100)
       : undefined,
-    authEnabled: process.env.AUTH_ENABLED === 'true',
+    authEnabled: process.env.AUTH_ENABLED === 'true' || Boolean(process.env.MQ_ADMIN_TOKEN?.trim()),
+    adminToken: process.env.MQ_ADMIN_TOKEN?.trim() || undefined,
     consumerGroupPartitions: parseEnvNumber('CONSUMER_GROUP_PARTITIONS', 10),
     schemaValidationEnabled: process.env.SCHEMA_VALIDATION_ENABLED !== 'false',
     eventCatalogUrl: process.env.EVENT_CATALOG_URL || 'http://localhost:3010',

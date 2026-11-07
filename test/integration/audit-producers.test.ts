@@ -241,7 +241,7 @@ describe('P5.4 backfill — audit producers', () => {
     await request(app)
       .put('/api/v1/admin/acls/audit-acl-q')
       .set('X-Client-ID', 'admin-acl')
-      .send({ allowedClients: ['client-A'] })
+      .send({ allowSend: ['client-A'], allowReceive: ['client-A'], allowAdmin: [] })
       .expect(200);
 
     await flushAudit();
@@ -251,7 +251,9 @@ describe('P5.4 backfill — audit producers', () => {
     expect(entry).toBeDefined();
     expect(entry!.target_resource).toBe('queue=audit-acl-q');
     expect(entry!.client_id).toBe('admin-acl');
-    expect((entry!.new_value as Record<string, unknown>).allowedClients).toEqual(['client-A']);
+    // The audit trail records permission counts, never the tokens.
+    expect(entry!.new_value).toEqual({ allowSendCount: 1, allowReceiveCount: 1, allowAdminCount: 0 });
+    expect(JSON.stringify(entry)).not.toContain('client-A');
   });
 
   // -------------------------------------------------------------------------
@@ -261,7 +263,7 @@ describe('P5.4 backfill — audit producers', () => {
   it('DELETE /admin/acls/:queueName → emits acl.removed', async () => {
     await request(app)
       .put('/api/v1/admin/acls/audit-acl-del-q')
-      .send({ allowedClients: ['client-B'] })
+      .send({ allowSend: ['client-B'], allowReceive: [], allowAdmin: [] })
       .expect(200);
     await auditLog.clear();
 

@@ -3,7 +3,7 @@
 import { Router } from 'express';
 import type { QueueService } from '../services/QueueService.js';
 import type { QuotaEnforcer } from './quotaMiddleware.js';
-import type { AuthManager } from './authMiddleware.js';
+import { type AuthManager, invalidACL, summarizeACL } from './authMiddleware.js';
 import {
   validateQueueName,
   validateMessageBody,
@@ -350,7 +350,7 @@ export function createQueueRoutes(
   });
 
   // Search messages in queue
-  router.get('/queues/:queueName/messages/search', async (req, res, next) => {
+  router.get('/queues/:queueName/messages/search', authManager.requireReceivePermission(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
 
@@ -608,7 +608,7 @@ export function createQueueRoutes(
   // observability rows recorded each time a message was DLQ'd; the
   // underlying message bodies live in the DLQ queue's normal message
   // store and are still polled via `GET /queues/<dlq>/messages`.
-  router.get('/queues/:queueName/dlq', async (req, res, next) => {
+  router.get('/queues/:queueName/dlq', authManager.requireReceivePermission(), async (req, res, next) => {
     try {
       validateQueueName(req.params.queueName);
       const minAge =
@@ -756,12 +756,22 @@ export function createQueueRoutes(
     }
   });
 
+  // Admin: ACL administration is operator-only. Responses report how many
+  // tokens hold each permission and never echo the tokens themselves.
+  const requireGlobalAdmin = authManager.requireGlobalAdmin();
+
   // Admin: Set queue ACL
-  router.put('/admin/acls/:queueName', async (req, res, next) => {
+  router.put('/admin/acls/:queueName', requireGlobalAdmin, async (req, res, next) => {
     try {
+      validateQueueName(req.params.queueName);
+      const problem = invalidACL(req.body);
+      if (problem) {
+        res.status(400).json({ error: problem });
+        return;
+      }
       authManager.setQueueACL(req.params.queueName, req.body);
       emitAdminAudit(req, 'acl.set', `queue=${req.params.queueName}`, {
-        new_value: req.body,
+        new_value: summarizeACL(req.body),
       });
       res.json({ success: true });
     } catch (err) {
@@ -770,21 +780,21 @@ export function createQueueRoutes(
   });
 
   // Admin: Get queue ACL
-  router.get('/admin/acls/:queueName', async (req, res, next) => {
+  router.get('/admin/acls/:queueName', requireGlobalAdmin, async (req, res, next) => {
     try {
       const acl = authManager.getQueueACL(req.params.queueName);
       if (!acl) {
         res.status(404).json({ error: 'ACL not found' });
         return;
       }
-      res.json({ acl });
+      res.json({ acl: summarizeACL(acl) });
     } catch (err) {
       next(err);
     }
   });
 
   // Admin: Clear queue ACL
-  router.delete('/admin/acls/:queueName', async (req, res, next) => {
+  router.delete('/admin/acls/:queueName', requireGlobalAdmin, async (req, res, next) => {
     try {
       authManager.clearQueueACL(req.params.queueName);
       emitAdminAudit(req, 'acl.removed', `queue=${req.params.queueName}`);
@@ -795,9 +805,12 @@ export function createQueueRoutes(
   });
 
   // Admin: List all ACLs
-  router.get('/admin/acls', async (_req, res, next) => {
+  router.get('/admin/acls', requireGlobalAdmin, async (_req, res, next) => {
     try {
-      const acls = authManager.listACLs();
+      const acls = authManager.listACLs().map(({ queueName, acl }) => ({
+        queueName,
+        acl: summarizeACL(acl),
+      }));
       res.json({ acls });
     } catch (err) {
       next(err);

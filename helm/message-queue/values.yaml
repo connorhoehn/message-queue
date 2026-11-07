@@ -23,6 +23,10 @@ resources:
     memory: 2Gi
 
 config:
+  # Production mode: service auth fails closed when its secret is missing.
+  nodeEnv: production
+  # Enforce queue access lists. Queues with no access list are denied.
+  authEnabled: "true"
   logLevel: info
   corsOrigins: "*"
   maxMessageSize: 262144
@@ -37,6 +41,25 @@ config:
   raftDataDir: /data/raft
   raftSnapshotThreshold: 10000
   replicationFactor: 3
+
+# Authentication. Both keys are read from a Kubernetes Secret, never the
+# ConfigMap. By default the pods reference a Secret named
+# "<fullname>-auth" that you create out of band:
+#   kubectl create secret generic <fullname>-auth \
+#     --from-literal=MQ_SERVICE_AUTH_SECRET=... --from-literal=MQ_ADMIN_TOKEN=...
+# The reference is not optional, so pods do not start without it.
+auth:
+  # Name of an existing Secret to read the keys from. Overrides the default.
+  existingSecret: ""
+  # When set (and existingSecret is empty), the chart templates the Secret.
+  # Prefer existingSecret so the values never sit in a values file.
+  serviceAuthSecret: ""
+  adminToken: ""
+  serviceAuthSecretKey: MQ_SERVICE_AUTH_SECRET
+  adminTokenKey: MQ_ADMIN_TOKEN
+  # Comma-separated service ids allowed to call the queue (signed with the
+  # service auth secret). Empty keeps the pods unready until it is set.
+  allowedServices: ""
 
 persistence:
   enabled: true
@@ -152,7 +175,7 @@ ingress:
     #     - message-queue.example.com
 
 networkPolicy:
-  enabled: false
+  enabled: true
   # Restrict admin port access to specific sources
   adminAccessFrom: []
     # - podSelector:
@@ -164,6 +187,15 @@ networkPolicy:
   allowExternalEgress: true
   egressExclude: []
     # - 169.254.169.254/32  # AWS metadata endpoint
+  # Extra egress rules, e.g. to event-catalog or Redis on non-HTTP ports.
+  extraEgress: []
+    # - to:
+    #     - podSelector:
+    #         matchLabels:
+    #           app.kubernetes.io/name: event-catalog
+    #   ports:
+    #     - protocol: TCP
+    #       port: 3010
 
 monitoring:
   serviceMonitor:

@@ -40,6 +40,7 @@ const stubQuota: any = {
 };
 const stubAuth: any = {
   requireAdminPermission: () => noopMiddleware,
+  requireGlobalAdmin: () => noopMiddleware,
   requireSendPermission: () => noopMiddleware,
   requireReceivePermission: () => noopMiddleware,
   setQueueACL: () => {},

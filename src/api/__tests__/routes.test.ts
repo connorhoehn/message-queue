@@ -42,6 +42,7 @@ const mockAuthManager = {
   requireAdminPermission: jest.fn(() => noop),
   requireSendPermission: jest.fn(() => noop),
   requireReceivePermission: jest.fn(() => noop),
+  requireGlobalAdmin: jest.fn(() => noop),
   checkQueuePermission: jest.fn(() => noop),
   setACL: jest.fn(),
   clearACL: jest.fn(),
@@ -82,8 +83,10 @@ describe('Queue Routes', () => {
 
     // Re-wire mocks after clearAllMocks resets return values
     (mockAuthManager.requireAdminPermission as jest.MockedFunction<any>).mockReturnValue(noop);
+    (mockAuthManager.requireGlobalAdmin as jest.MockedFunction<any>).mockReturnValue(noop);
     (mockAuthManager.requireSendPermission as jest.MockedFunction<any>).mockReturnValue(noop);
     (mockAuthManager.requireReceivePermission as jest.MockedFunction<any>).mockReturnValue(noop);
+    (mockAuthManager.requireGlobalAdmin as jest.MockedFunction<any>).mockReturnValue(noop);
     (mockQuotaEnforcer.sendQuotaCheck as jest.MockedFunction<any>).mockReturnValue(noop);
     (mockQuotaEnforcer.receiveQuotaCheck as jest.MockedFunction<any>).mockReturnValue(noop);
   });

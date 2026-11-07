@@ -1,6 +1,7 @@
 // Unit tests for auth middleware
 
 import { AuthManager } from '../authMiddleware.js';
+import logger from '../../logger.js';
 import { Request, Response, NextFunction } from 'express';
 
 // Set NODE_ENV to production to avoid pino-pretty dependency
@@ -84,7 +85,7 @@ describe('AuthManager', () => {
       expect(nextCalled).toBe(true);
     });
 
-    it('should allow requests when no ACL configured for queue', async () => {
+    it('should deny requests when no ACL configured for queue', async () => {
       const middleware = authManager.requireSendPermission();
 
       const req = {
@@ -92,14 +93,22 @@ describe('AuthManager', () => {
         header: () => 'any-token',
       } as unknown as Request;
 
-      const res = {} as Response;
+      let statusCode = 0;
+      const res = {
+        status: (code: number) => {
+          statusCode = code;
+          return res;
+        },
+        json: () => res,
+      } as unknown as Response;
       let nextCalled = false;
       const next = (() => {
         nextCalled = true;
       }) as unknown as NextFunction;
 
       middleware(req, res, next);
-      expect(nextCalled).toBe(true);
+      expect(nextCalled).toBe(false);
+      expect(statusCode).toBe(403);
     });
 
     it('should allow requests with valid token', async () => {
@@ -166,7 +175,7 @@ describe('AuthManager', () => {
       expect(nextCalled).toBe(false);
     });
 
-    it('should use "anonymous" token when X-API-Key header absent', async () => {
+    it('should return 401 when no token is present, even if "anonymous" is listed', async () => {
       authManager.setQueueACL('public-queue', {
         allowSend: ['anonymous'],
         allowReceive: [],
@@ -180,14 +189,22 @@ describe('AuthManager', () => {
         header: () => undefined,
       } as unknown as Request;
 
-      const res = {} as Response;
+      let statusCode = 0;
+      const res = {
+        status: (code: number) => {
+          statusCode = code;
+          return res;
+        },
+        json: () => res,
+      } as unknown as Response;
       let nextCalled = false;
       const next = (() => {
         nextCalled = true;
       }) as unknown as NextFunction;
 
       middleware(req, res, next);
-      expect(nextCalled).toBe(true);
+      expect(nextCalled).toBe(false);
+      expect(statusCode).toBe(401);
     });
   });
 
@@ -387,9 +404,8 @@ describe('AuthManager', () => {
       expect((jsonBody() as { error: string }).error).toBe('Forbidden');
     });
 
-    it('falls through to "anonymous" when Authorization is present but not Bearer-prefixed', () => {
-      // e.g. `Authorization: Basic ...` — extractToken does NOT enter the
-      // Bearer branch and ultimately returns 'anonymous'.
+    it('returns 401 when Authorization is present but not Bearer-prefixed', () => {
+      // e.g. `Authorization: Basic ...` carries no queue token.
       authManager.setQueueACL('public-bearer-queue', {
         allowSend: ['anonymous'],
         allowReceive: [],
@@ -403,13 +419,14 @@ describe('AuthManager', () => {
           name === 'Authorization' ? 'Basic dXNlcjpwYXNz' : undefined,
       } as unknown as Request;
 
-      const { res } = mkRes();
+      const { res, statusCode } = mkRes();
       let nextCalled = false;
       middleware(req, res, (() => {
         nextCalled = true;
       }) as unknown as NextFunction);
 
-      expect(nextCalled).toBe(true);
+      expect(nextCalled).toBe(false);
+      expect(statusCode()).toBe(401);
     });
 
     it('returns 401 Unauthorized when Authorization is "Bearer " with an empty payload', () => {
@@ -526,6 +543,79 @@ describe('AuthManager', () => {
       } as unknown as Response;
       adminMiddleware(senderReq, adminRes, () => {});
       expect(adminStatus).toBe(403);
+    });
+  });
+
+  describe('operator admin token', () => {
+    const run = (mw: ReturnType<AuthManager['requireGlobalAdmin']>, queueName: string | undefined, token?: string) => {
+      let status = 0;
+      const res = {
+        status: (code: number) => {
+          status = code;
+          return res;
+        },
+        json: () => res,
+      } as unknown as Response;
+      let nextCalled = false;
+      const req = {
+        params: queueName ? { queueName } : {},
+        path: '/x',
+        header: (name: string) => (name === 'X-API-Key' ? token : undefined),
+      } as unknown as Request;
+      mw(req, res, (() => {
+        nextCalled = true;
+      }) as unknown as NextFunction);
+      return { status, nextCalled };
+    };
+
+    const auth = new AuthManager({ enabled: true, adminToken: 'op-token' });
+
+    it('requireGlobalAdmin: 401 without a token, 403 with the wrong one, next with the right one', () => {
+      expect(run(auth.requireGlobalAdmin(), undefined).status).toBe(401);
+      expect(run(auth.requireGlobalAdmin(), undefined, 'nope').status).toBe(403);
+      expect(run(auth.requireGlobalAdmin(), undefined, 'op-token').nextCalled).toBe(true);
+    });
+
+    it('requireGlobalAdmin denies everyone when no admin token is configured', () => {
+      const noAdmin = new AuthManager({ enabled: true });
+      expect(run(noAdmin.requireGlobalAdmin(), undefined, 'op-token').status).toBe(403);
+    });
+
+    it('passes queue admin checks on queues with no ACL, but not send or receive', () => {
+      expect(run(auth.requireAdminPermission(), 'no-acl', 'op-token').nextCalled).toBe(true);
+      expect(run(auth.requireSendPermission(), 'no-acl', 'op-token').status).toBe(403);
+      expect(run(auth.requireReceivePermission(), 'no-acl', 'op-token').status).toBe(403);
+    });
+  });
+
+  describe('token values are never logged', () => {
+    it('ACL set and permission denials log no token', () => {
+      // logger is a Proxy over the pino instance, so jest.spyOn recurses.
+      // Shadow the methods on the target instead and remove them after.
+      const calls: unknown[] = [];
+      const target = logger as unknown as Record<string, unknown>;
+      target.info = (...args: unknown[]) => calls.push(['info', ...args]);
+      target.warn = (...args: unknown[]) => calls.push(['warn', ...args]);
+      try {
+        const auth = new AuthManager({ enabled: true, adminToken: 'op-secret' });
+        auth.setQueueACL('q', { allowSend: ['send-secret'], allowReceive: ['recv-secret'], allowAdmin: ['adm-secret'] });
+        const res = { status: () => res, json: () => res } as unknown as Response;
+        const req = {
+          params: { queueName: 'q' },
+          path: '/x',
+          header: (name: string) => (name === 'X-API-Key' ? 'caller-secret' : undefined),
+        } as unknown as Request;
+        const next = (() => {}) as unknown as NextFunction;
+        auth.requireSendPermission()(req, res, next);
+        auth.requireReceivePermission()(req, res, next);
+        auth.requireAdminPermission()(req, res, next);
+        auth.requireGlobalAdmin()(req, res, next);
+        expect(calls.some((c) => (c as unknown[])[0] === 'warn')).toBe(true);
+        expect(JSON.stringify(calls)).not.toMatch(/secret/);
+      } finally {
+        delete target.info;
+        delete target.warn;
+      }
     });
   });
 });
