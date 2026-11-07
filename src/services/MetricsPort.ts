@@ -50,7 +50,7 @@ export interface MetricsPort {
   observeMessageProcessingDuration(durationMs: number): void;
   /**
    * Generic counter escape hatch. Use the discrete methods above when one
-   * exists. Today only `mq_messages_compressed_total` flows through here.
+   * exists. Today `mq_messages_compressed_total` and `schema_lookup_failed_total` flow through here.
    */
   incrementCounter(name: string, value: number): void;
   /**

@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.4 — 2026-11-07
+
+- Helm `auth.allowedServices` defaults to the known internal callers (`event-catalog`, `orgiq-middleware`, `platform-api`, `realtime-examples`), so `helm install` renders out of the box; it still fails loudly if the list is emptied. A failed schema lookup (fail-open path) now increments `schema_lookup_failed_total` on `/metrics`.
+
 ## 0.6.3 — 2026-11-07
 
 - Queue create/put need `MQ_ADMIN_TOKEN`; `GET /queues` lists only queues the caller's token holds a permission on (all of them for the admin token); consumer-group routes need receive permission on the group's queue (bound at first create/join; delete and offset commits need queue admin; listing all groups needs the admin token); Helm accepts `auth.allowedServices` as a list; the schema lookup sends `EVENT_CATALOG_AUTH_TOKEN` as a bearer. If the catalog lookup still fails (401, timeout, any non-404 error) the publish path fails open: the message is accepted without validation and a warning is logged, cached for 60 s.

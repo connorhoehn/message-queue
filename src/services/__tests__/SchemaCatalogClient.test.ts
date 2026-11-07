@@ -231,4 +231,17 @@ describe('SchemaCatalogClient', () => {
       }
     });
   });
+
+  it('counts schema_lookup_failed_total on the fail-open path, not on 404 or success', async () => {
+    const counts: Record<string, number> = {};
+    const metrics = { incrementCounter: (n: string, v: number) => { counts[n] = (counts[n] ?? 0) + v; } } as any;
+    const bad = new SchemaCatalogClient({ metrics, fetchImpl: makeFetch(() => jsonResponse({}, 401)) });
+    expect(await bad.getSchema('a.b')).toBeNull();
+    expect(counts.schema_lookup_failed_total).toBe(1);
+    const missing = new SchemaCatalogClient({ metrics, fetchImpl: makeFetch(() => jsonResponse({}, 404)) });
+    expect(await missing.getSchema('a.c')).toBeNull();
+    const down = new SchemaCatalogClient({ metrics, fetchImpl: (async () => { throw new Error('ECONNREFUSED'); }) as FetchImpl });
+    await down.getSchema('a.d');
+    expect(counts.schema_lookup_failed_total).toBe(2);
+  });
 });

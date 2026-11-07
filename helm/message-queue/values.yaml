@@ -57,13 +57,18 @@ auth:
   adminToken: ""
   serviceAuthSecretKey: MQ_SERVICE_AUTH_SECRET
   adminTokenKey: MQ_ADMIN_TOKEN
-  # REQUIRED. Service ids allowed to call the queue, as a comma-separated
-  # string or a list (each
-  # request is signed with the service auth secret), e.g.
-  # "platform-api,event-catalog". Rendering fails while this is empty;
-  # in production mode the server would otherwise refuse every request
-  # and the pods would never become ready.
-  allowedServices: ""
+  # Service ids allowed to call the queue (each request is signed with the
+  # service auth secret), as a list or a comma-separated string. Defaults to
+  # the known internal callers: event-catalog, orgiq-middleware (aws-agentcore
+  # middleware), platform-api and realtime-examples (its gateway signs with
+  # SERVICE_AUTH_SERVICE_ID, default "realtime-examples"). Add your own ids or
+  # replace the list. Rendering fails only if you empty it on purpose, because
+  # in production mode the server would then refuse every request.
+  allowedServices:
+    - event-catalog
+    - orgiq-middleware
+    - platform-api
+    - realtime-examples
 
 persistence:
   enabled: true

@@ -14,6 +14,7 @@
 // LOC-minded: no extra deps; uses global fetch (Node 20+).
 
 import logger from '../logger.js';
+import { type MetricsPort, getDefaultMetricsPort } from './MetricsPort.js';
 
 export type ValidationMode = 'off' | 'warn' | 'strict';
 
@@ -47,6 +48,8 @@ export interface SchemaCatalogClientOptions {
    * own token is set. Defaults to `EVENT_CATALOG_AUTH_TOKEN`.
    */
   authToken?: string;
+  /** Metrics port for `schema_lookup_failed_total`. Defaults to the process-wide port. */
+  metrics?: MetricsPort;
 }
 
 export class SchemaCatalogClient {
@@ -55,9 +58,11 @@ export class SchemaCatalogClient {
   private readonly timeoutMs: number;
   private readonly fetchImpl: typeof fetch;
   private readonly headers: Record<string, string>;
+  private readonly explicitMetrics?: MetricsPort;
   private readonly cache: Map<string, CacheEntry> = new Map();
 
   constructor(opts: SchemaCatalogClientOptions = {}) {
+    this.explicitMetrics = opts.metrics;
     this.baseUrl = (opts.baseUrl ?? 'http://localhost:3010').replace(/\/+$/, '');
     this.ttlMs = opts.ttlMs ?? 60_000;
     this.timeoutMs = opts.timeoutMs ?? 2_000;
@@ -115,6 +120,7 @@ export class SchemaCatalogClient {
     try {
       value = await this.fetchOnce(eventName, version);
     } catch (err) {
+      (this.explicitMetrics ?? getDefaultMetricsPort()).incrementCounter('schema_lookup_failed_total', 1);
       logger.warn(
         { eventName, version, err: (err as Error).message },
         'SchemaCatalogClient: fetch failed; treating as off',

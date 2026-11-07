@@ -55,14 +55,12 @@ function secretRef(c: any, envName: string): { name: string; key: string; option
 const describeHelm = helmAvailable() ? describe : describe.skip;
 
 describeHelm('helm chart: authentication on by default', () => {
-  it('refuses to render with default values, naming auth.allowedServices', () => {
-    let message = '';
-    try {
-      helmTemplate([]);
-    } catch (err) {
-      message = String((err as { stderr?: string }).stderr ?? err);
-    }
-    expect(message).toMatch(/auth\.allowedServices is required/);
+  it('renders with default values and allows the four known internal callers', () => {
+    const cm = helmTemplate([]);
+    const docs = (yaml.loadAll(cm) as Doc[]).filter(Boolean);
+    const cfg = docs.find((d) => d.kind === 'ConfigMap');
+    expect(cfg?.data?.MQ_SERVICE_AUTH_ALLOWED_SERVICES).toBe(
+      'event-catalog,orgiq-middleware,platform-api,realtime-examples');
   });
 
   it('joins a list-form allowedServices with commas', () => {
@@ -73,10 +71,17 @@ describeHelm('helm chart: authentication on by default', () => {
     expect(cm?.data?.MQ_SERVICE_AUTH_ALLOWED_SERVICES).toBe('platform-api,event-catalog');
   });
 
-  it('refuses an empty list-form allowedServices', () => {
+  it('refuses an explicitly emptied allowedServices (null, empty string)', () => {
     let message = '';
     try {
       helmTemplate(['auth.allowedServices=null']);
+    } catch (err) {
+      message = String((err as { stderr?: string }).stderr ?? err);
+    }
+    expect(message).toMatch(/auth\.allowedServices is required/);
+    message = '';
+    try {
+      helmTemplate(['auth.allowedServices=']);
     } catch (err) {
       message = String((err as { stderr?: string }).stderr ?? err);
     }
