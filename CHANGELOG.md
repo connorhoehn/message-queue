@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.5 — 2026-11-07
+
+- Bump distributed-core to 0.51.1 (security releases 0.51.0/0.51.1).
+
 ## 0.6.4 — 2026-11-07
 
 - Helm `auth.allowedServices` defaults to the known internal callers (`event-catalog`, `orgiq-middleware`, `platform-api`, `realtime-examples`), so `helm install` renders out of the box; it still fails loudly if the list is emptied. A failed schema lookup (fail-open path) now increments `schema_lookup_failed_total` on `/metrics`.
