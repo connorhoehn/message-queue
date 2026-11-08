@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.6 — 2026-11-07
+
+- Bump distributed-core to 0.51.2. No code changes needed.
+
 ## 0.6.5 — 2026-11-07
 
 - Bump distributed-core to 0.51.1 (security releases 0.51.0/0.51.1).
