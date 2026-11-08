@@ -75,7 +75,7 @@ describe('Metrics exposition — operational metrics at /metrics', () => {
       messageProcessingDuration: { bucketCounts: new Array(12).fill(0), sum: 0, count: 0 },
     };
     queueService = new QueueService();
-    app = createApp(queueService);
+    app = createApp(queueService, { insecure: true });
   });
 
   afterEach(async () => {

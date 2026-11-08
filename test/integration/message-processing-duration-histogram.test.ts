@@ -29,7 +29,7 @@ describe('mq_message_processing_duration_ms histogram', () => {
 
   beforeEach(() => {
     queueService = new QueueService();
-    app = createApp(queueService);
+    app = createApp(queueService, { insecure: true });
     // Snapshot the histogram counters before the test so we tolerate
     // any observations made by other suites sharing the singleton
     // collector.

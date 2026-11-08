@@ -23,7 +23,7 @@ describe('P5.1 — quotas user-facing surface', () => {
     queueService = new QueueService();
     // Enable quotas so the throttle metric path is exercised.
     process.env.QUOTA_ENABLED = 'true';
-    app = createApp(queueService);
+    app = createApp(queueService, { insecure: true });
     // Keep requests on an explicitly owned loopback listener and close its
     // connections between cases rather than relying on implicit wildcard binds.
     server = createServer(app);

@@ -64,7 +64,7 @@ describe('hub#1011 — cross-DC admin/replication routes', () => {
     process.env.REPLICATION_PAIRS = PAIRS_JSON;
     await auditLog.clear();
     queueService = new QueueService();
-    app = createApp(queueService);
+    app = createApp(queueService, { insecure: true });
   });
 
   afterEach(async () => {
@@ -231,7 +231,7 @@ describe('hub#1011 — empty REPLICATION_PAIRS', () => {
     delete process.env.REPLICATION_PAIRS;
     await auditLog.clear();
     queueService = new QueueService();
-    app = createApp(queueService);
+    app = createApp(queueService, { insecure: true });
   });
 
   afterEach(async () => {

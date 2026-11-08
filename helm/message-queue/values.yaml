@@ -28,7 +28,7 @@ config:
   # Enforce queue access lists. Queues with no access list are denied.
   authEnabled: "true"
   logLevel: info
-  corsOrigins: "*"
+  corsOrigins: ""
   maxMessageSize: 262144
   defaultVisibilityTimeout: 30
   defaultRetentionPeriod: 345600

@@ -15,7 +15,7 @@ describe('WebSocket Integration Tests', () => {
 
   beforeAll(async () => {
     queueService = new QueueService();
-    const app = createApp(queueService);
+    const app = createApp(queueService, { insecure: true });
 
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => {
@@ -28,7 +28,7 @@ describe('WebSocket Integration Tests', () => {
       });
     });
 
-    wsService = new WebSocketService(server, queueService);
+    wsService = new WebSocketService(server, queueService, { insecure: true });
   });
 
   afterAll((done) => {

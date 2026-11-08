@@ -39,7 +39,7 @@ describe('P5 Phase 2 — per-queue audit trail', () => {
   beforeEach(async () => {
     await queueAuditLog.clear();
     queueService = new QueueService();
-    app = createApp(queueService);
+    app = createApp(queueService, { insecure: true });
   });
 
   afterEach(async () => {

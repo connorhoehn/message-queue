@@ -90,6 +90,8 @@ services:
     environment:
       PORT: "3000"
       HOST: "0.0.0.0"
+      NODE_ENV: "development"
+      INSECURE_DEV_MODE: "true"
       MESSAGE_QUEUE_STORE: "ddb"
       MESSAGE_QUEUE_TABLE: "mq-fanout-smoke"
       DYNAMODB_ENDPOINT: "http://managed-nosql-store:8000"
@@ -116,6 +118,8 @@ services:
     environment:
       PORT: "3000"
       HOST: "0.0.0.0"
+      NODE_ENV: "development"
+      INSECURE_DEV_MODE: "true"
       MESSAGE_QUEUE_STORE: "ddb"
       MESSAGE_QUEUE_TABLE: "mq-fanout-smoke"
       DYNAMODB_ENDPOINT: "http://managed-nosql-store:8000"

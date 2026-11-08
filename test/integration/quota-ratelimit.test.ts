@@ -15,7 +15,7 @@ describe('Quota Rate Limit Integration', () => {
     // Enable quota for these tests
     process.env.QUOTA_ENABLED = 'true';
     queueService = new QueueService();
-    app = createApp(queueService);
+    app = createApp(queueService, { insecure: true });
   });
 
   afterAll(() => {

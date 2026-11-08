@@ -1,7 +1,7 @@
 import request from 'supertest';
 import { createServer, type Server } from 'http';
 import { WebSocket } from 'ws';
-import { signServiceRequest, SERVICE_AUTH_HEADER } from '@connorhoehn/service-runtime';
+import { signServiceRequest, SERVICE_AUTH_HEADER, insecureDevMode } from '@connorhoehn/service-runtime';
 import { createApp } from '../../src/server/app.js';
 import { QueueService } from '../../src/services/QueueService.js';
 import { WebSocketService } from '../../src/services/WebSocketService.js';
@@ -52,7 +52,7 @@ it.each([
 });
 
 it('verifies exact body and target, refuses changed requests and unknown services', async () => {
-  const app = createApp(service);
+  const app = createApp(service, { insecure: true }); // secret still enforced; insecure only leaves queue ACLs off;
   const path = '/api/v1/queues';
   const body = '{ "queue_name": "signed-queue", "configuration": {} }';
   await request(app).post(path).set('Content-Type', 'application/json')
@@ -87,4 +87,36 @@ it('requires the same service boundary at WebSocket upgrade', async () => {
     rejected.terminate(); sockets.close();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
+});
+
+describe('host wiring of INSECURE_DEV_MODE', () => {
+  it('no flag: insecure is false, no secret answers 503', async () => {
+    delete process.env.MQ_SERVICE_AUTH_SECRET;
+    delete process.env.MQ_SERVICE_AUTH_ALLOWED_SERVICES;
+    process.env.NODE_ENV = 'development';
+    const insecure = insecureDevMode({ NODE_ENV: 'development' });
+    expect(insecure).toBe(false);
+    const app = createApp(service, { insecure });
+    await request(app).get('/api/v1/queues').expect(503);
+    expect((await request(app).get('/health').expect(200)).body).toEqual({ status: 'healthy' });
+  });
+
+  it('flag on outside production: no secret is open and /health says so', async () => {
+    delete process.env.MQ_SERVICE_AUTH_SECRET;
+    delete process.env.MQ_SERVICE_AUTH_ALLOWED_SERVICES;
+    const insecure = insecureDevMode({ INSECURE_DEV_MODE: 'true', NODE_ENV: 'development' });
+    expect(insecure).toBe(true);
+    const app = createApp(service, { insecure });
+    await request(app).get('/api/v1/queues').expect(200);
+    expect((await request(app).get('/health').expect(200)).body.insecureDevMode).toBe(true);
+  });
+
+  it('flag on in production is still closed', () => {
+    expect(insecureDevMode({ INSECURE_DEV_MODE: 'true', NODE_ENV: 'production' })).toBe(false);
+  });
+
+  it('a configured secret is enforced even under the flag', async () => {
+    const app = createApp(service, { insecure: true });
+    await request(app).get('/api/v1/queues').expect(401);
+  });
 });

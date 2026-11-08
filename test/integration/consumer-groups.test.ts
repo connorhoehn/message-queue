@@ -10,7 +10,7 @@ describe('Consumer Group HTTP API Integration Tests', () => {
 
   beforeEach(() => {
     queueService = new QueueService();
-    app = createApp(queueService);
+    app = createApp(queueService, { insecure: true });
   });
 
   test('should complete full consumer group lifecycle: join -> heartbeat -> commit -> leave', async () => {

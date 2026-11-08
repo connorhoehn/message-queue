@@ -18,7 +18,7 @@ describe('P5.4 — audit log producers + read endpoint', () => {
 
   beforeEach(async () => {
     queueService = new QueueService();
-    app = createApp(queueService);
+    app = createApp(queueService, { insecure: true });
     await auditLog.clear();
   });
 

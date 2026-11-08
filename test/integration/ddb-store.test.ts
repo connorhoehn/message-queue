@@ -172,7 +172,7 @@ itDdb('DDB-backed MessageStore (MQ-Phase 1)', () => {
 
   t('full lifecycle: ensure -> send -> receive -> delete via HTTP', async () => {
     const { svc, store } = await buildService();
-    const app = createApp(svc);
+    const app = createApp(svc, { insecure: true });
 
     await request(app)
       .put('/api/v1/queues/ddb-lifecycle')

@@ -22,7 +22,7 @@ it('uses the public client against the signed broker routes without a wire adapt
   process.env.MQ_SERVICE_AUTH_ALLOWED_SERVICES = 'contract-client';
   process.env.SCHEMA_VALIDATION_ENABLED = 'false';
   queues = new QueueService();
-  server = createServer(createApp(queues));
+  server = createServer(createApp(queues, { insecure: true }));
   await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve));
   const client = new HttpMessageQueue({ baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
     secret: 'local-contract-test', serviceId: 'contract-client' });

@@ -23,7 +23,7 @@ describe('Schema Validation Integration', () => {
 
   beforeAll(() => {
     queueService = new QueueService();
-    app = createApp(queueService);
+    app = createApp(queueService, { insecure: true });
   });
 
   beforeEach(async () => {

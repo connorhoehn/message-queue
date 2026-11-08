@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Server entry point
 
-import { createShutdownManager, drainHttpServer } from '@connorhoehn/service-runtime';
+import { announceInsecureDevMode, createShutdownManager, drainHttpServer } from '@connorhoehn/service-runtime';
 import { loadConfig } from '../config.js';
 import logger from '../logger.js';
 import { RetentionSweeper } from '../services/RetentionSweeper.js';
@@ -17,9 +17,10 @@ import { openQueueRuntime } from '../runtime/openQueueRuntime.js';
 
 async function main() {
   // Reject impossible profiles before constructing clients, opening stores or listeners.
+  const insecure = announceInsecureDevMode();
   const runtime = assertQueueRuntime();
-  const config = loadConfig();
-  const serviceAuth = new ServiceAuth();
+  const config = loadConfig({ insecure });
+  const serviceAuth = new ServiceAuth({ insecure });
   if (serviceAuth.unavailable) throw new Error('MQ service authentication requires a secret and caller allowlist');
 
   // Wire the services-layer metrics port to the api-layer collector.
@@ -40,6 +41,7 @@ async function main() {
   const app = createApp(queueService, {
     isDraining: () => draining,
     checkReady: storage.checkReady,
+    insecure,
   }, serviceAuth);
 
   const server = app.listen(config.port, config.host, () => {
@@ -59,7 +61,7 @@ async function main() {
   }
 
   // Initialize WebSocket service
-  const wsService = storage.transactional ? null : new WebSocketService(server, queueService, { fanout, serviceAuth,
+  const wsService = storage.transactional ? null : new WebSocketService(server, queueService, { fanout, serviceAuth, insecure,
     // Legacy per-queue ACL checks are HTTP-only. Do not permit a WS bypass.
     disabled: config.authEnabled });
   if (storage.transactional) {

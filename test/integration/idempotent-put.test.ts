@@ -17,7 +17,7 @@ describe('PUT /api/v1/queues/:name (Phase 4.1)', () => {
 
   beforeEach(() => {
     queueService = new QueueService();
-    app = createApp(queueService) as unknown as Express;
+    app = createApp(queueService, { insecure: true }) as unknown as Express;
   });
 
   test('returns 201 when queue does not exist', async () => {

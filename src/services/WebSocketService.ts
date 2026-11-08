@@ -114,6 +114,8 @@ interface QueueSubscription {
 
 export interface WebSocketServiceOptions {
   serviceAuth?: ServiceAuth;
+  /** Host's INSECURE_DEV_MODE answer, used only when no serviceAuth is injected. */
+  insecure?: boolean;
   disabled?: boolean;
   /**
    * Optional Redis pub/sub adapter for cross-pod fan-out (hub#1015).
@@ -157,7 +159,7 @@ export class WebSocketService {
     this.queueService = queueService;
     this.fanout = options.fanout ?? null;
     this.explicitMetrics = options.metrics;
-    const serviceAuth = options.serviceAuth ?? new ServiceAuth();
+    const serviceAuth = options.serviceAuth ?? new ServiceAuth({ insecure: options.insecure });
     this.wss = new WebSocketServer({
       server,
       path: '/ws',

@@ -21,7 +21,7 @@ describe('P5.3 — backpressure 429 + Retry-After', () => {
 
   beforeEach(() => {
     queueService = new QueueService();
-    app = createApp(queueService);
+    app = createApp(queueService, { insecure: true });
   });
 
   afterEach(async () => {

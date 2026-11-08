@@ -28,7 +28,7 @@ describe('P4.2 — advisory schema mode (default) + opt-in enforcement', () => {
 
   beforeAll(() => {
     queueService = new QueueService();
-    app = createApp(queueService);
+    app = createApp(queueService, { insecure: true });
   });
 
   beforeEach(async () => {

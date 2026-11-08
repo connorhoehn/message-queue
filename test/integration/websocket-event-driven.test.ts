@@ -14,7 +14,7 @@ describe('WebSocket Event-Driven Push', () => {
   beforeEach(() => {
     queueService = new QueueService();
     server = http.createServer();
-    wsService = new WebSocketService(server, queueService);
+    wsService = new WebSocketService(server, queueService, { insecure: true });
     server.listen(0); // Random port
   });
 

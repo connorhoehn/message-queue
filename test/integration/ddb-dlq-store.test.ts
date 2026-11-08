@@ -255,7 +255,7 @@ itDdb('DDB-backed DlqStore + redrive audit (MQ-Phase 3)', () => {
 
   t('redrive HTTP endpoint applies min_age_seconds + writes audit', async () => {
     const { svc, dlqStore } = await buildService();
-    const app = createApp(svc);
+    const app = createApp(svc, { insecure: true });
     await svc.createQueue({ queue_name: 'redrive-src', configuration: {} });
     await svc.createQueue({ queue_name: 'redrive-tgt', configuration: {} });
 
@@ -307,7 +307,7 @@ itDdb('DDB-backed DlqStore + redrive audit (MQ-Phase 3)', () => {
 
   t('GET /queues/:name/dlq returns DLQ records via HTTP', async () => {
     const { svc, dlqStore } = await buildService();
-    const app = createApp(svc);
+    const app = createApp(svc, { insecure: true });
     await dlqStore.putDlqRecord({
       messageId: 'http-msg-1',
       queueName: 'dlq-http',
@@ -328,7 +328,7 @@ itDdb('DDB-backed DlqStore + redrive audit (MQ-Phase 3)', () => {
 
   t('GET /queues/:name/redrive/audit returns audit entries via HTTP', async () => {
     const { svc, dlqStore } = await buildService();
-    const app = createApp(svc);
+    const app = createApp(svc, { insecure: true });
     await dlqStore.putAuditRecord({
       auditId: 'a-http',
       sourceQueue: 'src-aud-http',

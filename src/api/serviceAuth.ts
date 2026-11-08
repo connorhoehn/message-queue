@@ -9,8 +9,13 @@ export class ServiceAuth {
   private readonly secret = process.env.MQ_SERVICE_AUTH_SECRET;
   private readonly allowedServices = (process.env.MQ_SERVICE_AUTH_ALLOWED_SERVICES ?? '')
     .split(',').map(value => value.trim()).filter(Boolean);
-  private readonly required = process.env.NODE_ENV === 'production';
+  /** Only an explicit `insecure` opens the no-secret shortcut; the host reads INSECURE_DEV_MODE once. */
+  private readonly required: boolean;
   private readonly bodies = new WeakMap<IncomingMessage, string>();
+
+  constructor(options: { insecure?: boolean } = {}) {
+    this.required = !options.insecure;
+  }
 
   get configured(): boolean { return Boolean(this.secret?.trim() && this.allowedServices.length); }
   get unavailable(): boolean {

@@ -10,7 +10,7 @@ describe('HTTP API Integration Tests', () => {
 
   beforeEach(() => {
     queueService = new QueueService();
-    app = createApp(queueService);
+    app = createApp(queueService, { insecure: true });
   });
 
   describe('Complete message lifecycle', () => {

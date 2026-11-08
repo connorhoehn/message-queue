@@ -28,12 +28,12 @@ describe('/health + /ready probe contract', () => {
     let app: Application;
 
     beforeEach(() => {
-      app = createApp(new QueueService());
+      app = createApp(new QueueService(), { insecure: true });
     });
 
     test('GET /health returns 200 with {status: "healthy"} and no cluster field', async () => {
       const res = await request(app).get('/health').expect(200);
-      expect(res.body).toEqual({ status: 'healthy' });
+      expect(res.body).toEqual({ status: 'healthy', insecureDevMode: true });
       expect(res.body.cluster).toBeUndefined();
     });
 

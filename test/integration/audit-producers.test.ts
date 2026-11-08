@@ -51,7 +51,7 @@ describe('P5.4 backfill — audit producers', () => {
   beforeEach(async () => {
     await auditLog.clear();
     queueService = new QueueService();
-    app = createApp(queueService);
+    app = createApp(queueService, { insecure: true });
   });
 
   afterEach(async () => {

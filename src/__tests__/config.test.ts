@@ -32,16 +32,28 @@ describe('config', () => {
       const config = loadConfig();
 
       expect(config.port).toBe(3000);
-      expect(config.host).toBe('0.0.0.0');
+      expect(config.host).toBe('127.0.0.1');
       expect(config.logLevel).toBe('info');
-      expect(config.corsOrigins).toEqual(['*']);
+      expect(config.corsOrigins).toEqual([]);
       expect(config.maxMessageSize).toBe(262144);
       expect(config.defaultVisibilityTimeout).toBe(30);
       expect(config.defaultRetentionPeriod).toBe(345600);
       expect(config.metricsEnabled).toBe(true);
       expect(config.quotaEnabled).toBe(false);
-      expect(config.authEnabled).toBe(false);
+      expect(config.authEnabled).toBe(true);
       expect(config.consumerGroupPartitions).toBe(10);
+    });
+
+    it('opens CORS and queue ACLs only when the host passes insecure', () => {
+      const config = loadConfig({ insecure: true });
+      expect(config.corsOrigins).toEqual(['*']);
+      expect(config.authEnabled).toBe(false);
+      expect(loadConfig({ insecure: true, ...{} }).host).toBe('127.0.0.1');
+    });
+
+    it('keeps ACLs on under insecure when AUTH_ENABLED=true', () => {
+      process.env.AUTH_ENABLED = 'true';
+      expect(loadConfig({ insecure: true }).authEnabled).toBe(true);
     });
   });
 
@@ -117,7 +129,7 @@ describe('config', () => {
     it('should return default for empty string', () => {
       process.env.CORS_ORIGINS = '';
       const config = loadConfig();
-      expect(config.corsOrigins).toEqual(['*']);
+      expect(config.corsOrigins).toEqual([]);
     });
   });
 

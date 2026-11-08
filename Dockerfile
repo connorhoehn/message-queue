@@ -83,5 +83,10 @@ EXPOSE 3000 9090 5179
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
   CMD node -e "require('http').get('http://localhost:3000/health', (res) => { process.exit(res.statusCode === 200 ? 0 : 1); })"
 
+# Production image: unset NODE_ENV counts as production for security decisions,
+# but state it. Bind all interfaces inside the container (code default is 127.0.0.1).
+ENV NODE_ENV=production
+ENV HOST=0.0.0.0
+
 # Start server
 CMD ["node", "dist/server/index.js"]

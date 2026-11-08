@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.6.7 — 2026-11-07
+
+- One dev flag: `INSECURE_DEV_MODE=true` (ignored in production) is the only thing that opens a security default; the host reads it once (`announceInsecureDevMode()`) and passes `insecure` to `ServiceAuth`, `loadConfig` and `createApp`. Without it: no service-auth secret answers 503 (no `NODE_ENV` check any more), queue ACLs default on, `HOST` defaults to `127.0.0.1`, `CORS_ORIGINS` defaults to none (the image sets `HOST=0.0.0.0` and `NODE_ENV=production`; Helm default CORS is empty). `/health` adds `insecureDevMode: true` while on. `npm run dev` and `docker-compose*.yml` set the flag. service-runtime pinned to 0.7.3.
+
 ## 0.6.6 — 2026-11-07
 
 - Bump distributed-core to 0.51.2. No code changes needed.

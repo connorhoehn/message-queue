@@ -25,11 +25,13 @@ export interface AppLifecycle {
   /** Production boot supplies a bounded probe for required durable storage. */
   checkReady?: () => Promise<void>;
   isDraining?: () => boolean;
+  /** Host's single INSECURE_DEV_MODE read; false (the default) keeps every security default closed. */
+  insecure?: boolean;
 }
 
-export function createApp(queueService: QueueService, lifecycle: AppLifecycle = {}, serviceAuth = new ServiceAuth()) {
+export function createApp(queueService: QueueService, lifecycle: AppLifecycle = {}, serviceAuth = new ServiceAuth({ insecure: lifecycle.insecure })) {
   const app = express();
-  const config = loadConfig();
+  const config = loadConfig({ insecure: lifecycle.insecure });
 
   // Wire the services-layer metrics port to the api-layer collector so
   // any services constructed without an explicit `metrics` port (which
@@ -112,7 +114,8 @@ export function createApp(queueService: QueueService, lifecycle: AppLifecycle = 
   // facade was never constructed in production) so they were deleted
   // along with parseClusterConfig in the post-Raft cleanup.
   app.get('/health', (_req, res) => {
-    res.json({ status: 'healthy' });
+    // Only reported when on, so the production probe body stays exactly {status}.
+    res.json(lifecycle.insecure ? { status: 'healthy', insecureDevMode: true } : { status: 'healthy' });
   });
 
   // Dependency outages remove readiness without turning liveness into a

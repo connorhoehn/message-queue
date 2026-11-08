@@ -10,7 +10,11 @@ services:
     ports:
       - "3000:3000"
     environment:
-      - NODE_ENV=production
+      # Local compose: no service-auth secret, open CORS and queue ACLs off. Remove
+      # both lines and set MQ_SERVICE_AUTH_SECRET / MQ_SERVICE_AUTH_ALLOWED_SERVICES
+      # / MQ_ADMIN_TOKEN / CORS_ORIGINS for anything reachable by others.
+      - NODE_ENV=development
+      - INSECURE_DEV_MODE=true
       - PORT=3000
       - HOST=0.0.0.0
       - LOG_LEVEL=info

@@ -17,7 +17,7 @@ describe('Auth ACL Integration', () => {
     process.env.AUTH_ENABLED = 'true';
     process.env.MQ_ADMIN_TOKEN = 'test-admin-token';
     queueService = new QueueService();
-    app = createApp(queueService);
+    app = createApp(queueService, { insecure: true });
   });
 
   afterAll(() => {

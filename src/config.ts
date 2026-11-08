@@ -56,12 +56,17 @@ function parseArray(value: string | undefined, defaultValue: string[]): string[]
   return value.split(',').map((s) => s.trim());
 }
 
-export function loadConfig(): AppConfig {
+/** `insecure` comes from the host's single read of INSECURE_DEV_MODE; library code never reads it. */
+export interface LoadConfigOptions { insecure?: boolean }
+
+export function loadConfig(options: LoadConfigOptions = {}): AppConfig {
+  const insecure = options.insecure === true;
+  const adminToken = process.env.MQ_ADMIN_TOKEN?.trim() || undefined;
   return {
     port: parseEnvNumber('PORT', 3000),
-    host: process.env.HOST || '0.0.0.0',
+    host: process.env.HOST || '127.0.0.1',
     logLevel: process.env.LOG_LEVEL || 'info',
-    corsOrigins: parseArray(process.env.CORS_ORIGINS, ['*']),
+    corsOrigins: parseArray(process.env.CORS_ORIGINS, insecure ? ['*'] : []),
     maxMessageSize: parseEnvNumber('MAX_MESSAGE_SIZE', 262144), // 256 KB
     defaultVisibilityTimeout: parseEnvNumber('DEFAULT_VISIBILITY_TIMEOUT', 30),
     defaultRetentionPeriod: parseEnvNumber('DEFAULT_RETENTION_PERIOD', 345600), // 4 days
@@ -82,8 +87,8 @@ export function loadConfig(): AppConfig {
     globalAdminRateLimit: process.env.GLOBAL_ADMIN_RATE_LIMIT
       ? parseEnvNumber('GLOBAL_ADMIN_RATE_LIMIT', 100)
       : undefined,
-    authEnabled: process.env.AUTH_ENABLED === 'true' || Boolean(process.env.MQ_ADMIN_TOKEN?.trim()),
-    adminToken: process.env.MQ_ADMIN_TOKEN?.trim() || undefined,
+    authEnabled: !insecure || process.env.AUTH_ENABLED === 'true' || Boolean(adminToken),
+    adminToken,
     consumerGroupPartitions: parseEnvNumber('CONSUMER_GROUP_PARTITIONS', 10),
     schemaValidationEnabled: process.env.SCHEMA_VALIDATION_ENABLED !== 'false',
     eventCatalogUrl: process.env.EVENT_CATALOG_URL || 'http://localhost:3010',

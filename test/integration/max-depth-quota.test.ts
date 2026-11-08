@@ -20,7 +20,7 @@ describe('P5 Phase 1 — max_depth quota enforcement', () => {
 
   beforeEach(() => {
     queueService = new QueueService();
-    app = createApp(queueService);
+    app = createApp(queueService, { insecure: true });
   });
 
   afterEach(async () => {
