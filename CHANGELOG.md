@@ -99,7 +99,7 @@
   optional peers (auto-instrumentations ^0.77, sdk-node and OTLP exporter
   ^0.219, plus `resources` ^2 and `semantic-conventions` ^1.41).
 - Docs: CLAUDE.md now names the real pin and lists the `/replication` import;
-  README install line points at `connorhoehnslalom/`.
+  README install line points at `connorhoehn/`.
 
 ## Unreleased
 

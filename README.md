@@ -26,7 +26,7 @@ access to the `connorhoehn` repositories.
 
 ```bash
 # From git (the package builds itself on install)
-npm install github:connorhoehnslalom/message-queue#<tag-or-commit>
+npm install github:connorhoehn/message-queue#<tag-or-commit>
 
 # Or from a packed tarball: run `npm pack` here, then in the consumer
 npm install ./connorhoehnslalom-message-queue-*.tgz
@@ -98,8 +98,8 @@ runs them.
 
 - `connorhoehn/distributed-core` - queue primitives, retry and tracing helpers, transport (dependency).
 - `connorhoehn/service-runtime` - logging, service-to-service request signing and graceful shutdown (dependency).
-- `connorhoehnslalom/event-catalog` - sends durable events here through `MESSAGE_QUEUE_URL`, and owns the event schemas (consumer).
-- `connorhoehnslalom/aws-agentcore` - builds the container image from this repo for its local and deployed stacks (consumer).
+- `connorhoehn/event-catalog` - sends durable events here through `MESSAGE_QUEUE_URL`, and owns the event schemas (consumer).
+- `connorhoehn/aws-agentcore` - builds the container image from this repo for its local and deployed stacks (consumer).
 
 ## Documentation
 
