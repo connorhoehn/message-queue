@@ -88,6 +88,8 @@ npm run lint            # also `lint:fix`, `format` and `format:check`
 npm run benchmark       # throughput benchmark
 ```
 
+CI: `.github/workflows/ci.yml` runs typecheck and tests on push; it has not run yet (no GitHub access from the machine that wrote it).
+
 Integration suites that need a DynamoDB-compatible service are skipped unless
 you opt in. `bash scripts/test-ddb-integration.sh` starts one in a container and
 runs them.
