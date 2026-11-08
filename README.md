@@ -1,4 +1,4 @@
-# @connorhoehnslalom/message-queue
+# @connorhoehn/message-queue
 
 A durable message queue with SQS-style semantics, built on `distributed-core`.
 It supports standard and FIFO queues, visibility timeouts, dead-letter queues,
@@ -29,7 +29,7 @@ access to the `connorhoehn` repositories.
 npm install github:connorhoehn/message-queue#<tag-or-commit>
 
 # Or from a packed tarball: run `npm pack` here, then in the consumer
-npm install ./connorhoehnslalom-message-queue-*.tgz
+npm install ./connorhoehn-message-queue-*.tgz
 ```
 
 The package root exports `QueueService` and its types. The `/client` entry point

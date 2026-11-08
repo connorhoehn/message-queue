@@ -10,7 +10,7 @@ const temporary = mkdtempSync(join(tmpdir(), 'mq-client-package-'));
 try {
   const pack = JSON.parse(execFileSync('npm', ['pack', '--ignore-scripts', '--json', '--pack-destination', temporary], { cwd: repo, encoding: 'utf8' }));
   assert.equal(pack.length, 1);
-  const target = join(temporary, 'node_modules/@connorhoehnslalom/message-queue');
+  const target = join(temporary, 'node_modules/@connorhoehn/message-queue');
   mkdirSync(target, { recursive: true });
   execFileSync('tar', ['-xzf', join(temporary, pack[0].filename), '--strip-components=1', '-C', target]);
   // Resolve the pinned signing dependency while testing the actual packed MQ files.
@@ -18,10 +18,10 @@ try {
   writeFileSync(join(temporary, 'verify.mjs'), `
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { HttpMessageQueue, MessageQueueError } from '@connorhoehnslalom/message-queue/client';
-import * as types from '@connorhoehnslalom/message-queue/types';
+import { HttpMessageQueue, MessageQueueError } from '@connorhoehn/message-queue/client';
+import * as types from '@connorhoehn/message-queue/types';
 const require = createRequire(import.meta.url);
-const cjs = require('@connorhoehnslalom/message-queue/client');
+const cjs = require('@connorhoehn/message-queue/client');
 assert.equal(cjs.HttpMessageQueue, HttpMessageQueue);
 assert.equal(cjs.MessageQueueError, MessageQueueError);
 assert.equal(Object.keys(types).filter(k => k !== 'default' && k !== '__esModule' && k !== 'module.exports').length, 0);
@@ -34,8 +34,8 @@ console.log('Packed import/require identity and isolated client/types runtime pa
 `);
   execFileSync(process.execPath, [join(temporary, 'verify.mjs')], { stdio: 'inherit', timeout: 15_000 });
   writeFileSync(join(temporary, 'browser.ts'), `
-import type { MessageQueue, SubscriptionMessageQueue, SubscriptionHandle, SubscriptionMember, SubscriptionHistoryPage, QueueConfiguration, QueueMessage } from '@connorhoehnslalom/message-queue/types';
-import * as emptyRuntime from '@connorhoehnslalom/message-queue/types';
+import type { MessageQueue, SubscriptionMessageQueue, SubscriptionHandle, SubscriptionMember, SubscriptionHistoryPage, QueueConfiguration, QueueMessage } from '@connorhoehn/message-queue/types';
+import * as emptyRuntime from '@connorhoehn/message-queue/types';
 const configuration: Partial<QueueConfiguration> = { fifo_queue: true };
 export function consume(queue: MessageQueue, message: QueueMessage) {
   return queue.extend('jobs', message.receipt_handle, 60);
