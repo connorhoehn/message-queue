@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.7.1 — 2026-12-01 — service-runtime 0.8.1, distributed-core 0.52.0
+
+Pins move: service-runtime 0.7.3 to 0.8.1 (b4dcec13), distributed-core 0.51.2 to 0.52.0 (db7d7299). No code change.
+
 ## 0.7.0 — 2026-11-07
 
 - Package renamed to `@connorhoehn/message-queue` (GitHub owner move); no API change; consumers change the import scope. `@connorhoehnslalom/message-queue` is not published again.

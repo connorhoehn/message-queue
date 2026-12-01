@@ -1,6 +1,6 @@
 {
   "name": "@connorhoehn/message-queue",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "In-process and standalone message queue with SQS-compliant semantics",
   "type": "module",
   "main": "./dist/index.js",
@@ -44,7 +44,7 @@
   "dependencies": {
     "@aws-sdk/client-dynamodb": "^3.1046.0",
     "@aws-sdk/lib-dynamodb": "^3.1046.0",
-    "@connorhoehn/service-runtime": "github:connorhoehn/service-runtime#6fb67add20ae9177395edecf4a691be1dbd33ce9",
+    "@connorhoehn/service-runtime": "github:connorhoehn/service-runtime#b4dcec13d01d7cda4d88b523a22a658e1d9fe064",
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/auto-instrumentations-node": "^0.77.0",
     "@opentelemetry/exporter-trace-otlp-http": "^0.219.0",
@@ -56,7 +56,7 @@
     "ajv-formats": "^3.0.1",
     "commander": "^12.0.0",
     "cors": "^2.8.5",
-    "distributed-core": "github:connorhoehn/distributed-core#5ff83f5c77a9dd4da0d55437b128a847e1c77a79",
+    "distributed-core": "github:connorhoehn/distributed-core#db7d7299cf9442771159ea5412b090de0cb956b4",
     "express": "^4.19.2",
     "ioredis": "^5.11.0",
     "pino": "^9.0.0",
