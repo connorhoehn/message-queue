@@ -673,6 +673,18 @@ export class QueueInstance {
     return { successful, failed };
   }
 
+  /**
+   * True when the queue still holds exactly this lease for its message.
+   * Every receive leases under the same worker id, so the queue's own
+   * worker check cannot tell two consumers apart; identity can, because
+   * a new receive or an extension stores a new lease object.
+   */
+  private leaseIsCurrent(lease: BatchLease<InternalMessage>): boolean {
+    const bq = batchedQueueInternalState(this.batchedQueue);
+    if (!bq?.inflight) return true;
+    return bq.inflight.get(lease.envelope.id) === lease;
+  }
+
   private recoverExpiredLeases(): void {
     const now = Date.now();
     const bq = batchedQueueInternalState(this.batchedQueue);
@@ -1281,6 +1293,13 @@ export class QueueInstance {
     const internalMessage = lease.envelope.body;
     span.setAttribute('mq.message_id', internalMessage.message_id);
 
+    // A handle whose lease was swept and handed to another consumer must not
+    // delete that consumer's message (REC-15).
+    if (!this.leaseIsCurrent(lease)) {
+      this.receiptHandles.delete(receipt_handle);
+      throw new Error('Receipt handle is no longer active for this message');
+    }
+
     // Complete the lease (removes from queue)
     assertBatchCompletion(await this.batchedQueue.completeBatch([lease]));
     const receivedAtMs = entry.receivedAtMs;
@@ -1391,13 +1410,62 @@ export class QueueInstance {
 
     const lease = entry.lease;
 
-    // BatchedQueue doesn't support changing visibility directly
-    // We nack the message and re-lease it with new timeout
-    assertBatchCompletion(await this.batchedQueue.nackBatch([lease], { retry: true }));
-    this.receiptHandles.delete(receipt_handle);
+    // The handle must still name the lease the queue holds for this message.
+    // If the message was swept back and leased to another consumer, this
+    // handle no longer owns it (REC-15).
+    if (!this.leaseIsCurrent(lease)) {
+      this.receiptHandles.delete(receipt_handle);
+      throw new Error('Receipt handle is no longer active for this message');
+    }
 
-    // Release the old durable lease (we are about to issue a new one
-    // with a fresh receipt_handle).
+    // visibility_timeout 0: hand the message back to the queue at once.
+    if (visibility_timeout === 0) {
+      assertBatchCompletion(await this.batchedQueue.nackBatch([lease], { retry: true }));
+      this.receiptHandles.delete(receipt_handle);
+      const groupId = lease.envelope.body.message_group_id;
+      if (this.config.fifo_queue && groupId) {
+        this.fifoLocks.release(groupId);
+      }
+      try {
+        await this.leaseStore.release(this.config.queue_name, receipt_handle, lease.workerId);
+      } catch (err) {
+        logger.warn(
+          { receipt_handle, message_id: lease.envelope.body.message_id, queue: this.config.queue_name },
+          'Failed to release durable lease after visibility timeout 0',
+        );
+      }
+      this.waitEmitter.emit('message-available');
+      logger.debug(
+        { message_id: lease.envelope.body.message_id, queue: this.config.queue_name },
+        'Visibility timeout changed to 0; message released',
+      );
+      return { success: true };
+    }
+
+    // Extend this message's own lease in place. The old implementation
+    // nacked the message and re-leased whatever was at the front of the
+    // queue, so with two consumers a heartbeat could end up holding, and
+    // later deleting, another consumer's job (REC-15). The message never
+    // leaves the in-flight set here, so no other receive can take it.
+    const nowMs = Date.now();
+    const expiresAtMs = nowMs + visibility_timeout * 1000;
+    const extended: BatchLease<InternalMessage> = { ...lease, leaseExpiresAtMs: expiresAtMs };
+    const bq = batchedQueueInternalState(this.batchedQueue);
+    if (!bq?.inflight) {
+      throw new Error('Visibility change is not supported by this queue backend');
+    }
+    (bq.inflight as Map<string, BatchLease<InternalMessage>>).set(lease.envelope.id, extended);
+
+    // Rotate the receipt handle: the old one stops working, the new one
+    // names the same message.
+    this.receiptHandles.delete(receipt_handle);
+    const newReceiptHandle: string = uuidv4();
+    this.receiptHandles.set(newReceiptHandle, {
+      lease: extended,
+      expiresAtMs,
+      receivedAtMs: entry.receivedAtMs ?? nowMs,
+    });
+
     try {
       await this.leaseStore.release(this.config.queue_name, receipt_handle, lease.workerId);
     } catch (err) {
@@ -1406,38 +1474,21 @@ export class QueueInstance {
         'Failed to release durable lease during visibility timeout extension',
       );
     }
-
-    // Re-lease with new visibility timeout
-    const newLeases = await this.batchedQueue.leaseBatch('worker', {
-      maxMessages: 1,
-      durationMs: visibility_timeout * 1000,
-      nowMs: Date.now(),
-    });
-
-    let newReceiptHandle: string | undefined;
-    if (newLeases.length > 0) {
-      newReceiptHandle = uuidv4();
-      const nowMs = Date.now();
-      const expiresAtMs = nowMs + visibility_timeout * 1000;
-      this.receiptHandles.set(newReceiptHandle, { lease: newLeases[0], expiresAtMs, receivedAtMs: nowMs });
-
-      // Phase 2: persist the new durable lease.
-      const record: LeaseRecord = {
-        receiptHandle: newReceiptHandle,
-        messageId: newLeases[0].envelope.body.message_id,
-        claimedBy: newLeases[0].workerId,
-        claimedUntilMs: expiresAtMs,
-        leasedAtMs: Date.now(),
-        attemptCount: newLeases[0].attemptCount,
-      };
-      try {
-        await this.leaseStore.tryClaim(this.config.queue_name, record);
-      } catch (err) {
-        logger.warn(
-          { receipt_handle: newReceiptHandle, err },
-          'Durable lease tryClaim failed on visibility-change re-lease',
-        );
-      }
+    const record: LeaseRecord = {
+      receiptHandle: newReceiptHandle,
+      messageId: lease.envelope.body.message_id,
+      claimedBy: lease.workerId,
+      claimedUntilMs: expiresAtMs,
+      leasedAtMs: nowMs,
+      attemptCount: lease.attemptCount,
+    };
+    try {
+      await this.leaseStore.tryClaim(this.config.queue_name, record);
+    } catch (err) {
+      logger.warn(
+        { receipt_handle: newReceiptHandle, err },
+        'Durable lease tryClaim failed on visibility extension',
+      );
     }
 
     logger.debug(

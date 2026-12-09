@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.2 — 2026-12-08 — visibility extension keeps the caller's own message
+
+- `changeMessageVisibility` extends the caller's lease in place instead of nacking the message and re-leasing the front of the queue. Before, a second consumer receiving during the extension could take the extended message, and the extender got (and later deleted) a different job. The receipt handle still rotates; the old one stops working. `visibility_timeout: 0` returns the message to the queue at once and returns no new handle.
+- `deleteMessage` and `changeMessageVisibility` refuse a handle whose lease is no longer the one the queue holds for that message (swept and re-leased to another consumer): "Receipt handle is no longer active for this message".
+- Tests: `ChangeMessageVisibility.race.test.ts` reproduces the race with a lease store that holds the extension mid-call; three of its five cases fail on 0.7.1.
+
 ## 0.7.1 — 2026-12-01 — service-runtime 0.8.1, distributed-core 0.52.0
 
 Pins move: service-runtime 0.7.3 to 0.8.1 (b4dcec13), distributed-core 0.51.2 to 0.52.0 (db7d7299). No code change.
