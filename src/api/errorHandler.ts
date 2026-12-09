@@ -61,6 +61,15 @@ export function errorHandler(
   if (err.message.includes('Invalid receipt handle')) {
     statusCode = 404;
     errorCode = 'InvalidReceiptHandle';
+  } else if (err.message.includes('Receipt handle has expired')) {
+    // The lease lapsed; the message may already be with another consumer.
+    // A client error, not a server fault: retrying the same handle never helps.
+    statusCode = 410;
+    errorCode = 'ReceiptHandleExpired';
+  } else if (err.message.includes('Receipt handle is no longer active')) {
+    // The handle was rotated out or the message was re-leased (REC-15).
+    statusCode = 409;
+    errorCode = 'ReceiptHandleNotActive';
   } else if (err.message.includes('does not exist')) {
     statusCode = 404;
     errorCode = 'QueueDoesNotExist';

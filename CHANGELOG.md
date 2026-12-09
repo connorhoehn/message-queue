@@ -4,7 +4,10 @@
 
 - `changeMessageVisibility` extends the caller's lease in place instead of nacking the message and re-leasing the front of the queue. Before, a second consumer receiving during the extension could take the extended message, and the extender got (and later deleted) a different job. The receipt handle still rotates; the old one stops working. `visibility_timeout: 0` returns the message to the queue at once and returns no new handle.
 - `deleteMessage` and `changeMessageVisibility` refuse a handle whose lease is no longer the one the queue holds for that message (swept and re-leased to another consumer): "Receipt handle is no longer active for this message".
-- Tests: `ChangeMessageVisibility.race.test.ts` reproduces the race with a lease store that holds the extension mid-call; three of its five cases fail on 0.7.1.
+- `visibility_timeout: 0` returns no new handle on the in-memory and durable-backed queues; the DynamoDB delivery mode still returns one.
+- **HTTP status for stale handles (client-visible).** "Receipt handle has expired" now answers 410 `ReceiptHandleExpired` and "Receipt handle is no longer active for this message" 409 `ReceiptHandleNotActive`. Both were 500 `InternalError`, which clients read as a server fault. The bundled `HttpMessageQueue` client treats both like `InvalidReceiptHandle`: `ack` returns `false` and `extend` returns `{ success: false }` instead of throwing. A caller that matched on 500 for these must match the new codes.
+- Durable-backed queue: a handle that this process rotated out (extension) or handed back (`visibility_timeout: 0`) is refused even when releasing its durable lease record failed. Before, that leftover record let the old handle delete the message through the cross-process path once it was pending again.
+- Tests: `ChangeMessageVisibility.race.test.ts` reproduces the race with a lease store that holds the extension mid-call (three of its first five cases fail on 0.7.1), and two durable-backend cases with a failing lease-store release (both fail without the fix); the stale-handle assertions now check the error message.
 
 ## 0.7.1 — 2026-12-01 — service-runtime 0.8.1, distributed-core 0.52.0
 

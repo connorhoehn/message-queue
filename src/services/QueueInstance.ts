@@ -157,6 +157,13 @@ export class QueueInstance {
   private config: QueueConfiguration;
   private batchedQueue: BatchedQueue<InternalMessage>;
   private receiptHandles: Map<string, ReceiptHandleEntry> = new Map(); // receipt_handle -> {lease, expiresAtMs}
+  // Handles this process rotated out (visibility extension) or handed back
+  // (visibility 0), mapped to the expiry of their durable lease record. If the
+  // lease-store release failed, that record is still live, and the
+  // cross-process delete path would otherwise let the old handle delete the
+  // message once it is pending again. Entries go once the record has expired
+  // (the durable path refuses an expired record on its own).
+  private retiredHandles: Map<string, number> = new Map();
   private sequenceCounter = 0;
   private lastPurgeTimestamp = 0;
   private dedupStore: DedupStore;
@@ -679,6 +686,28 @@ export class QueueInstance {
    * worker check cannot tell two consumers apart; identity can, because
    * a new receive or an extension stores a new lease object.
    */
+  private retireHandle(receiptHandle: string, durableUntilMs: number): void {
+    this.retiredHandles.set(receiptHandle, durableUntilMs);
+  }
+
+  /** Refuse a handle this process retired whose durable record is still live. */
+  private async refuseRetiredHandle(receiptHandle: string, owner: string | undefined): Promise<void> {
+    const until = this.retiredHandles.get(receiptHandle);
+    if (until === undefined) return;
+    if (until <= Date.now()) {
+      this.retiredHandles.delete(receiptHandle);
+      return;
+    }
+    if (owner !== undefined) {
+      try {
+        await this.leaseStore.release(this.config.queue_name, receiptHandle, owner);
+      } catch {
+        // Still refused below; the record expires on its own.
+      }
+    }
+    throw new Error('Receipt handle is no longer active for this message');
+  }
+
   private leaseIsCurrent(lease: BatchLease<InternalMessage>): boolean {
     const bq = batchedQueueInternalState(this.batchedQueue);
     if (!bq?.inflight) return true;
@@ -687,6 +716,9 @@ export class QueueInstance {
 
   private recoverExpiredLeases(): void {
     const now = Date.now();
+    for (const [handle, until] of this.retiredHandles) {
+      if (until <= now) this.retiredHandles.delete(handle);
+    }
     const bq = batchedQueueInternalState(this.batchedQueue);
     if (!bq) return;
     const inflight: Map<string, BatchLease<InternalMessage>> = bq.inflight as Map<string, BatchLease<InternalMessage>>;
@@ -1263,6 +1295,9 @@ export class QueueInstance {
         await this.leaseStore.release(this.config.queue_name, receipt_handle, durable.claimedBy);
         throw new Error('Receipt handle has expired');
       }
+      // A handle this process already rotated out or handed back is not a
+      // recovered receipt, even when its durable release failed.
+      await this.refuseRetiredHandle(receipt_handle, durable.claimedBy);
       // Recovered receipts must delete the body as well as the lease. Refuse
       // if it has already been leased again; that newer consumer owns it.
       if (!(this.batchedQueue instanceof DurableBackedBatchedQueue)
@@ -1397,6 +1432,7 @@ export class QueueInstance {
       if (durable.claimedUntilMs <= Date.now()) {
         throw new Error('Receipt handle has expired');
       }
+      await this.refuseRetiredHandle(receipt_handle, durable.claimedBy);
       // Live durable lease but not in this process (cross-replica). Cannot
       // safely re-lease from here; treat as invalid for this node.
       throw new Error('Invalid receipt handle');
@@ -1422,6 +1458,7 @@ export class QueueInstance {
     if (visibility_timeout === 0) {
       assertBatchCompletion(await this.batchedQueue.nackBatch([lease], { retry: true }));
       this.receiptHandles.delete(receipt_handle);
+      this.retireHandle(receipt_handle, entry.expiresAtMs);
       const groupId = lease.envelope.body.message_group_id;
       if (this.config.fifo_queue && groupId) {
         this.fifoLocks.release(groupId);
@@ -1459,6 +1496,7 @@ export class QueueInstance {
     // Rotate the receipt handle: the old one stops working, the new one
     // names the same message.
     this.receiptHandles.delete(receipt_handle);
+    this.retireHandle(receipt_handle, entry.expiresAtMs);
     const newReceiptHandle: string = uuidv4();
     this.receiptHandles.set(newReceiptHandle, {
       lease: extended,
@@ -1618,6 +1656,7 @@ export class QueueInstance {
     }
 
     this.receiptHandles.clear();
+    this.retiredHandles.clear();
 
     // Phase 2: also clear durable leases for this queue.
     try {

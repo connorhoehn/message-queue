@@ -81,6 +81,25 @@ describe('errorHandler', () => {
     });
   });
 
+  it('should map an expired receipt handle to 410, not 500', () => {
+    errorHandler(new Error('Receipt handle has expired'), mockRequest as Request, mockResponse as Response, mockNext);
+    expect(statusCalls).toContain(410);
+    expect(jsonCalls[0]).toEqual({
+      error_code: 'ReceiptHandleExpired',
+      error_message: 'Receipt handle has expired',
+    });
+  });
+
+  it('should map a receipt handle that is no longer active to 409, not 500', () => {
+    errorHandler(new Error('Receipt handle is no longer active for this message'),
+      mockRequest as Request, mockResponse as Response, mockNext);
+    expect(statusCalls).toContain(409);
+    expect(jsonCalls[0]).toEqual({
+      error_code: 'ReceiptHandleNotActive',
+      error_message: 'Receipt handle is no longer active for this message',
+    });
+  });
+
   it('should map "exceeds max size" to 400', () => {
     const error = new Error('Message exceeds max size');
 

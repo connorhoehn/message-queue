@@ -6,7 +6,9 @@
 import { QueueInstance } from '../QueueInstance.js';
 import { InMemoryBatchedQueue } from 'distributed-core/messaging-queue';
 import { InMemoryLeaseStore } from '../../storage/InMemoryLeaseStore.js';
-import type { QueueConfiguration } from '../../types/index.js';
+import { DurableBackedBatchedQueue } from '../../storage/DurableBackedBatchedQueue.js';
+import { InMemoryMessageStore } from '../../storage/InMemoryMessageStore.js';
+import type { QueueConfiguration, InternalMessage } from '../../types/index.js';
 
 /** Lease store whose release() waits until the test lets it go. */
 class GatedLeaseStore extends InMemoryLeaseStore {
@@ -108,9 +110,13 @@ describe('changeMessageVisibility with two consumers (REC-15)', () => {
     // Worker 1's in-memory entry may still look unexpired; it must still be refused.
     const entries = (queue as unknown as { receiptHandles: Map<string, { expiresAtMs: number }> }).receiptHandles;
     const stale = entries.get(a.messages[0].receipt_handle);
-    if (stale) stale.expiresAtMs = Date.now() + 60_000;
-    await expect(queue.deleteMessage({ receipt_handle: a.messages[0].receipt_handle })).rejects.toThrow();
-    await expect(queue.changeMessageVisibility({ receipt_handle: a.messages[0].receipt_handle, visibility_timeout: 30 })).rejects.toThrow();
+    expect(stale).toBeDefined();
+    stale!.expiresAtMs = Date.now() + 60_000;
+    await expect(queue.deleteMessage({ receipt_handle: a.messages[0].receipt_handle }))
+      .rejects.toThrow('Receipt handle is no longer active for this message');
+    // The refusal dropped the stale entry, so the handle is unknown now.
+    await expect(queue.changeMessageVisibility({ receipt_handle: a.messages[0].receipt_handle, visibility_timeout: 30 }))
+      .rejects.toThrow(/Invalid receipt handle|no longer active/);
 
     // Worker 2 still owns and can delete it.
     await queue.deleteMessage({ receipt_handle: b.receipt_handle });
@@ -126,3 +132,68 @@ describe('changeMessageVisibility with two consumers (REC-15)', () => {
     await expect(queue.deleteMessage({ receipt_handle: a.receipt_handle })).rejects.toThrow();
   });
 });
+
+// Durable backend: when the lease-store release fails during an extension or
+// a visibility-0 hand-back, the old handle's durable record stays live. The
+// cross-process delete path used to accept it and delete the message once it
+// was pending again.
+describe('an old handle whose durable release failed (durable backend)', () => {
+  class FailingLeaseStore extends InMemoryLeaseStore {
+    failRelease = false;
+    override async release(queueName: string, receiptHandle: string, owner: string): Promise<boolean> {
+      if (this.failRelease) throw new Error('lease store down');
+      return super.release(queueName, receiptHandle, owner);
+    }
+  }
+  type Priv = {
+    batchedQueue: { inflight: Map<string, { leaseExpiresAtMs: number }>; pending: unknown[] };
+    recoverExpiredLeases(): void;
+  };
+  let queue: QueueInstance;
+  let leases: FailingLeaseStore;
+
+  beforeEach(() => {
+    leases = new FailingLeaseStore();
+    queue = new QueueInstance(config(),
+      new DurableBackedBatchedQueue<InternalMessage>({ store: new InMemoryMessageStore(), queueName: 'race' }),
+      null, leases);
+  });
+  afterEach(async () => { await queue.shutdown(); });
+
+  const receive = async (vt?: number) => (await queue.receiveMessage({
+    queue_name: 'race', max_number_of_messages: 1, ...(vt !== undefined ? { visibility_timeout: vt } : {}),
+  })).messages[0];
+
+  it('after a failed release on extension, the old handle cannot delete the message once it is pending again', async () => {
+    await queue.sendMessage({ queue_name: 'race', message_body: 'job' });
+    const a = await receive(30);
+    leases.failRelease = true;
+    const ext = await queue.changeMessageVisibility({ receipt_handle: a.receipt_handle, visibility_timeout: 1 });
+    leases.failRelease = false;
+    expect(ext.new_receipt_handle).toBeDefined();
+    // The extended lease lapses and the message goes back to pending.
+    const p = queue as unknown as Priv;
+    for (const l of p.batchedQueue.inflight.values()) l.leaseExpiresAtMs = 0;
+    p.recoverExpiredLeases();
+    await expect(queue.deleteMessage({ receipt_handle: a.receipt_handle }))
+      .rejects.toThrow('Receipt handle is no longer active for this message');
+    // The refusal also released the leftover durable record, so the handle is now unknown.
+    await expect(queue.changeMessageVisibility({ receipt_handle: a.receipt_handle, visibility_timeout: 30 }))
+      .rejects.toThrow('Invalid receipt handle');
+    const again = await receive();
+    expect(again?.body).toBe('job');
+  });
+
+  it('after a failed release on visibility 0, the old handle cannot delete the pending message', async () => {
+    await queue.sendMessage({ queue_name: 'race', message_body: 'job' });
+    const a = await receive(30);
+    leases.failRelease = true;
+    await queue.changeMessageVisibility({ receipt_handle: a.receipt_handle, visibility_timeout: 0 });
+    leases.failRelease = false;
+    await expect(queue.deleteMessage({ receipt_handle: a.receipt_handle }))
+      .rejects.toThrow('Receipt handle is no longer active for this message');
+    const again = await receive();
+    expect(again?.body).toBe('job');
+  });
+});
+

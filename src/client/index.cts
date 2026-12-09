@@ -39,6 +39,14 @@ function deadline(value: number): number {
   return value;
 }
 
+/** The handle no longer names a message this consumer holds: unknown, expired, or rotated out / re-leased. */
+function isStaleReceipt(error: unknown): boolean {
+  if (!(error instanceof MessageQueueError)) return false;
+  if (error.code === 'InvalidReceiptHandle') return [400, 404].includes(error.status);
+  return (error.code === 'ReceiptHandleExpired' && error.status === 410)
+    || (error.code === 'ReceiptHandleNotActive' && error.status === 409);
+}
+
 function retryAfter(value: string | null): number | undefined {
   if (!value) return undefined;
   if (/^\d+(\.\d+)?$/.test(value)) {
@@ -166,7 +174,7 @@ export class HttpMessageQueue implements SubscriptionMessageQueue {
       if (typeof body.success !== 'boolean') throw new MessageQueueError('Queue acknowledgement response is invalid', 200, 'InvalidResponse');
       return body.success;
     } catch (error) {
-      if (error instanceof MessageQueueError && error.code === 'InvalidReceiptHandle' && [400, 404].includes(error.status)) return false;
+      if (isStaleReceipt(error)) return false;
       throw error;
     }
   }
@@ -180,7 +188,7 @@ export class HttpMessageQueue implements SubscriptionMessageQueue {
       }
       return body as unknown as ChangeMessageVisibilityResponse;
     } catch (error) {
-      if (error instanceof MessageQueueError && error.code === 'InvalidReceiptHandle' && [400, 404].includes(error.status)) return { success: false };
+      if (isStaleReceipt(error)) return { success: false };
       throw error;
     }
   }

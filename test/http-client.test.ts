@@ -121,6 +121,14 @@ describe('owner HTTP client at a real HTTP boundary', () => {
     expect(await client.extend('q', 'r', 60)).toEqual({ success: false });
   });
 
+  it.each([[410, 'ReceiptHandleExpired'], [409, 'ReceiptHandleNotActive']] as const)(
+    'treats an expired or no longer active receipt (%s %s) as stale, not as a server fault', async (status, code) => {
+      const baseUrl = await fixture((_req, res) => { res.writeHead(status); res.end(JSON.stringify({ error_code: code })); });
+      const client = new HttpMessageQueue({ baseUrl });
+      expect(await client.ack('q', 'r')).toBe(false);
+      expect(await client.extend('q', 'r', 60)).toEqual({ success: false });
+    });
+
   it('preserves status and Retry-After for non-JSON failures without leaking bodies', async () => {
     const baseUrl = await fixture((_req, res) => { res.writeHead(503, { 'retry-after': '7' }); res.end('<html>private password</html>'); });
     await expect(new HttpMessageQueue({ baseUrl }).send('q', 'sensitive')).rejects.toMatchObject({
