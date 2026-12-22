@@ -9,6 +9,7 @@ import { dlqCommand } from './commands/dlq.js';
 import { adminCommand } from './commands/admin.js';
 import { quotasCommand } from './commands/quotas.js';
 import { replicationCommand } from './commands/replication.js';
+import { storageCommand } from './commands/storage.js';
 
 const program = new Command();
 
@@ -24,5 +25,6 @@ program.addCommand(dlqCommand);
 program.addCommand(adminCommand);
 program.addCommand(quotasCommand);
 program.addCommand(replicationCommand);
+program.addCommand(storageCommand);
 
 program.parse();

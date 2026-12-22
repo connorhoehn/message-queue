@@ -72,13 +72,13 @@ export async function openDeliveryStore(
   try {
     await checkReady();
     void checkTimeToLive();
+    const document = DynamoDBDocumentClient.from(client, {
+      marshallOptions: { removeUndefinedValues: true },
+    });
     return {
-      store: new DdbDeliveryStore({
-        client: DynamoDBDocumentClient.from(client, {
-          marshallOptions: { removeUndefinedValues: true },
-        }),
-        tableName,
-      }),
+      store: new DdbDeliveryStore({ client: document, tableName }),
+      client: document,
+      tableName,
       checkReady,
       shutdown: async () => {
         client.destroy();
