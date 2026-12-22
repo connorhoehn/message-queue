@@ -28,9 +28,11 @@
 #   MESSAGE_QUEUE_STORE=ddb
 #   MESSAGE_QUEUE_TABLE=mq-smoke
 #
-# Image: docker-compose.smoke.yml pins
-# `ghcr.io/connorhoehn/managed-nosql-store:v0.12.0`. The image is
-# not public: without pull access use DynamoDB Local (see scripts/README.md).
+# The store is built from its public GitHub repository, at the commit pinned in
+# docker-compose.smoke.yml. The first run builds the image, which takes a few
+# minutes; later runs reuse it.
+#
+# MQ_SMOKE_PORT picks another host port when 8000 is taken.
 #
 # Usage:
 #   bash scripts/test-ddb-integration.sh
@@ -47,6 +49,8 @@ cd "$REPO_ROOT"
 COMPOSE_FILE="docker-compose.smoke.yml"
 COMPOSE_PROJECT="${COMPOSE_PROJECT_NAME:-mq-ddb-smoke}"
 HEALTH_TIMEOUT="${MQ_SMOKE_HEALTH_TIMEOUT_S:-60}"
+export MQ_SMOKE_PORT="${MQ_SMOKE_PORT:-8000}"
+ENDPOINT="http://localhost:${MQ_SMOKE_PORT}"
 
 log() { printf '[test-ddb-integration] %s\n' "$*"; }
 
@@ -67,7 +71,7 @@ log "boot: docker compose -p $COMPOSE_PROJECT -f $COMPOSE_FILE up -d"
 docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" up -d
 
 # Wait for the managed-nosql-store container to report healthy. The
-# compose file ships its own ListTables-based healthcheck; we poll
+# image ships its own ListTables-based healthcheck; we poll
 # `docker inspect` rather than re-running the probe so we don't
 # double-test the same endpoint.
 container_id="$(docker compose -p "$COMPOSE_PROJECT" -f "$COMPOSE_FILE" ps -q managed-nosql-store)"
@@ -92,12 +96,13 @@ while :; do
   sleep 1
 done
 
-log "run: jest (6 gated suites against managed-nosql-store on :8000)"
+log "run: jest (6 gated suites against managed-nosql-store on :${MQ_SMOKE_PORT})"
+AWS_REGION=us-east-1 AWS_ACCESS_KEY_ID=local AWS_SECRET_ACCESS_KEY=local \
 MQ_DDB_INTEGRATION=1 \
 MQ_MNS_SMOKE=true \
 MESSAGE_QUEUE_DDB_LIVE=1 \
-DYNAMODB_ENDPOINT=http://localhost:8000 \
-MQ_MNS_ENDPOINT=http://localhost:8000 \
+DYNAMODB_ENDPOINT="$ENDPOINT" \
+MQ_MNS_ENDPOINT="$ENDPOINT" \
 MESSAGE_QUEUE_STORE=ddb \
 MESSAGE_QUEUE_TABLE=mq-smoke \
 NODE_OPTIONS='--experimental-vm-modules' \

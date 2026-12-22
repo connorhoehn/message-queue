@@ -20,7 +20,7 @@ any external services.
 
 ## `test-ddb-integration.sh`
 
-Boots `docker-compose.smoke.yml` (managed-nosql-store v0.12.0 on
+Boots `docker-compose.smoke.yml` (managed-nosql-store on
 `:8000`, drop-in DDB-wire backend), runs the six gated integration
 suites against it, then tears the container down. Exits non-zero on
 the first failure (compose-up, health-wait timeout, or jest failure);
@@ -49,6 +49,7 @@ how you opt in.
 - `MQ_SMOKE_HEALTH_TIMEOUT_S` (default `60`) — seconds to wait for the
   managed-nosql-store container's healthcheck to flip to `healthy`
   before failing the run.
+- `MQ_SMOKE_PORT` (default `8000`) — host port for the store.
 - `COMPOSE_PROJECT_NAME` (default `mq-ddb-smoke`) — compose project
   name. Override when running multiple smoke harnesses in parallel.
 
@@ -56,18 +57,19 @@ how you opt in.
 
 - Docker + Docker Compose v2 on the host.
 - `node_modules` installed (`npm ci`).
-- Pull access to `ghcr.io/connorhoehn/managed-nosql-store:v0.12.0`, which the
-  compose file pins. That image is not public. Without it, run the `ddb-*`
-  suites against DynamoDB Local instead:
 
-  ```bash
-  npm run build
-  docker run -d --rm --name mq-ddb -p 127.0.0.1:8000:8000 amazon/dynamodb-local
-  MQ_DDB_INTEGRATION=1 DYNAMODB_ENDPOINT=http://127.0.0.1:8000 \
-    AWS_ACCESS_KEY_ID=x AWS_SECRET_ACCESS_KEY=x AWS_REGION=us-east-1 \
-    npm test -- test/integration/ddb-
-  docker stop mq-ddb
-  ```
+The store is built from its public GitHub repository at the commit pinned in
+`docker-compose.smoke.yml`, so no registry login is needed. The first run takes
+a few minutes. To test against DynamoDB Local instead:
+
+```bash
+npm run build
+docker run -d --rm --name mq-ddb -p 127.0.0.1:8000:8000 amazon/dynamodb-local
+MQ_DDB_INTEGRATION=1 DYNAMODB_ENDPOINT=http://127.0.0.1:8000 \
+  AWS_ACCESS_KEY_ID=x AWS_SECRET_ACCESS_KEY=x AWS_REGION=us-east-1 \
+  npm test -- test/integration/ddb-
+docker stop mq-ddb
+```
 
 ### Idempotency
 

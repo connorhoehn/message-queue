@@ -2,7 +2,7 @@
 //
 // Phase-3 / Decision-D2 smoke test: validate that message-queue's
 // existing `Ddb*Store` adapters work UNCHANGED when DYNAMODB_ENDPOINT
-// points at a `managed-nosql-store@v0.12.0` instance.
+// points at a `managed-nosql-store` instance.
 //
 // The premise being smoke-tested:
 //   - MQ's five Ddb*Store.ts files use `@aws-sdk/client-dynamodb`.

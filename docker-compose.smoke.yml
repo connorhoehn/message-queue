@@ -3,7 +3,7 @@
 # Two purposes, gated by env:
 #
 # 1. Phase 3 / Decision D2 (`MQ_MNS_SMOKE=true`): exercise the
-#    Ddb*Store adapters against managed-nosql-store@v0.12.0 on :8000.
+#    Ddb*Store adapters against managed-nosql-store on :8000.
 #    The MQ pods stay off; the host test process is what runs.
 #
 # 2. Phase 5.5 / hub#1015 (`MQ_FANOUT_SMOKE=true`): exercise the
@@ -35,31 +35,22 @@
 # Profiles isolate the MQ-pod containers behind the `fanout` profile so
 # the DDB-only smoke path stays a single-container start.
 
-version: "3.9"
-
 services:
   managed-nosql-store:
-    image: ghcr.io/connorhoehn/managed-nosql-store:v0.12.0
+    # Built from the public repository at this commit; no registry login needed.
+    build: https://github.com/connorhoehn/managed-nosql-store.git#373d73db3821c9e55a7c42a569c630c8922fd4fa
+    image: mq-smoke-managed-nosql-store
     container_name: mq-smoke-mns
     ports:
-      - "8000:8000"
+      - "127.0.0.1:${MQ_SMOKE_PORT:-8000}:8000"
     environment:
       PORT: "8000"
       HOST: "0.0.0.0"
-    healthcheck:
-      # Same probe shape the managed-nosql-store example uses: send a
-      # bare DDB ListTables call and treat HTTP 200 as alive.
-      test:
-        - "CMD-SHELL"
-        - >-
-          wget -qO- http://localhost:8000/
-          --post-data '{}'
-          --header 'X-Amz-Target: DynamoDB_20120810.ListTables'
-          --header 'Content-Type: application/x-amz-json-1.0' || exit 1
-      interval: 5s
-      timeout: 3s
-      retries: 10
-      start_period: 5s
+      # The store refuses to listen beyond loopback without keys unless told
+      # this is a development run. The port above is published on loopback only.
+      NODE_ENV: "development"
+      INSECURE_DEV_MODE: "true"
+    # Health comes from the image's own check.
     restart: unless-stopped
 
   redis:
