@@ -43,6 +43,9 @@ live("transactional delivery through separate signed queue processes", () => {
       env: {
         PATH: process.env.PATH,
         NODE_ENV: "test",
+        // Queue access lists are on by default. This suite covers signed
+        // delivery: signatures are still checked, because a secret is set.
+        INSECURE_DEV_MODE: "true",
         LOG_LEVEL: "info",
         HOST: "127.0.0.1",
         PORT: "0",

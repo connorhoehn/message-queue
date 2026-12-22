@@ -51,19 +51,25 @@ export function appendGroupWrites(
         },
       },
     ];
-  return [
-    {
-      Update: {
-        TableName: table,
-        Key: key,
-        UpdateExpression: "SET tail = :next",
-        ConditionExpression: "tail = :previous",
-        ExpressionAttributeValues: {
-          ":previous": group.tail,
-          ":next": tail,
-        },
+  const moveTail: Write = {
+    Update: {
+      TableName: table,
+      Key: key,
+      UpdateExpression: "SET tail = :next",
+      ConditionExpression: "tail = :previous AND tail < :first",
+      ExpressionAttributeValues: {
+        ":previous": group.tail,
+        ":next": tail,
+        ":first": sequence,
       },
     },
+  };
+  // Another append committed after the caller read its sequence. This attempt
+  // must fail its condition and be retried; linking the tail too would touch
+  // one row twice, which DynamoDB refuses with an error that is not retried.
+  if (group.tail >= sequence) return [moveTail];
+  return [
+    moveTail,
     {
       Update: {
         TableName: table,

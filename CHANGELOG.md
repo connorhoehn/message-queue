@@ -12,6 +12,8 @@
 - `ddb-v2`: a message whose lease expired is found again when it is due, also while newer messages keep arriving.
 - `ddb-v2`: `changeMessageVisibility` keeps the receipt handle (`new_receipt_handle` is the same value), and a standard queue accepts a delete after the visibility timeout as long as nobody received the message again. FIFO queues still refuse it.
 - `ddb-v2`: deleting a queue also removes its rows, in the background. Delivery rows of standard queues carry `ttl`. Startup warns when time to live is not enabled on the table.
+- `ddb-v2`: concurrent sends to one FIFO group are retried. Before, two that overlapped could fail with "multiple operations on one item".
+- `ddb`: listing the partitions of a consumer group, and clearing a group, work on DynamoDB (`partition` is a reserved word there).
 
 ## 0.7.2 — 2026-12-08 — visibility extension keeps the caller's own message
 

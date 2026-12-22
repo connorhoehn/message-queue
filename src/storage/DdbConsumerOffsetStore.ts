@@ -147,7 +147,9 @@ export class DdbConsumerOffsetStore implements ConsumerOffsetStore {
           TableName: this.tableName,
           KeyConditionExpression: 'pk = :pk',
           ExpressionAttributeValues: { ':pk': this.pk(groupId) },
-          ProjectionExpression: 'partition',
+          // `partition` is a DynamoDB reserved word.
+          ProjectionExpression: '#partition',
+          ExpressionAttributeNames: { '#partition': 'partition' },
           ExclusiveStartKey: exclusiveStartKey,
         }),
       );
