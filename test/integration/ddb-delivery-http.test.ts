@@ -289,7 +289,7 @@ live("transactional delivery through separate signed queue processes", () => {
       ApproximateReceiveCount: "1",
     });
     const rotated = await a.client.extend("wire", message.receipt_handle, 60);
-    expect(await b.client.ack("wire", message.receipt_handle)).toBe(false);
+    expect(rotated.new_receipt_handle).toBe(message.receipt_handle);
     expect(await b.client.ack("wire", rotated.new_receipt_handle!)).toBe(true);
     expect(await a.client.receive("wire")).toEqual([]);
   });

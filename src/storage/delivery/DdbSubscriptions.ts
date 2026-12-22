@@ -31,6 +31,7 @@ import {
   deliveryKey,
   sequenceKey,
   publicSubscription,
+  deliveryTtl,
   type Key,
   type Write,
   type QueueRow,
@@ -347,6 +348,7 @@ export class DdbSubscriptions implements SubscriptionStore {
           expiresAt: append.expiresAt,
           receiveCount: 0,
           groupId: append.groupId,
+          ...deliveryTtl(append.groupId, append.expiresAt),
         });
       }
       const groups = new Map<string, DeliveryRow[]>();

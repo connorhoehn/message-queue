@@ -8,8 +8,8 @@ import {
 } from "@aws-sdk/lib-dynamodb";
 import { subscriptionHandle } from "./subscriptionValidation.js";
 import { DdbSubscriptions } from "./DdbSubscriptions.js";
+import logger from "../../logger.js";
 import type { SubscriptionHandle } from "../../client/types.cjs";
-import type { Message } from "../../client/types.cjs";
 import {
   DeliveryStoreError,
   type DeliveryStore,
@@ -50,6 +50,7 @@ import {
   receiptKey,
   importKey,
   publicQueue,
+  deliveryTtl,
 } from "./records.js";
 import {
   groupKey,
@@ -68,6 +69,9 @@ export interface DdbDeliveryStoreOptions {
   pageSize?: number;
 }
 
+/** How soon a full scan retries a message whose dead-letter target was missing. */
+const DEAD_LETTER_RETRY_MS = 30000;
+
 /**
  * Transactional v2 delivery state. No legacy hydration, local receipt map or
  * best-effort fallback. Every mutation is fenced by the active queue generation.
@@ -77,6 +81,7 @@ export class DdbDeliveryStore implements DeliveryStore {
   private readonly table: string;
   private readonly now: () => number;
   private readonly pageSize: number;
+  private readonly deadLetterReports = new Map<string, number>();
   readonly subscriptions: DdbSubscriptions;
 
   constructor(options: DdbDeliveryStoreOptions) {
@@ -367,7 +372,7 @@ export class DdbDeliveryStore implements DeliveryStore {
     queue: DeliveryQueue,
     options: DeliveryWriteOptions = {},
   ): Promise<boolean> {
-    // Physical cleanup is separate. Removing the pointer immediately fences all
+    // Physical cleanup is separate (cleanupDeletedQueue). Removing the pointer immediately fences all
     // receipts/attempts; a recreated name uses a new partition and generation.
     return this.transact(
       [
@@ -382,6 +387,47 @@ export class DdbDeliveryStore implements DeliveryStore {
       ],
       options,
     );
+  }
+
+  /** Every write is fenced by the pointer, so nothing can join the partition once it is gone. */
+  async cleanupDeletedQueue(
+    queue: DeliveryQueue,
+    options: DeliveryWriteOptions = {},
+  ): Promise<number> {
+    const active = await this.get<QueueRow>(pointerKey(queue.name), options);
+    if (active?.generation === queue.generation)
+      throw new DeliveryStoreError(
+        "InvalidParameterValue",
+        "Queue generation is still active",
+      );
+    let removed = 0;
+    let cursor: Key | undefined;
+    do {
+      options.signal?.throwIfAborted();
+      const result = await this.client.send(
+        new QueryCommand({
+          TableName: this.table,
+          ConsistentRead: true,
+          KeyConditionExpression: "pk = :pk",
+          ExpressionAttributeValues: { ":pk": partition(queue) },
+          ProjectionExpression: "pk, sk",
+          ExclusiveStartKey: cursor,
+          Limit: 25,
+        }),
+        { abortSignal: options.signal },
+      );
+      const keys = (result.Items ?? []) as Key[];
+      if (keys.length)
+        await this.transact(
+          keys.map(({ pk, sk }) => ({
+            Delete: { TableName: this.table, Key: { pk, sk } },
+          })),
+          options,
+        );
+      removed += keys.length;
+      cursor = result.LastEvaluatedKey as Key | undefined;
+    } while (cursor);
+    return removed;
   }
 
   private async current(
@@ -501,6 +547,7 @@ export class DdbDeliveryStore implements DeliveryStore {
       expiresAt,
       receiveCount: 0,
       groupId: message.groupId,
+      ...deliveryTtl(message.groupId, expiresAt),
     };
     const writes: Write[] = [
       {
@@ -792,10 +839,38 @@ export class DdbDeliveryStore implements DeliveryStore {
     );
   }
 
+  /**
+   * Each message is leased in its own transaction. A failure further down the
+   * scan must not discard leases already committed: return those, and let the
+   * next receive start at the row that failed.
+   */
   async receive(
     queue: DeliveryQueue,
     options: ReceiveDelivery = {},
   ): Promise<DeliveryPage> {
+    const progress: DeliveryPage = { messages: [] };
+    try {
+      progress.cursor = await this.scan(queue, options, progress);
+    } catch (error) {
+      if (!progress.messages.length) throw error;
+      logger.warn(
+        { err: error, queue: queue.name, leased: progress.messages.length },
+        "Receive stopped early; returning the messages already leased",
+      );
+    }
+    return progress;
+  }
+
+  /** Fills `progress` as it goes; resolves to the cursor to resume from, if any. */
+  private async scan(
+    queue: DeliveryQueue,
+    options: ReceiveDelivery,
+    progress: DeliveryPage,
+  ): Promise<string | undefined> {
+    const { messages } = progress;
+    const revisit = (at: number) => {
+      progress.revisitAt = Math.min(progress.revisitAt ?? at, at);
+    };
     const current = await this.current(queue, options);
     const subscription = options.subscription;
     if (subscription !== undefined) subscriptionHandle(subscription);
@@ -823,7 +898,7 @@ export class DdbDeliveryStore implements DeliveryStore {
     let cursor: Key | undefined = options.cursor
       ? { pk: partition(queue), sk: options.cursor }
       : undefined;
-    const messages: Message[] = [];
+    let handled = options.cursor;
     for (let page = 0; page < pages; page++) {
       options.signal?.throwIfAborted();
       const result = await this.client.send(
@@ -842,6 +917,8 @@ export class DdbDeliveryStore implements DeliveryStore {
       );
       for (const item of result.Items ?? []) {
         const delivery = item as DeliveryRow;
+        progress.cursor = handled;
+        handled = delivery.sk;
         let now = this.now();
         if (delivery.expiresAt <= now) {
           await this.transact(
@@ -855,8 +932,11 @@ export class DdbDeliveryStore implements DeliveryStore {
           );
           continue;
         }
-        if (delivery.eligibleAt > now || (delivery.leaseUntil ?? 0) > now)
+        const readyAt = Math.max(delivery.eligibleAt, delivery.leaseUntil ?? 0);
+        if (readyAt > now) {
+          revisit(readyAt);
           continue;
+        }
         if (delivery.groupId) {
           const group = await this.get<GroupRow>(
             groupKey(queue, delivery.groupId, delivery.subscription),
@@ -869,18 +949,32 @@ export class DdbDeliveryStore implements DeliveryStore {
           delivery.receiveCount >=
             current.configuration.redrive_policy.max_receive_count
         ) {
-          await this.deadLetter(queue, delivery, options);
+          try {
+            await this.deadLetter(queue, delivery, options);
+          } catch (error) {
+            if (
+              !(error instanceof DeliveryStoreError) ||
+              error.code !== "DeadLetterUnavailable"
+            )
+              throw error;
+            // The source row is retained; the rest of the queue keeps flowing.
+            this.reportDeadLetterUnavailable(queue, current.configuration.redrive_policy);
+            revisit(now + DEAD_LETTER_RETRY_MS);
+          }
           continue;
         }
         const append = await this.get<AppendRow>(
           appendKey(queue, delivery.sequence),
           options,
         );
-        if (!append || append.messageId !== delivery.messageId)
+        if (!append || append.messageId !== delivery.messageId) {
+          // Cleanup of a queue deleted meanwhile also removes bodies.
+          await this.current(queue, options);
           throw new DeliveryStoreError(
             "CorruptState",
             "Delivery body is missing or inconsistent",
           );
+        }
         now = this.now();
         if (delivery.expiresAt <= now) continue;
         const receipt = randomUUID();
@@ -932,7 +1026,10 @@ export class DdbDeliveryStore implements DeliveryStore {
               Key: receiptKey(queue, delivery.receipt),
             },
           });
-        if (await this.transact(writes, options)) {
+        const claimed = await this.transact(writes, options);
+        // The floor lets a reader that hides nothing still advance.
+        revisit(Math.max(leaseUntil, now + 1000));
+        if (claimed) {
           messages.push({
             message_id: append.messageId,
             body: append.body,
@@ -956,15 +1053,37 @@ export class DdbDeliveryStore implements DeliveryStore {
             approximate_receive_count: delivery.receiveCount + 1,
             sequence_number: String(delivery.sequence),
           });
-          if (messages.length === max) return { messages, cursor: delivery.sk };
+          if (messages.length === max) return delivery.sk;
         }
       }
       cursor = result.LastEvaluatedKey as Key | undefined;
-      if (!cursor) return { messages };
+      progress.cursor = cursor?.sk;
+      if (!cursor) return undefined;
     }
-    return { messages, cursor: cursor?.sk };
+    return cursor?.sk;
   }
 
+  /** Receives repeat many times a second; one line a minute per queue is enough. */
+  private reportDeadLetterUnavailable(
+    queue: DeliveryQueue,
+    policy: { dead_letter_target_arn: string },
+  ): void {
+    const now = this.now();
+    if (now - (this.deadLetterReports.get(queue.name) ?? -Infinity) < 60000)
+      return;
+    if (this.deadLetterReports.size >= 1024) this.deadLetterReports.clear();
+    this.deadLetterReports.set(queue.name, now);
+    logger.error(
+      { queue: queue.name, target: policy.dead_letter_target_arn },
+      "Dead-letter target is unavailable or incompatible; exhausted messages stay in the source queue until they expire",
+    );
+  }
+
+  /**
+   * As in SQS, a standard queue accepts a late acknowledgement as long as nobody
+   * received the message again (the receipt still matches); a FIFO queue refuses
+   * once the visibility timeout has passed.
+   */
   async acknowledge(
     queue: DeliveryQueue,
     receipt: string,
@@ -984,7 +1103,7 @@ export class DdbDeliveryStore implements DeliveryStore {
       if (
         !delivery ||
         delivery.receipt !== receipt ||
-        (delivery.leaseUntil ?? 0) <= now ||
+        (delivery.groupId && (delivery.leaseUntil ?? 0) <= now) ||
         delivery.expiresAt <= now
       )
         return false;
@@ -995,7 +1114,7 @@ export class DdbDeliveryStore implements DeliveryStore {
             ...this.unlinkWrites(
               queue,
               delivery,
-              "receipt = :receipt AND leaseUntil > :now AND expiresAt > :now",
+              `receipt = :receipt AND expiresAt > :now${delivery.groupId ? " AND leaseUntil > :now" : ""}`,
               { ":receipt": receipt, ":now": now },
             ),
           ],
@@ -1014,6 +1133,10 @@ export class DdbDeliveryStore implements DeliveryStore {
     );
   }
 
+  /**
+   * Extends the lease and keeps the receipt, so a consumer may acknowledge with
+   * the handle it received the message with. A later receive issues a new one.
+   */
   async renew(
     queue: DeliveryQueue,
     receipt: string,
@@ -1032,7 +1155,6 @@ export class DdbDeliveryStore implements DeliveryStore {
     );
     if (!delivery) return null;
     const now = this.now();
-    const nextReceipt = randomUUID();
     const committed = await this.transact(
       [
         ...this.scopeGuards(queue, delivery.subscription),
@@ -1040,12 +1162,11 @@ export class DdbDeliveryStore implements DeliveryStore {
           Update: {
             TableName: this.table,
             Key: { pk: partition(queue), sk: index.deliverySk },
-            UpdateExpression: "SET receipt = :next, leaseUntil = :lease",
+            UpdateExpression: "SET leaseUntil = :lease",
             ConditionExpression:
               "receipt = :receipt AND leaseUntil > :now AND expiresAt > :now",
             ExpressionAttributeValues: {
               ":receipt": receipt,
-              ":next": nextReceipt,
               ":now": now,
               ":lease": Math.min(
                 now + visibilitySeconds * 1000,
@@ -1054,22 +1175,9 @@ export class DdbDeliveryStore implements DeliveryStore {
             },
           },
         },
-        { Delete: { TableName: this.table, Key: receiptKey(queue, receipt) } },
-        {
-          Put: {
-            TableName: this.table,
-            Item: {
-              ...receiptKey(queue, nextReceipt),
-              deliverySk: index.deliverySk,
-              receipt: nextReceipt,
-              ttl: Math.ceil(delivery.expiresAt / 1000) + 86400,
-            },
-            ConditionExpression: "attribute_not_exists(pk)",
-          },
-        },
       ],
       options,
     );
-    return committed ? nextReceipt : null;
+    return committed ? receipt : null;
   }
 }

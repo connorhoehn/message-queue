@@ -363,6 +363,26 @@ describe('DdbMessageStore', () => {
     });
   });
 
+  describe('unprocessed batch writes', () => {
+    it('resends what DynamoDB did not process', async () => {
+      const { store, docSend } = await makeStore();
+      const refused = { PutRequest: { Item: { pk: 'queue#q', sk: 'msg#e2' } } };
+      docSend
+        .mockResolvedValueOnce({ UnprocessedItems: { [TABLE]: [refused] } })
+        .mockResolvedValue({});
+      await store.putMessageBatch('q', [makeEnvelope('e1'), makeEnvelope('e2')]);
+      expect(docSend).toHaveBeenCalledTimes(2);
+      expect((docSend.mock.calls[1][0] as any).input.RequestItems[TABLE]).toEqual([refused]);
+    });
+
+    it('rejects when a write stays unprocessed', async () => {
+      const { store, docSend } = await makeStore();
+      const refused = { PutRequest: { Item: { pk: 'queue#q', sk: 'msg#e1' } } };
+      docSend.mockResolvedValue({ UnprocessedItems: { [TABLE]: [refused] } });
+      await expect(store.putMessageBatch('q', [makeEnvelope('e1')])).rejects.toThrow('unprocessed');
+    });
+  });
+
   // ---- deleteMessage --------------------------------------------------------
 
   describe('deleteMessage', () => {

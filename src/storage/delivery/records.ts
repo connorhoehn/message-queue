@@ -26,7 +26,18 @@ export interface DeliveryRow extends Key {
   firstReceivedAt?: number;
   groupId?: string;
   nextSequence?: number;
+  ttl?: number;
 }
+/**
+ * Table TTL for a delivery row, a day after it can no longer be delivered. FIFO
+ * rows carry none: a row is a link in its group's chain, and removing it outside
+ * the transaction that advances the head would strand the messages behind it.
+ */
+export const deliveryTtl = (
+  groupId: string | undefined,
+  expiresAt: number,
+): { ttl?: number } =>
+  groupId ? {} : { ttl: Math.ceil(expiresAt / 1000) + 86400 };
 export interface AppendRow extends Key {
   messageId: string;
   sequence: number;

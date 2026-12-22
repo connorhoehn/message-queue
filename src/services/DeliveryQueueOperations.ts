@@ -6,6 +6,7 @@ import {
   type DeliveryQueue,
   type DeliveryStore,
 } from "../storage/delivery/DeliveryStore.js";
+import logger from "../logger.js";
 import { boundedInteger } from "../storage/delivery/configuration.js";
 import type {
   CreateQueueRequest,
@@ -23,12 +24,23 @@ import type {
   GetQueueAttributesResponse,
 } from "../types/index.js";
 
+interface DiscoveryHint {
+  cursor: string;
+  /** When a message behind the cursor may be receivable again. */
+  revisitAt: number;
+  /**
+   * False while a pass has found nothing since it started. Such a pass is still
+   * crossing a leased prefix; restarting it could keep it there for ever.
+   */
+  delivering: boolean;
+}
+
 /** REST/domain adaptation only. Store transactions remain the sole authority. */
 export class DeliveryQueueOperations {
   private readonly shutdownController = new AbortController();
   private readonly receiveController = new AbortController();
   /** Bounded hints prevent a large leased prefix from starving later messages. */
-  private readonly discovery = new Map<string, string>();
+  private readonly discovery = new Map<string, DiscoveryHint>();
   constructor(private readonly store: DeliveryStore) {}
 
   private signal(
@@ -161,6 +173,12 @@ export class DeliveryQueueOperations {
       for (const key of this.discovery.keys()) {
         if (key.startsWith(`${queue.generation}:`)) this.discovery.delete(key);
       }
+      // The queue is gone for every caller; only its rows remain.
+      void this.store
+        .cleanupDeletedQueue?.(queue, { signal: this.shutdownController.signal })
+        .catch((err) =>
+          logger.warn({ err, queue: name }, "Rows of a deleted queue were not all removed"),
+        );
       return { success: true };
     });
   }
@@ -270,17 +288,29 @@ export class DeliveryQueueOperations {
         const deadline = Date.now() + waitSeconds * 1000;
         do {
           signal.throwIfAborted();
+          const hint = this.discovery.get(discoveryKey);
+          const restart = hint?.delivering && hint.revisitAt <= Date.now();
           const page = await this.store.receive(queue, {
             signal,
             maxMessages: request.max_number_of_messages,
             visibilitySeconds: request.visibility_timeout,
-            cursor: this.discovery.get(discoveryKey),
+            cursor: restart ? undefined : hint?.cursor,
             subscription: request.subscription,
           });
           if (page.cursor) {
             if (this.discovery.size >= 1024)
               this.discovery.delete(this.discovery.keys().next().value!);
-            this.discovery.set(discoveryKey, page.cursor);
+            // Another receive may have moved the hint while this one scanned.
+            const latest = this.discovery.get(discoveryKey);
+            this.discovery.set(discoveryKey, {
+              cursor: page.cursor,
+              revisitAt: Math.min(
+                page.revisitAt ?? Infinity,
+                restart ? Infinity : (hint?.revisitAt ?? Infinity),
+                latest !== hint ? (latest?.revisitAt ?? Infinity) : Infinity,
+              ),
+              delivering: page.messages.length > 0,
+            });
           } else this.discovery.delete(discoveryKey);
           if (page.messages.length) return { messages: page.messages };
           if (Date.now() >= deadline) return { messages: [] };
@@ -332,6 +362,12 @@ export class DeliveryQueueOperations {
         { signal },
       );
       if (!receipt) throw new Error("Invalid receipt handle");
+      // A shortened timeout is due earlier than the scan recorded.
+      const dueAt = Date.now() + request.visibility_timeout * 1000;
+      for (const [key, hint] of this.discovery) {
+        if (key.startsWith(`${queue.generation}:`))
+          hint.revisitAt = Math.min(hint.revisitAt, dueAt);
+      }
       return { success: true, new_receipt_handle: receipt };
     });
   }

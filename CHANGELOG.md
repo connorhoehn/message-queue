@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- Durable-backed queue (`ddb`): a delayed message is written to the table when it is accepted and returns to its timer after a restart. Before, it lived only in memory.
+- FIFO: a message whose visibility timeout passed goes back to the head of the queue, not behind younger messages of its group.
+- `ddb`: acknowledging a message deletes its row by key; before, a row past the first 1 MB of the queue stayed and was delivered again after a restart. `MessageStore.deleteMessage` takes an optional third argument, the send time.
+- `ddb`: batch writes DynamoDB leaves unprocessed are resent, and the send fails if some stay unprocessed.
+- FIFO: a send that failed to store no longer holds its deduplication id for five minutes.
+- The replay log is capped at 64 MB of bodies per queue as well as 10,000 messages.
+- `ddb-v2`: a receive that fails part-way returns the messages it had already leased. A missing or incompatible dead-letter target no longer fails the receive: the message stays in the source queue, an error is logged at most once a minute, and the rest of the queue is delivered.
+- `ddb-v2`: a message whose lease expired is found again when it is due, also while newer messages keep arriving.
+- `ddb-v2`: `changeMessageVisibility` keeps the receipt handle (`new_receipt_handle` is the same value), and a standard queue accepts a delete after the visibility timeout as long as nobody received the message again. FIFO queues still refuse it.
+- `ddb-v2`: deleting a queue also removes its rows, in the background. Delivery rows of standard queues carry `ttl`. Startup warns when time to live is not enabled on the table.
+
 ## 0.7.2 — 2026-12-08 — visibility extension keeps the caller's own message
 
 - `changeMessageVisibility` extends the caller's lease in place instead of nacking the message and re-leasing the front of the queue. Before, a second consumer receiving during the extension could take the extended message, and the extender got (and later deleted) a different job. The receipt handle still rotates; the old one stops working. `visibility_timeout: 0` returns the message to the queue at once and returns no new handle.

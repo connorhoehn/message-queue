@@ -65,7 +65,7 @@ import {
   ScanCommand,
 } from '@aws-sdk/lib-dynamodb';
 import type { Envelope } from 'distributed-core/messaging-queue';
-import type { QueryCommandOutput, ScanCommandOutput } from '@aws-sdk/lib-dynamodb';
+import type { BatchWriteCommandInput, QueryCommandOutput, ScanCommandOutput } from '@aws-sdk/lib-dynamodb';
 import logger from '../logger.js';
 import type { QueueConfiguration } from '../types/index.js';
 import type { MessageStore } from './MessageStore.js';
@@ -74,6 +74,9 @@ const CONFIG_SK = 'config';
 const MSG_SK_PREFIX = 'msg#';
 /** Width chosen to fit Number.MAX_SAFE_INTEGER (16 digits). */
 const TS_PAD = 16;
+/** Resends of unprocessed batch writes; backoff totals about 1.6 s. */
+const BATCH_WRITE_RETRIES = 6;
+type BatchRequests = NonNullable<BatchWriteCommandInput['RequestItems']>[string];
 
 export interface DdbMessageStoreOptions {
   /** Table name. Defaults to `MESSAGE_QUEUE_TABLE` env var or "mq-messages". */
@@ -220,6 +223,26 @@ export class DdbMessageStore implements MessageStore {
     return `${MSG_SK_PREFIX}${String(enqueuedAtMs).padStart(TS_PAD, '0')}#${envelopeId}`;
   }
 
+  /**
+   * One BatchWriteItem of at most 25 requests. DynamoDB answers 200 and lists
+   * throttled requests in `UnprocessedItems`; resend those, and fail when some
+   * are still refused so the caller never acknowledges an unstored message.
+   */
+  private async batchWrite(requests: BatchRequests): Promise<void> {
+    let pending = requests;
+    for (let attempt = 0; ; attempt++) {
+      const out = await this.docClient.send(
+        new BatchWriteCommand({ RequestItems: { [this.tableName]: pending } }),
+      );
+      pending = out?.UnprocessedItems?.[this.tableName] ?? [];
+      if (pending.length === 0) return;
+      if (attempt >= BATCH_WRITE_RETRIES) {
+        throw new Error(`Queue storage left ${pending.length} write(s) unprocessed after ${attempt + 1} attempts`);
+      }
+      await new Promise((r) => setTimeout(r, 25 * 2 ** attempt));
+    }
+  }
+
   // ---- queue config -------------------------------------------------------
 
   async putQueueConfig(config: QueueConfiguration): Promise<void> {
@@ -289,15 +312,9 @@ export class DdbMessageStore implements MessageStore {
       // BatchWrite up to 25 deletes at a time.
       for (let i = 0; i < items.length; i += 25) {
         const chunk = items.slice(i, i + 25);
-        await this.docClient.send(
-          new BatchWriteCommand({
-            RequestItems: {
-              [this.tableName]: chunk.map((it) => ({
-                DeleteRequest: { Key: { pk: it.pk, sk: it.sk } },
-              })),
-            },
-          }),
-        );
+        await this.batchWrite(chunk.map((it) => ({
+          DeleteRequest: { Key: { pk: it.pk, sk: it.sk } },
+        })));
       }
       exclusiveStartKey = out.LastEvaluatedKey;
     } while (exclusiveStartKey);
@@ -320,45 +337,54 @@ export class DdbMessageStore implements MessageStore {
     // BatchWriteItem caps at 25 per request.
     for (let i = 0; i < envelopes.length; i += 25) {
       const chunk = envelopes.slice(i, i + 25);
-      await this.docClient.send(
-        new BatchWriteCommand({
-          RequestItems: {
-            [this.tableName]: chunk.map((env) => ({
-              PutRequest: { Item: this.envelopeToItem(queueName, env) },
-            })),
-          },
-        }),
-      );
+      await this.batchWrite(chunk.map((env) => ({
+        PutRequest: { Item: this.envelopeToItem(queueName, env) },
+      })));
     }
   }
 
-  async deleteMessage(queueName: string, envelopeId: string): Promise<void> {
-    // We don't have enqueuedAtMs at delete time (the caller only knows
-    // the envelope id). Strategy: Query by pk + filter by an "id"
-    // attribute we store on the item, then DeleteItem with the real SK.
+  async deleteMessage(queueName: string, envelopeId: string, enqueuedAtMs?: number): Promise<void> {
     const pk = this.pk(queueName);
-    const out: QueryCommandOutput = await this.docClient.send(
-      new QueryCommand({
-        TableName: this.tableName,
-        KeyConditionExpression: 'pk = :pk AND begins_with(sk, :prefix)',
-        FilterExpression: 'id = :id',
-        ExpressionAttributeValues: {
-          ':pk': pk,
-          ':prefix': MSG_SK_PREFIX,
-          ':id': envelopeId,
-        },
-        ProjectionExpression: 'pk, sk',
-      }),
-    );
-    const items: Array<{ pk: string; sk: string }> = (out.Items ?? []).map((it) => ({ pk: it.pk as string, sk: it.sk as string }));
-    for (const it of items) {
+    if (enqueuedAtMs !== undefined) {
       await this.docClient.send(
         new DeleteCommand({
           TableName: this.tableName,
-          Key: { pk: it.pk, sk: it.sk },
+          Key: { pk, sk: this.msgSkLookup(enqueuedAtMs, envelopeId) },
         }),
       );
+      return;
     }
+    // Without the send time the sort key is unknown: search the queue by the
+    // "id" attribute. A page is cut at 1 MB read BEFORE the filter, so an
+    // empty page does not mean the row is absent.
+    let exclusiveStartKey: Record<string, unknown> | undefined;
+    do {
+      const out: QueryCommandOutput = await this.docClient.send(
+        new QueryCommand({
+          TableName: this.tableName,
+          KeyConditionExpression: 'pk = :pk AND begins_with(sk, :prefix)',
+          FilterExpression: 'id = :id',
+          ExpressionAttributeValues: {
+            ':pk': pk,
+            ':prefix': MSG_SK_PREFIX,
+            ':id': envelopeId,
+          },
+          ProjectionExpression: 'pk, sk',
+          ExclusiveStartKey: exclusiveStartKey,
+        }),
+      );
+      const items = out.Items ?? [];
+      for (const it of items) {
+        await this.docClient.send(
+          new DeleteCommand({
+            TableName: this.tableName,
+            Key: { pk: it.pk as string, sk: it.sk as string },
+          }),
+        );
+      }
+      if (items.length > 0) return;
+      exclusiveStartKey = out.LastEvaluatedKey;
+    } while (exclusiveStartKey);
   }
 
   async loadPending(queueName: string): Promise<Envelope<unknown>[]> {

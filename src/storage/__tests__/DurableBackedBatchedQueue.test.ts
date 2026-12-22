@@ -150,8 +150,8 @@ describe('DurableBackedBatchedQueue', () => {
       store.putMessageBatch.mockClear();
 
       await q.completeBatch(leases);
-      expect(store.deleteMessage).toHaveBeenCalledWith('test-q', 'e1');
-      expect(store.deleteMessage).toHaveBeenCalledWith('test-q', 'e2');
+      expect(store.deleteMessage).toHaveBeenCalledWith('test-q', 'e1', expect.any(Number));
+      expect(store.deleteMessage).toHaveBeenCalledWith('test-q', 'e2', expect.any(Number));
     });
 
     it('retains the lease after a durable delete error and allows retry', async () => {
@@ -199,7 +199,7 @@ describe('DurableBackedBatchedQueue', () => {
       store.putMessageBatch.mockClear();
 
       await q.nackBatch(leases, { retry: false });
-      expect(store.deleteMessage).toHaveBeenCalledWith('test-q', 'e1');
+      expect(store.deleteMessage).toHaveBeenCalledWith('test-q', 'e1', expect.any(Number));
     });
 
     it('keeps a failed nack-no-retry lease available for retry', async () => {

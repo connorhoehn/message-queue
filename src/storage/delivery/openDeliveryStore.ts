@@ -1,5 +1,10 @@
-import { DescribeTableCommand, DynamoDBClient } from "@aws-sdk/client-dynamodb";
+import {
+  DescribeTableCommand,
+  DescribeTimeToLiveCommand,
+  DynamoDBClient,
+} from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
+import logger from "../../logger.js";
 import { DdbDeliveryStore } from "./DdbDeliveryStore.js";
 
 /** Host-owned connection. Tables must be explicitly provisioned; never auto-migrate. */
@@ -46,8 +51,27 @@ export async function openDeliveryStore(
       );
     }
   };
+  // Advice only: the queue is correct without TTL, but bodies, receipts and
+  // deduplication rows are then never removed. Some local stores lack the call.
+  const checkTimeToLive = async () => {
+    try {
+      const { TimeToLiveDescription: ttl } = await client.send(
+        new DescribeTimeToLiveCommand({ TableName: tableName }),
+        { abortSignal: AbortSignal.timeout(1500) },
+      );
+      if (ttl?.AttributeName === "ttl" && ttl.TimeToLiveStatus?.startsWith("ENABL"))
+        return;
+      logger.warn(
+        { table: tableName },
+        "Time to live is not enabled on attribute 'ttl'; the delivery table will grow without bound",
+      );
+    } catch (err) {
+      logger.debug({ err, table: tableName }, "Could not read time-to-live settings");
+    }
+  };
   try {
     await checkReady();
+    void checkTimeToLive();
     return {
       store: new DdbDeliveryStore({
         client: DynamoDBDocumentClient.from(client, {

@@ -5,6 +5,7 @@ Cargo.lock
 # TypeScript (archived)
 node_modules/
 dist/
+coverage/
 *.log
 
 # Environment

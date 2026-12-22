@@ -86,8 +86,10 @@ export interface MessageStore {
   /**
    * Delete one persisted envelope by id (durable ack). Idempotent — if
    * the message is already gone (double-delete), this is not an error.
+   * `enqueuedAtMs` is the envelope's own value when the caller has it; a
+   * store may use it to address the row directly.
    */
-  deleteMessage(queueName: string, envelopeId: string): Promise<void>;
+  deleteMessage(queueName: string, envelopeId: string, enqueuedAtMs?: number): Promise<void>;
 
   /**
    * Stream all pending envelopes for a queue, in roughly enqueue order.

@@ -498,7 +498,7 @@ export class QueueService {
         });
       }
       this.queues.set(queue_name, queueInstance);
-      const count = await batchedQueue.hydrateFromStore();
+      const count = await batchedQueue.hydrateFromStore((envelope) => queueInstance.restoreDelayed(envelope));
       messageTotal += count;
     }
     logger.info(

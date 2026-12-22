@@ -59,7 +59,7 @@ curl localhost:3000/api/v1/queues/demo/messages
 
 Settings that matter most (`PORT`, default 3000, sets the listen port):
 
-- `MESSAGE_QUEUE_STORE`: `memory` (default), `ddb` or `ddb-v2`. `ddb` uses `MESSAGE_QUEUE_TABLE`; `ddb-v2` uses `MESSAGE_QUEUE_DELIVERY_TABLE`. Provision the table first (string keys `pk` and `sk`). `DYNAMODB_ENDPOINT` points at a local DynamoDB-compatible service.
+- `MESSAGE_QUEUE_STORE`: `memory` (default), `ddb` or `ddb-v2`. `ddb` uses `MESSAGE_QUEUE_TABLE`; `ddb-v2` uses `MESSAGE_QUEUE_DELIVERY_TABLE`. Provision the table first (string keys `pk` and `sk`), and for `ddb-v2` enable time to live on the attribute `ttl`: message bodies, receipts and deduplication rows are only removed that way, a day after they stop mattering (startup logs a warning when it is off). `DYNAMODB_ENDPOINT` points at a local DynamoDB-compatible service.
 - `MESSAGE_QUEUE_PROFILE` and `MESSAGE_QUEUE_REPLICAS` declare how many processes share durable storage. Production startup refuses a profile the selected store cannot support.
 - `INSECURE_DEV_MODE=true` (ignored when `NODE_ENV=production`) is the one switch that opens local-development shortcuts: no service-auth secret needed, `CORS_ORIGINS` defaults to `*`, queue ACLs default off. Without it the server answers 503 until the secret is set, CORS allows no origin, ACLs are on and `HOST` defaults to `127.0.0.1` (the image sets `0.0.0.0`). `npm run dev` and `docker-compose.yml` set it. `/health` adds `insecureDevMode: true` while it is on.
 - `MQ_SERVICE_AUTH_SECRET` and `MQ_SERVICE_AUTH_ALLOWED_SERVICES`: required unless `INSECURE_DEV_MODE=true`. Every route except `/health` and `/ready` then needs a signed `X-Service-Auth` header.

@@ -48,6 +48,8 @@ export interface DeliveryPage {
   messages: Message[];
   /** Advisory discovery cursor. It never authorizes a claim. */
   cursor?: string;
+  /** Epoch ms at which a message at or before `cursor` may be receivable again. */
+  revisitAt?: number;
 }
 
 /**
@@ -83,6 +85,15 @@ export interface DeliveryStore {
     queue: DeliveryQueue,
     options?: DeliveryWriteOptions,
   ): Promise<boolean>;
+  /**
+   * Physically remove what a deleted queue left behind; returns the row count.
+   * Refuses a generation that is still active. Absent on stores that clean up
+   * in `deleteQueue`.
+   */
+  cleanupDeletedQueue?(
+    queue: DeliveryQueue,
+    options?: DeliveryWriteOptions,
+  ): Promise<number>;
   enqueue(
     queue: DeliveryQueue,
     message: EnqueueDelivery,

@@ -788,9 +788,7 @@ live("durable subscription scopes against DynamoDB Local", () => {
     const initial = (await left.receive(queue, { subscription })).messages[0]!;
     await left.deleteQueue(originalTarget);
     now += 1001;
-    await expect(right.receive(queue, { subscription })).rejects.toMatchObject({
-      code: "DeadLetterUnavailable",
-    });
+    expect((await right.receive(queue, { subscription })).messages).toEqual([]);
     const { queue: destination } = await left.ensureQueue(
       "missing-scope-destination",
     );

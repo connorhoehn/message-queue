@@ -118,6 +118,12 @@ interface ProducerState {
   lastActiveMs: number;
 }
 
+/** A FIFO deduplication id held by a send that has not been accepted yet. */
+interface DedupReservation {
+  dedupId: string;
+  messageId: string;
+}
+
 const PRODUCER_STATE_TTL_MS = 300_000; // 5 minutes
 
 /**
@@ -204,11 +210,15 @@ export class QueueInstance {
   readonly waitEmitter: EventEmitter = new EventEmitter();
 
   // Append-only message log for replay. Bounded ring-buffer of MAX_REPLAY_LOG_SIZE
-  // entries; oldest entries are evicted once the cap is reached. Each entry records
+  // entries and MAX_REPLAY_LOG_BYTES; oldest entries are evicted at either cap. Each entry records
   // the original InternalMessage so replayMessages can re-enqueue by offset or
   // timestamp without needing a separate event log store.
+  // The byte cap keeps a queue of large bodies from pinning gigabytes after
+  // its messages were consumed.
   private static readonly MAX_REPLAY_LOG_SIZE = 10_000;
-  private readonly messageLog: Array<{ offset: number; message: InternalMessage; enqueuedAtMs: number }> = [];
+  private static readonly MAX_REPLAY_LOG_BYTES = 64 * 1024 * 1024;
+  private readonly messageLog: Array<{ offset: number; message: InternalMessage; enqueuedAtMs: number; bytes: number }> = [];
+  private messageLogBytes = 0;
   private logOffset = 0;
 
   /**
@@ -257,7 +267,7 @@ export class QueueInstance {
     this.delayedSweeper = new DelayedSweeper({
       store: this.delayedStore,
       onPromote: async (env: Envelope<InternalMessage>) => {
-        await this.batchedQueue.enqueueBatch([env]);
+        await this.enqueueAccepted([env]);
         // Fan-out delayed messages to group queues now that they have
         // aged into the active window (wave20-b).
         await this.fanOutToGroups(env);
@@ -305,12 +315,50 @@ export class QueueInstance {
         'mq.fifo': this.config.fifo_queue === true,
       },
       async () => {
-        return this.sendMessageImpl(request);
+        const reservations: DedupReservation[] = [];
+        try {
+          return await this.sendMessageImpl(request, reservations);
+        } catch (err) {
+          this.releaseDedup(reservations);
+          throw err;
+        }
       },
     );
   }
 
-  private async sendMessageImpl(request: SendMessageRequest): Promise<SendMessageResponse> {
+  /**
+   * Give back the deduplication ids of messages that were not accepted, so the
+   * producer's retry is not refused as a duplicate of nothing. If the failed
+   * write did reach the store after all, the retry is a second copy after a
+   * restart: at-least-once prefers that to losing the message.
+   */
+  private releaseDedup(reservations: DedupReservation[]): void {
+    for (const { dedupId, messageId } of reservations) {
+      if (this.dedupStore.get(dedupId) === messageId) this.dedupStore.invalidate(dedupId);
+    }
+  }
+
+  /** Make accepted envelopes durable, delayed ones included (no-op in memory mode). */
+  private async persist(envelopes: ReadonlyArray<Envelope<InternalMessage>>): Promise<void> {
+    if (this.batchedQueue instanceof DurableBackedBatchedQueue) await this.batchedQueue.persist(envelopes);
+  }
+
+  /** Make already persisted envelopes receivable. */
+  private enqueueAccepted(envelopes: ReadonlyArray<Envelope<InternalMessage>>) {
+    return this.batchedQueue instanceof DurableBackedBatchedQueue
+      ? this.batchedQueue.enqueuePersisted(envelopes)
+      : this.batchedQueue.enqueueBatch(envelopes);
+  }
+
+  /** Hydration: put a stored message whose delay has not passed back on the timer. */
+  restoreDelayed(envelope: Envelope<InternalMessage>): void {
+    this.delayedStore.add(envelope);
+  }
+
+  private async sendMessageImpl(
+    request: SendMessageRequest,
+    reservations: DedupReservation[],
+  ): Promise<SendMessageResponse> {
     if (this.isShuttingDown || this.isDraining) {
       throw new Error('Queue is shutting down');
     }
@@ -384,6 +432,7 @@ export class QueueInstance {
       if (!dedupResult.reserved) {
         throw new Error('DuplicateMessage');
       }
+      reservations.push({ dedupId: dedup_id, messageId: message_id });
     }
 
     // Check if compression requested (opt-in via message attribute)
@@ -448,13 +497,19 @@ export class QueueInstance {
     }
 
     // Append to message log for replay support (offset-based and timestamp-based).
+    const bytes = Buffer.byteLength(bodyToStore, 'utf8');
     this.messageLog.push({
       offset: this.logOffset++,
       message: internalMessage,
       enqueuedAtMs: Date.now(),
+      bytes,
     });
-    if (this.messageLog.length > QueueInstance.MAX_REPLAY_LOG_SIZE) {
-      this.messageLog.shift();
+    this.messageLogBytes += bytes;
+    while (
+      this.messageLog.length > QueueInstance.MAX_REPLAY_LOG_SIZE ||
+      (this.messageLogBytes > QueueInstance.MAX_REPLAY_LOG_BYTES && this.messageLog.length > 1)
+    ) {
+      this.messageLogBytes -= this.messageLog.shift()!.bytes;
     }
 
     // Handle delay
@@ -475,7 +530,9 @@ export class QueueInstance {
 
     // Route to delayed store or main queue
     if (delayUntilMs && delayUntilMs > Date.now()) {
+      await this.persist([envelope]);
       this.delayedStore.add(envelope);
+      reservations.length = 0;
       // Delayed messages don't wake long-poll waiters yet — the
       // DelayedSweeper.onPromote callback emits 'message-available'
       // when the delay elapses and the message lands in the main queue.
@@ -484,6 +541,7 @@ export class QueueInstance {
       if (result.failed.length > 0) {
         throw new Error(result.failed[0].reason);
       }
+      reservations.length = 0;
       // Phase 4: fan-out to per-group shadow queues (no-op when empty).
       await this.fanOutToGroups(envelope);
       // Wake any long-poll waiters parked in receiveMessage().
@@ -526,18 +584,28 @@ export class QueueInstance {
         'mq.fifo': this.config.fifo_queue === true,
       },
       async () => {
-        return this.sendMessageBatchImpl(request);
+        const reservations: DedupReservation[] = [];
+        try {
+          return await this.sendMessageBatchImpl(request, reservations);
+        } catch (err) {
+          this.releaseDedup(reservations);
+          throw err;
+        }
       },
     );
   }
 
-  private async sendMessageBatchImpl(request: SendMessageBatchRequest): Promise<SendMessageBatchResponse> {
+  private async sendMessageBatchImpl(
+    request: SendMessageBatchRequest,
+    reservations: DedupReservation[],
+  ): Promise<SendMessageBatchResponse> {
     if (this.isShuttingDown || this.isDraining) {
       throw new Error('Queue is shutting down');
     }
 
     const successful: SendMessageBatchResultEntry[] = [];
     const failed: BatchResultErrorEntry[] = [];
+    const delayed: Array<Envelope<InternalMessage>> = [];
     const immediateItems: Array<{
       id: string;
       envelope: Envelope<InternalMessage>;
@@ -580,6 +648,7 @@ export class QueueInstance {
           if (!dedupResult.reserved) {
             throw new Error('DuplicateMessage');
           }
+          reservations.push({ dedupId: dedup_id, messageId: message_id });
         }
 
         const md5_of_body = crypto.createHash('md5').update(entry.message_body).digest('hex');
@@ -629,7 +698,7 @@ export class QueueInstance {
         };
 
         if (delayUntilMs && delayUntilMs > Date.now()) {
-          this.delayedStore.add(envelope);
+          delayed.push(envelope);
           successful.push({
             id: entry.id,
             message_id,
@@ -650,9 +719,17 @@ export class QueueInstance {
       }
     }
 
+    // One durable write for the whole batch: either every entry is accepted
+    // below or the call fails and the producer retries all of them.
+    const envelopes = immediateItems.map((item) => item.envelope);
+    if (delayed.length > 0) await this.persist([...delayed, ...envelopes]);
+
     if (immediateItems.length > 0) {
-      const envelopes = immediateItems.map((item) => item.envelope);
-      const result = await this.batchedQueue.enqueueBatch(envelopes);
+      const result = delayed.length > 0
+        ? await this.enqueueAccepted(envelopes)
+        : await this.batchedQueue.enqueueBatch(envelopes);
+      this.releaseDedup(reservations.filter((r) => result.failed.some((f) => f.id === r.messageId)));
+      reservations.length = 0;
       const failedIds = new Set(result.failed.map((f) => f.id));
 
       for (const item of immediateItems) {
@@ -671,6 +748,7 @@ export class QueueInstance {
       }
       this.waitEmitter.emit('message-available');
     }
+    for (const envelope of delayed) this.delayedStore.add(envelope);
 
     logger.debug(
       { queue: this.config.queue_name, successful: successful.length, failed: failed.length },
@@ -725,11 +803,13 @@ export class QueueInstance {
     if (!inflight) return;
 
     const expiredMessageIds: string[] = [];
+    const fifoExpired: Array<Envelope<InternalMessage>> = [];
     for (const [id, lease] of inflight) {
       if (lease.leaseExpiresAtMs <= now && !bq.isRemovalPending?.(id)) {
         inflight.delete(id);
         (lease.envelope as { attemptCount?: number }).attemptCount = (lease.envelope.attemptCount ?? 0) + 1;
-        bq.pending!.push(lease.envelope);
+        if (this.config.fifo_queue) fifoExpired.push(lease.envelope);
+        else bq.pending!.push(lease.envelope);
         expiredMessageIds.push(id);
         // Clear FIFO group lock so the next receive can pick up messages from this group
         if (lease.envelope.groupId) {
@@ -737,6 +817,10 @@ export class QueueInstance {
         }
       }
     }
+
+    // FIFO: back to the head, ahead of the younger messages of the same group.
+    // A group has at most one message in flight, so lease order is enough.
+    if (fifoExpired.length > 0) bq.pending = [...fifoExpired, ...bq.pending!];
 
     // Phase 2: also reap the durable lease records for any in-memory
     // leases that just expired. Fire-and-forget — failures are logged but
