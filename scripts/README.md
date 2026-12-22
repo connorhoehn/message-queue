@@ -55,10 +55,19 @@ how you opt in.
 ### Prerequisites
 
 - Docker + Docker Compose v2 on the host.
-- `docker login ghcr.io` access. The compose file pins
-  `ghcr.io/connorhoehn/managed-nosql-store:v0.12.0`, which is in a
-  private registry. Pull access is required.
 - `node_modules` installed (`npm ci`).
+- Pull access to `ghcr.io/connorhoehn/managed-nosql-store:v0.12.0`, which the
+  compose file pins. That image is not public. Without it, run the `ddb-*`
+  suites against DynamoDB Local instead:
+
+  ```bash
+  npm run build
+  docker run -d --rm --name mq-ddb -p 127.0.0.1:8000:8000 amazon/dynamodb-local
+  MQ_DDB_INTEGRATION=1 DYNAMODB_ENDPOINT=http://127.0.0.1:8000 \
+    AWS_ACCESS_KEY_ID=x AWS_SECRET_ACCESS_KEY=x AWS_REGION=us-east-1 \
+    npm test -- test/integration/ddb-
+  docker stop mq-ddb
+  ```
 
 ### Idempotency
 

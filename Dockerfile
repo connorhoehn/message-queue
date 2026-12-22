@@ -6,22 +6,13 @@ FROM node:20-alpine AS builder
 
 WORKDIR /app
 
-# git + openssh-client are required so npm can clone the github: pin for
-# distributed-core (private repo). Build is invoked with `--ssh default` so
-# the host's ssh-agent forwards a key into the RUN --mount=type=ssh below.
-# python3/make/g++ are needed because distributed-core pulls native deps
-# (lz4) that would normally trigger node-gyp. We use --ignore-scripts to
-# skip those native builds since MQ doesn't exercise lz4 at runtime.
-RUN apk add --no-cache git openssh-client python3 make g++ \
- && mkdir -p -m 0700 /root/.ssh \
- && ssh-keyscan github.com >> /root/.ssh/known_hosts
-
 # Copy package files
 COPY package*.json ./
 COPY tsconfig.json ./
 
-# Install dependencies (SSH agent forwarding required for private github: pin)
-RUN --mount=type=ssh npm ci --ignore-scripts
+# --ignore-scripts skips native builds (lz4 via distributed-core) that this
+# service does not use, so no compiler is needed.
+RUN npm ci --ignore-scripts
 
 # Copy source code and the build entry `npm run build` invokes
 COPY src ./src
@@ -52,15 +43,9 @@ FROM node:20-alpine
 
 WORKDIR /app
 
-RUN apk add --no-cache git openssh-client python3 make g++ \
- && mkdir -p -m 0700 /root/.ssh \
- && ssh-keyscan github.com >> /root/.ssh/known_hosts
-
-# Install production dependencies only (SSH agent forwarding required for
-# private distributed-core github: pin). --ignore-scripts skips native
-# builds (lz4 via distributed-core) that aren't exercised at runtime.
+# Production dependencies only
 COPY package*.json ./
-RUN --mount=type=ssh npm ci --only=production --ignore-scripts && npm cache clean --force
+RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force
 
 # Copy built application from builder, plus the read-only history inventory
 # CLI operators run before any subscription migration decision, and the

@@ -29,8 +29,8 @@
 #   MESSAGE_QUEUE_TABLE=mq-smoke
 #
 # Image: docker-compose.smoke.yml pins
-# `ghcr.io/connorhoehn/managed-nosql-store:v0.12.0`. The image lives
-# in a private registry; you must `docker login ghcr.io` first.
+# `ghcr.io/connorhoehn/managed-nosql-store:v0.12.0`. The image is
+# not public: without pull access use DynamoDB Local (see scripts/README.md).
 #
 # Usage:
 #   bash scripts/test-ddb-integration.sh

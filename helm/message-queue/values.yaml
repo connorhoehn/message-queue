@@ -59,7 +59,7 @@ auth:
   adminTokenKey: MQ_ADMIN_TOKEN
   # Service ids allowed to call the queue (each request is signed with the
   # service auth secret), as a list or a comma-separated string. Defaults to
-  # the known internal callers: event-catalog, orgiq-middleware (aws-agentcore
+  # the known internal callers: event-catalog, orgiq-middleware (agent-portal
   # middleware), platform-api and realtime-examples (its gateway signs with
   # SERVICE_AUTH_SERVICE_ID, default "realtime-examples"). Add your own ids or
   # replace the list. Rendering fails only if you empty it on purpose, because
